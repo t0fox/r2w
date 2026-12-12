@@ -50,10 +50,16 @@ const ms = (n) => (n == null ? '—' : num(n) + ' мс');
 const pct = (n) => (n == null ? '—' : n.toFixed(1) + ' %');
 const mb = (n) => (!n ? '—' : (n / 1048576).toFixed(1) + ' МиБ');
 const time = (t) => new Date(t * 1000).toLocaleTimeString('ru-RU');
-const protocol = (t) => (t.transport === 17 ? 'QUIC' : t.shape === 7 ? 'HTTP' : 'TLS');
+const protocol = (t) =>
+  t.shape === 5 ? 'Голос' : t.transport === 17 ? 'QUIC' : t.shape === 7 ? 'HTTP' : 'TLS';
 const ip = (t) => (t.endpoint.startsWith('[') ? 'IPv6' : 'IPv4');
 const family = (t) => t.host.replace(/\.$/, '').split('.').slice(-2).join('.');
-const evidence = (r) => (r.evidence === 'Application' ? 'Полный HTTP' : 'Ответ протокола');
+const evidence = (r) =>
+  r.target?.shape === 5
+    ? 'Двусторонний RTP'
+    : r.evidence === 'Application'
+      ? 'Полный HTTP'
+      : 'Ответ протокола';
 const stages = {
   reset: 'Сброс TCP',
   pending: 'Ожидание ответа',
@@ -68,6 +74,7 @@ const desc = {
   Reverse: 'Обратный порядок',
   Header: 'Разделение заголовка',
   QuicSplit: 'Разделение QUIC',
+  VoiceBinding: 'STUN перед IP Discovery',
 };
 const reduce = matchMedia('(prefers-reduced-motion: reduce)');
 const motion = () => !reduce.matches && !root.classList.contains('still') && !document.hidden;
@@ -265,10 +272,29 @@ const metrics = [
 ];
 const services = [
   ['telegram', 'telegram', 'Telegram'],
-  ['warp', 'warp', 'WARP'],
-  ['dns-page', 'dns', 'DNS и Meta'],
+  ['voice', 'voice', 'Discord Voice'],
+  ['protector', 'shield', 'Meta Protector'],
 ];
+const voiceStages = ['Ожидание RTC', 'Запрос отправлен', 'UDP подключён', 'Обмен RTP', 'Нет ответа'];
+const products = ['Facebook', 'Instagram', 'WhatsApp', 'Messenger', 'Threads', 'Quest', 'FB CDN'];
 function setup() {
+  products.forEach((name, i) => {
+    const row = el('label', 'setting product');
+    const mark = el('span', 'meta-icon');
+    if (i === 6) mark.append(icon('datapath'));
+    else mark.append(el('span', 'meta-mark meta-mark-' + name.toLowerCase()));
+    const copy = el('span');
+    const detail = el('small');
+    detail.id = 'product-result-' + i;
+    copy.append(el('strong', '', name), detail);
+    const input = el('input');
+    input.type = 'checkbox';
+    input.id = 'product-' + i;
+    input.setAttribute('role', 'switch');
+    input.onchange = () => request({ meta_product: [i, input.checked] });
+    row.append(mark, copy, input);
+    $('products').append(row);
+  });
   for (const [id, glyph, label] of categories) {
     const a = link(id, 'shortcut');
     a.append(icon(glyph), el('span', '', label), el('b', '', '—'), icon('arrow'));
@@ -594,13 +620,16 @@ function overview() {
   const tg = s.telegram_status?.startsWith('SOCKS5 ·');
   const names = [
     tg ? 'Порт 11443' : s.telegram ? 'Ожидание' : 'Выключен',
-    s.use_warp && s.warp_available ? 'Для Telegram' : s.warp_available ? 'Доступен' : 'Недоступен',
-    s.dns && s.enabled ? 'Наблюдение' : s.dns ? 'Ожидание' : 'Выключено',
+    s.enabled ? voiceStages[m.voice_stage || 0] : 'Ожидание',
+    s.meta_enabled ? (s.enabled ? 'Проверено · ' + num(verified()) : 'Ожидание') : 'Выключен',
   ];
   [...$('overview-services').children].forEach((a, i) => {
     put(a.querySelector('small'), ready ? names[i] : 'Нет данных');
     a.querySelector('.lamp').dataset.tone =
-      ready && [tg, s.warp_available, s.enabled && s.dns][i] ? 'ok' : 'idle';
+      ready &&
+      [tg, s.enabled && [2, 3].includes(m.voice_stage), s.enabled && s.meta_enabled && verified() > 0][i]
+        ? 'ok'
+        : 'idle';
   });
   searches();
   rows('overview-catalog', [
@@ -610,8 +639,8 @@ function overview() {
   ]);
   put('ip-count', ready ? num(totals.ips.size) : '—');
   put('ips', totals.labels);
-  put('dns-summary', ready ? names[2] : '—');
-  rows('dns-mini', dnsRows());
+  put('meta-summary', ready ? names[2] : '—');
+  rows('meta-mini', metaRows());
 }
 
 // Expand the currently inspected branch only. Preserve open cards across IPC polls.
@@ -899,11 +928,14 @@ document.addEventListener('keydown', (e) => {
     else openSearch();
   }
 });
-function dnsRows() {
+function verified() {
+  return (service.protection || []).reduce((n, v) => n + v.verified, 0);
+}
+function metaRows() {
   return [
-    ['Ответы DNS', num(stats.dns)],
-    ['IPv4 / IPv6', num(stats.dns_v4) + ' / ' + num(stats.dns_v6)],
-    ['Локальные и нулевые адреса', num(stats.dns_blocked)],
+    ['Имена с проверенным TLS', num(verified())],
+    ['Ответы по сервисам Meta', num(stats.meta)],
+    ['Восстановлено адресов', num(stats.meta_repaired)],
   ];
 }
 function route(id, names, active) {
@@ -931,10 +963,67 @@ function route(id, names, active) {
 const tgReady = () => !!service.telegram_status?.startsWith('SOCKS5 ·');
 function adapters() {
   const s = service;
-  for (const k of ['dns', 'telegram-on', 'use_warp']) {
-    $(k).checked = !!s[k === 'telegram-on' ? 'telegram' : k];
-    $(k).disabled = !ready || (k === 'use_warp' && !s.use_warp && !s.warp_available);
-  }
+  $('telegram-on').checked = !!s.telegram;
+  $('telegram-on').disabled = !ready;
+  $('meta-on').checked = !!s.meta_enabled;
+  $('meta-on').disabled = !ready;
+  const active = ready && s.enabled && s.meta_enabled;
+  $('meta-check').disabled = !active || (s.protection || []).some((v) => v.checking);
+  products.forEach((_, i) => {
+    const product = $('product-' + i),
+      v = s.protection?.[i];
+    product.checked = !(s.meta_disabled & (1 << i));
+    product.disabled = !ready || !s.meta_enabled;
+    put(
+      'product-result-' + i,
+      !product.checked || !s.meta_enabled
+        ? 'Выключено'
+        : !active
+          ? 'Ожидание запуска'
+          : v?.checking
+            ? 'Проверка TLS…'
+            : v?.verified
+              ? 'Проверено ' + v.verified + ' из ' + v.seen
+              : v?.failed
+                ? 'Нет подтверждения'
+                : 'В очереди',
+    );
+  });
+  rows('meta-details', metaRows());
+  const m = stats,
+    stage = s.enabled ? m.voice_stage || 0 : 0;
+  put('voice-state', !ready ? 'Нет данных' : !s.enabled ? 'Обработка выключена' : voiceStages[stage]);
+  put('voice-latency', m.voice_ms != null ? 'Ответ за ' + ms(m.voice_ms) : '');
+  route(
+    'voice-flow',
+    [
+      ['panel', 'Клиент'],
+      ['datapath', 'UDP'],
+      ['voice', 'Голос'],
+    ],
+    stage === 1,
+  );
+  $('voice-flow').dataset.step = stage;
+  put(
+    'voice-guide',
+    !s.enabled
+      ? 'Включите обработку на странице обзора.'
+      : [
+          'Пока нет запроса IP Discovery или STUN. Проверьте, доходит ли Discord до подключения RTC.',
+          'Ожидаем ответ голосового сервера на запрос этого клиента.',
+          'Сервер ответил. Ждём последовательность голосовых пакетов в обе стороны.',
+          'Обнаружен двусторонний обмен RTP. Содержимое аудио не анализируется.',
+          'За пять секунд ответ не пришёл. При повторном запросе IP Discovery R2W попробует другой вариант подключения.',
+        ][stage],
+  );
+  rows('voice-details', [
+    ['Запросы клиента', num(m.voice_requests)],
+    ['Подготовка через STUN', num(m.voice_stun)],
+    ['Ответы сервера', num(m.voice_replies)],
+    ['Попытки без ответа', num(m.voice_timeouts)],
+    ['RTP · входящие / исходящие', num(m.voice_in) + ' / ' + num(m.voice_out)],
+    ['Подтверждённые сеансы', num(m.voice)],
+  ]);
   const tg = tgReady();
   put(
     'telegram-status',
@@ -948,33 +1037,14 @@ function adapters() {
     [
       ['panel', 'Telegram'],
       ['telegram', 'SOCKS5'],
-      ...(s.use_warp ? [['warp', 'WARP']] : []),
+
       ['datapath', 'Сеть'],
     ],
     tg,
   );
-  route(
-    'warp-flow',
-    [
-      ['telegram', 'Прокси R2W'],
-      ['warp', 'WARP'],
-      ['datapath', 'Сеть'],
-    ],
-    tg && s.use_warp && s.warp_available,
-  );
   rows('telegram-details', [
     ['Локальный порт', tg ? 'Открыт' : '—'],
-    ['Маршрут', !ready ? '—' : s.use_warp ? 'WARP' : 'Напрямую'],
     ['Обмен сообщениями', 'Нет измерений'],
-  ]);
-  rows('warp-details', [
-    ['Состояние клиента', s.warp || 'Нет данных'],
-    ['Маршрут Telegram', !ready ? '—' : s.use_warp ? (tg ? 'Через WARP' : 'Ожидание') : 'Напрямую'],
-  ]);
-  rows('dns-details', dnsRows());
-  rows('meta-details', [
-    ['Ответы Meta', num(stats.meta)],
-    ['Наблюдение', !ready ? '—' : s.dns && s.enabled ? 'Активно' : s.dns ? 'Ожидание' : 'Выключено'],
   ]);
 }
 function updates() {
@@ -1363,11 +1433,9 @@ $('stop').onclick = () =>
   );
 $('probe').onclick = () => request('probe');
 $('refresh').onclick = () => request();
-for (const k of ['telegram-on', 'dns', 'use_warp'])
-  $(k).onchange = () =>
-    request(
-      (k === 'use_warp' ? 'warp' : k === 'telegram-on' ? 'telegram' : k) + ($(k).checked ? '_on' : '_off'),
-    );
+$('telegram-on').onchange = () => request($('telegram-on').checked ? 'telegram_on' : 'telegram_off');
+$('meta-on').onchange = () => request($('meta-on').checked ? 'meta_on' : 'meta_off');
+$('meta-check').onclick = () => request('meta_check');
 for (const k of ['autostart', 'minimize', 'update-auto'])
   $(k).onchange = async () => {
     try {

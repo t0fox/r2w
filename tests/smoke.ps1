@@ -132,6 +132,17 @@ public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
         Write-Host "Client results for panel $($after.outcomes.Count), saved bindings $($after.catalog.Count)"
         if ($after.stats.local_errors -or !$after.stats.packets) {throw 'Packet path failed'}
 
+        & $svc --meta-on | Out-Null
+        Start-Sleep 9
+        $meta = Read-ServiceSnapshot
+        if (!$meta.enabled -or !$meta.meta_enabled -or $meta.protection.Count -ne 7) {throw 'Meta activation failed'}
+        $names = ($meta.protection | Measure-Object -Property seen -Sum).Sum
+        $verified = ($meta.protection | Measure-Object -Property verified -Sum).Sum
+        Write-Host "Meta Protector seeded $names names, $verified verified by TLS"
+        if ($names -lt 7) {throw 'Missing Meta checks'}
+        & $svc --meta-off | Out-Null
+        $afterMeta = Read-ServiceSnapshot
+        if (!$afterMeta.enabled -or $afterMeta.meta_enabled -or $afterMeta.protection.Count) {throw 'Meta deactivation failed'}
         & $svc --telegram-on | Out-Null
         for ($i=0; $i -lt 30 -and (Read-ServiceSnapshot).telegram_status -notlike 'SOCKS5*'; $i++) { Start-Sleep -Milliseconds 250 }
         $status = (Read-ServiceSnapshot).telegram_status

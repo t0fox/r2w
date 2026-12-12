@@ -41,9 +41,12 @@ unsafe extern "system" {
 // Leave bulk TLS and QUIC data in the kernel. Pass-through observation uses
 // SNIFF+RECV_ONLY so clients never depend on the speed of the telemetry loop.
 const ACTIVE:&std::ffi::CStr=c"!loopback and !impostor and outbound and ((tcp and tcp.DstPort == 443 and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1) or (udp and udp.DstPort == 443 and udp.PayloadLength >= 1200 and udp.Payload[0] >= 192))";
-const WATCH:&std::ffi::CStr=c"!loopback and !impostor and ((tcp and ((outbound and (tcp.DstPort == 80 or (tcp.DstPort == 443 and tcp.Syn))) or (inbound and (tcp.SrcPort == 80 or (tcp.SrcPort == 443 and (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or (udp and ((inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or (inbound and (udp.SrcPort == 53 or (udp.SrcPort >= 50000 and udp.SrcPort <= 50099))) or (outbound and (udp.DstPort == 53 or (udp.DstPort >= 50000 and udp.DstPort <= 50099))))))";
+const WATCH:&std::ffi::CStr=c"!loopback and !impostor and ((tcp and ((outbound and (tcp.DstPort == 80 or (tcp.DstPort == 443 and tcp.Syn))) or (inbound and (tcp.SrcPort == 80 or (tcp.SrcPort == 443 and (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or (udp and udp.SrcPort != 53 and udp.DstPort != 53 and ((inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or (inbound and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00020046) or ((inbound and udp.SrcPort >= 50000 and udp.SrcPort <= 50099) or (outbound and udp.DstPort >= 50000 and udp.DstPort <= 50099)) and (udp.Payload[0] >= 128 or udp.Payload32[1] == 0x2112a442) or (udp.Payload[0] >= 128 and udp.Payload[0] < 192 and (udp.Payload[1] == 120 or udp.Payload[1] == 248)))) )";
+// Small control packets only. Media bytes always stay on the unmodified client path.
+const VOICE:&std::ffi::CStr=c"!loopback and !impostor and outbound and udp and udp.DstPort != 53 and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00010046";
+const META:&std::ffi::CStr=c"!loopback and !impostor and udp and ((outbound and udp.DstPort == 53) or (inbound and udp.SrcPort == 53))";
 pub fn check() -> bool {
-    [ACTIVE, WATCH].iter().all(|f| unsafe {
+    [ACTIVE, WATCH, VOICE, META].iter().all(|f| unsafe {
         WinDivertHelperCompileFilter(
             f.as_ptr(),
             0,
@@ -59,9 +62,19 @@ struct Sender {
     address: Address,
     sniff: bool,
     scratch: Vec<u8>,
+    paced: bool,
 }
 impl PacketIo for Sender {
+    fn binding(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.send(bytes)?;
+        self.paced = true;
+        Ok(())
+    }
     fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.paced {
+            return Ok(());
+        }
+
         if self.sniff {
             return Ok(());
         }
@@ -92,8 +105,8 @@ struct Worker {
     join: Option<JoinHandle<io::Result<()>>>,
 }
 impl Worker {
-    fn spawn(sniff: bool, engine: Arc<Mutex<Engine>>) -> io::Result<Self> {
-        let filter = if sniff { WATCH } else { ACTIVE };
+    fn spawn(filter: &'static std::ffi::CStr, engine: Arc<Mutex<Engine>>) -> io::Result<Self> {
+        let sniff = filter == WATCH;
         let raw = unsafe {
             WinDivertOpen(
                 filter.as_ptr(),
@@ -122,6 +135,7 @@ impl Worker {
                         address: Address::default(),
                         sniff,
                         scratch: Vec::with_capacity(4096),
+                        paced: false,
                     };
                     loop {
                         let mut n = 0;
@@ -151,6 +165,17 @@ impl Worker {
                             .lock()
                             .unwrap()
                             .process(packet, out, tx.address.interface, &mut tx);
+                        if tx.paced {
+                            // Only the dedicated IP Discovery worker waits. Never hold the
+                            // engine mutex or the main TCP/QUIC queue during the delay.
+                            tx.paced = false;
+                            if !stop.load(Ordering::Acquire) {
+                                thread::sleep(std::time::Duration::from_millis(15));
+                            }
+                            if tx.send(packet).is_err() {
+                                engine.lock().unwrap().stats.local_errors += 1;
+                            }
+                        }
                     }
                 })?,
         );
@@ -172,14 +197,22 @@ impl Drop for Worker {
         }
     }
 }
-pub struct Backend([Worker; 2]);
+pub struct Backend(Vec<Worker>, pub bool);
 impl Backend {
     pub fn start(state: Arc<Mutex<Engine>>) -> io::Result<Self> {
         if !check() {
             return Err(io::Error::other("WinDivert отклонил фильтр"));
         }
-        let observer = Worker::spawn(true, state.clone())?;
-        Ok(Self([Worker::spawn(false, state)?, observer]))
+        let enabled = state.lock().unwrap().config.meta_enabled;
+        let mut jobs = vec![
+            Worker::spawn(WATCH, state.clone())?,
+            Worker::spawn(ACTIVE, state.clone())?,
+            Worker::spawn(VOICE, state.clone())?,
+        ];
+        if enabled {
+            jobs.push(Worker::spawn(META, state)?);
+        }
+        Ok(Self(jobs, enabled))
     }
     pub fn failed(&self) -> bool {
         self.0

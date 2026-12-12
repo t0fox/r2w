@@ -6,13 +6,12 @@ use std::{
 use tg_ws_proxy_rs::{config::Config, server};
 use tokio::sync::oneshot;
 pub struct Telegram {
-    pub use_warp: bool,
     pub state: Arc<Mutex<String>>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Telegram {
-    pub fn start(use_warp: bool) -> Self {
+    pub fn start() -> Self {
         let state = Arc::new(Mutex::new("Запуск…".into()));
         let status = state.clone();
         let (stop, rx) = oneshot::channel();
@@ -25,9 +24,6 @@ impl Telegram {
             cfg.socks_port = 11443;
             cfg.max_connections = Some(96);
             cfg.no_outbound_proxy = true;
-            if use_warp {
-                cfg.outbound_proxy = Some(crate::warp::SOCKS.into());
-            }
             cfg.skip_tls_verify = false;
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -57,7 +53,6 @@ impl Telegram {
             rt.shutdown_timeout(Duration::from_secs(1));
         });
         Self {
-            use_warp,
             state,
             stop: Some(stop),
             worker: Some(worker),

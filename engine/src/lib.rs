@@ -1,8 +1,10 @@
 //! Windows policy around the pinned upstream protocol implementation.
 mod discovery;
 mod path;
+mod protector;
 pub use discovery::*;
 pub use path::*;
+pub use protector::*;
 #[cfg(windows)]
 pub mod win;
 
@@ -13,6 +15,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SERVICE: &str = "R2WDesktop";
 
 pub trait PacketIo {
+    // A dedicated WinDivert queue can pace the original outside the engine lock.
+    fn binding(&mut self, packet: &[u8]) -> io::Result<()> {
+        self.send(packet)
+    }
     fn send(&mut self, packet: &[u8]) -> io::Result<()>;
 }
 pub trait Routing {
@@ -40,12 +46,12 @@ pub enum Command {
     Stop,
     Clear,
     Probe,
-    DnsOn,
-    DnsOff,
+    MetaOn,
+    MetaOff,
+    MetaProduct(u8, bool),
+    MetaCheck,
     TelegramOn,
     TelegramOff,
-    WarpOn,
-    WarpOff,
 }
 
 #[derive(Default, Serialize, Deserialize, Clone)]
@@ -53,9 +59,11 @@ pub enum Command {
 pub struct Config {
     pub enabled: bool,
     pub catalog: Catalog,
-    pub dns: bool,
+    #[serde(default)]
+    pub meta_enabled: bool,
     pub telegram: bool,
-    pub use_warp: bool,
+    #[serde(default)]
+    pub meta_disabled: u8,
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -70,11 +78,16 @@ pub struct Stats {
     pub active: usize,
     pub cached: u64,
     pub timeouts: u64,
-    pub dns: u64,
-    pub dns_blocked: u64,
     pub meta: u64,
-    pub dns_v4: u64,
-    pub dns_v6: u64,
+    pub meta_repaired: u64,
+    pub voice_requests: u64,
+    pub voice_replies: u64,
+    pub voice_stun: u64,
+    pub voice_timeouts: u64,
+    pub voice_in: u64,
+    pub voice_out: u64,
+    pub voice_stage: u8,
+    pub voice_ms: Option<u64>,
     pub voice: u64,
     pub last_ms: Option<u64>,
     pub warm_ms: Option<u64>,
@@ -104,12 +117,14 @@ pub struct Snapshot {
     pub outcomes: Vec<Observation>,
     #[serde(default)]
     pub capacity: usize,
-    pub dns: bool,
+    #[serde(default)]
+    pub meta_enabled: bool,
     pub telegram: bool,
-    pub use_warp: bool,
+    #[serde(default)]
+    pub meta_disabled: u8,
     pub telegram_status: String,
-    pub warp: String,
-    pub warp_available: bool,
+    #[serde(default)]
+    pub protection: Vec<Protection>,
 }
 pub fn now() -> u64 {
     std::time::SystemTime::now()

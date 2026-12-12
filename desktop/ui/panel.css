@@ -1402,3 +1402,38 @@ dialog::backdrop {
     padding: 12px;
   }
 }
+.product-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+  column-gap: 22px;
+}
+.setting.product {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+}
+.product .meta-icon {
+  width: 34px;
+  height: 34px;
+}
+.product .meta-mark {
+  width: 24px;
+  height: 24px;
+}
+#voice-flow .hop {
+  opacity: 0.55;
+  transition:
+    opacity 0.28s,
+    border-color 0.28s;
+}
+#voice-flow:is([data-step='1'], [data-step='2'], [data-step='3']) .hop:first-child,
+#voice-flow:is([data-step='2'], [data-step='3']) .hop:nth-child(2),
+#voice-flow[data-step='3'] .hop:last-child {
+  opacity: 1;
+  border-color: var(--acc);
+}
+#voice-flow[data-step='4'] .hop:nth-child(2) {
+  opacity: 1;
+  border-color: var(--amber);
+}

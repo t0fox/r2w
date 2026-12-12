@@ -7,6 +7,10 @@ on 2026-12-12. The Git dependencies are pinned and unchanged. Desktop adaptation
 are in engine/src, service/src and desktop/ui. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
+- Meta Protector uses router/files/meta-ranges.txt from the pinned R2O revision,
+  reproduced as engine/src/meta-ranges.txt. Windows voice handling adapts
+  crates/r2o-controller/src/voice_discovery.rs and the r2o-core STUN parser
+  under the same AGPL-3.0-only terms.
 - r2o-core, protocol parsers, plan compiler, executor, wire helpers, test inputs
   and panel assets, AGPL-3.0-only. The earlier MIT notice and Necronicle MIT
   notice for adapted traffic components accompany the distribution.

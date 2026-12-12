@@ -49,7 +49,11 @@ impl Target {
             interface,
             endpoint,
             host: String::from_utf8(name.to_ascii_lowercase()).ok()?,
-            transport: if shape == SHAPE_QUIC { 17 } else { 6 },
+            transport: if matches!(shape, SHAPE_QUIC | SHAPE_VOICE) {
+                17
+            } else {
+                6
+            },
             shape,
             profile,
             backend: BACKEND,
@@ -64,6 +68,7 @@ pub enum Recipe {
     Reverse,
     Header,
     QuicSplit,
+    VoiceBinding,
 }
 impl Recipe {
     pub fn available() -> impl Iterator<Item = Self> {
@@ -72,12 +77,16 @@ impl Recipe {
             Self::Reverse,
             Self::Header,
             Self::QuicSplit,
+            Self::VoiceBinding,
             Self::Direct,
         ]
         .into_iter()
-        .filter(|r| *r == Self::Direct || r.plan().is_some())
+        .filter(|r| matches!(*r, Self::Direct | Self::VoiceBinding) || r.plan().is_some())
     }
     pub fn description(self) -> String {
+        if self == Self::VoiceBinding {
+            return "udp voice\nSTUN Binding → 15 ms → IP Discovery".into();
+        }
         self.text()
             .and_then(|text| {
                 text.split_once("\nproto ")
@@ -91,13 +100,16 @@ impl Recipe {
             Self::Reverse => "tcp tls\nsplit sni_start +1\norder reverse",
             Self::Header => "tcp tls\nsplit payload_start +1\norder forward",
             Self::QuicSplit => "udp quic\nquicsplit 1",
-            Self::Direct => return None,
+            Self::Direct | Self::VoiceBinding => return None,
         };
         Some(format!(
             "r2o-plan 1 11\nid 00000000000000000000000000000000\nproto {body}\n"
         ))
     }
     fn plan(self) -> Option<&'static Plan> {
+        if self == Self::VoiceBinding {
+            return None;
+        }
         static PLANS: OnceLock<[Option<Plan>; 5]> = OnceLock::new();
         PLANS.get_or_init(|| {
             [
@@ -119,7 +131,13 @@ impl Recipe {
             t.transport == 6 && matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY | SHAPE_ECH_TCP);
         let quic = t.transport == 17 && t.shape == SHAPE_QUIC;
         match self {
-            Self::Direct => tcp || quic || t.transport == 6 && t.shape == SHAPE_HTTP,
+            Self::VoiceBinding => t.transport == 17 && t.shape == SHAPE_VOICE,
+            Self::Direct => {
+                (t.transport == 17 && t.shape == SHAPE_VOICE)
+                    || tcp
+                    || quic
+                    || t.transport == 6 && t.shape == SHAPE_HTTP
+            }
             Self::QuicSplit => quic && self.plan().is_some(),
             _ => tcp && matches!(t.profile, 1 | 2) && self.plan().is_some(),
         }

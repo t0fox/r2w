@@ -7,7 +7,7 @@ root = Path(__file__).resolve().parents[1]
 output = Path(os.environ.get("PANEL_CAPTURE", root / "build" / "panel"))
 output.mkdir(parents=True, exist_ok=True)
 mock = r"""
-window.test = {enabled:false,connection:'ready',actions:[],dns:true,telegram:true};
+window.test = {enabled:false,connection:'ready',actions:[],meta:true,telegram:true};
 const sample = [
   ['www.example.org','192.0.2.14:443','Middle',6,1,118],
   ['video.example.org','192.0.2.28:443','Reverse',6,1,52],
@@ -27,18 +27,20 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  if(op==='disable')test.enabled=false;
  if(op==='stop'){test.enabled=false;test.connection='stopped'}
  if(op==='clear')test.empty=true;
- for(const k of ['dns','telegram','warp'])if(op===k+'_on'||op===k+'_off')test[k]=op===k+'_on';
+ for(const k of ['meta','telegram'])if(op===k+'_on'||op===k+'_off')test[k]=op===k+'_on';
+ if(op?.meta_product)test.disabled=1<<op.meta_product[0];
  if(key==='export')return 'report.json';
  if(key==='preference'){test[args.name]=args.on;return args.on}
+ const portable=location.search==='?portable';
  const running=test.connection==='ready',enabled=running&&test.enabled,filled=enabled&&!test.empty;
- const stats={packets:4823,applied:86,cached:34,active:1,connected:112,ack:95,protocol:73,application:14,last_ms:52,cold_ms:118,warm_ms:52,dns:122,dns_v4:91,dns_v6:35,meta:6,voice:2,dns_blocked:0,local_errors:0,timeouts:3};
+ const stats={packets:4823,applied:86,cached:34,active:1,connected:112,ack:95,protocol:73,application:14,last_ms:52,cold_ms:118,warm_ms:52,meta:6,voice:2,voice_requests:3,voice_replies:2,voice_stage:3,voice_stun:2,voice_timeouts:1,voice_in:218,voice_out:133,voice_ms:42,meta_repaired:2,local_errors:0,timeouts:3};
  if(!enabled)for(const k in stats)stats[k]=k.endsWith('_ms')?null:0;
- return {version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,minimize:test.minimize??true,connection:test.connection,
- resources:{system:88.1,svc:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans},
- service:{enabled,running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
+ return {portable,version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,minimize:test.minimize??true,connection:test.connection,
+ resources:{system:88.1,svc:portable&&!enabled?null:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans},
+ service:{enabled,running:portable?enabled:running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
  catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
- log:['1773999890  Обработка отключена'],memory:18700000,cpu:.2,dns:test.dns,telegram:test.telegram,
- telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',use_warp:!!test.warp,warp_available:true,warp:'Локальный прокси доступен',
+ log:['1773999890  Обработка отключена'],memory:portable&&!enabled?0:18700000,cpu:.2,meta_enabled:test.meta,meta_disabled:test.disabled||0,protection:Array.from({length:7},(_,i)=>({seen:1,verified:i===4?0:1,failed:0,checking:i===4})),telegram:test.telegram,
+ telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',
  error:test.connection==='denied'?'Отказано в доступе. (os error 5)':''}};
 }}};
 """
@@ -52,7 +54,7 @@ with sync_playwright() as pw:
     page.set_default_timeout(2800)
     ui = root / "desktop/ui"
     def serve(route):
-        path = (ui / route.request.url.split(".invalid/")[1]).resolve()
+        path = (ui / route.request.url.split(".invalid/")[1].split("?")[0]).resolve()
         if path.is_relative_to(ui) and path.is_file():
             route.fulfill(path=path)
         else:
@@ -140,7 +142,7 @@ with sync_playwright() as pw:
     assert "clear" not in page.evaluate("test.actions")
     for width,height in [(1080,720),(915,618),(720,520)]:
         page.set_viewport_size(dict(width=width,height=height))
-        for name in ['live','telegram','warp','dns-page','updates','diagnostics','logs','settings','boxes','now']:
+        for name in ['live','telegram','voice','protector','updates','diagnostics','logs','settings','boxes','now']:
             go(name)
             page.wait_for_timeout(670 if width==1080 else 240)
             if width==1080 or name=="now":snap(f"{name}-{width}")
@@ -187,10 +189,12 @@ with sync_playwright() as pw:
     click("#export")
     go("telegram")
     click("#telegram-on")
-    go("warp")
-    click("#use_warp")
-    go("dns-page")
-    click("#dns")
+    go("voice")
+    assert "Обмен RTP" in page.inner_text("#voice-state")
+    go("protector")
+    click("#product-1")
+    assert not page.is_checked("#product-1")
+    click("#meta-on")
     go("boxes")
     click("#clear")
     click("#yes")
@@ -202,7 +206,30 @@ with sync_playwright() as pw:
     assert 'Нет связи' in page.inner_text("#now-title")
     assert page.inner_text("#metric-packets")=="—"
     assert page.inner_text("#toggle")=="Повторить"
-    assert set(['export','clear','enable','disable','preference','telegram_off','dns_off','warp_on']).issubset(page.evaluate('test.actions'))
+    assert set(['export','clear','enable','disable','preference','telegram_off','meta_off']).issubset(page.evaluate('test.actions.filter(x=>typeof x==="string")'))
     print("actions",page.evaluate('test.actions'),"errors",errors)
+    assert not errors
+    page.set_viewport_size(dict(width=1080,height=720))
+    page.goto("https://panel.invalid/index.html?portable")
+    page.wait_for_timeout(830)
+    assert page.inner_text('#now-title')=='Готово к запуску'
+    assert page.inner_text('.mast-state-text')=='Без установки'
+    assert page.inner_text('#discovery-cpu-value')=='1.5 %'
+    snap('portable')
+    click('#toggle')
+    page.wait_for_timeout(750)
+    assert page.inner_text('#now-title')=='Обработка включена'
+    snap('portable-active')
+    go('settings')
+    assert not page.locator('#autostart').is_visible()
+    assert 'выйти' in page.inner_text('#stop')
+    go('updates')
+    assert not page.locator('#update-auto').is_visible()
+    assert page.inner_text('#update-check')=='Копировать ссылку'
+    go('now')
+    click('#toggle')
+    page.wait_for_timeout(480)
+    assert page.inner_text('#now-title')=='Готово к запуску'
+    print('portable labels, activation, shutdown and update view',errors)
     assert not errors
     browser.close()

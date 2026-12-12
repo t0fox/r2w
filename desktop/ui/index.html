@@ -58,17 +58,7 @@
           <path d="m21 3-7 18-3.2-7.1L3 10.5 21 3Z" />
           <path d="m10.8 13.9 4.4-4.4" />
         </symbol>
-        <symbol id="i-warp" viewBox="0 0 24 24">
-          <path
-            d="M18.5 6.8c1.3-.25 2.2-.15 2.65.4 1.2 1.5-1.55 5.2-6.25 8.35-4.7 3.15-9.45 4.4-10.65 2.9-.55-.7-.25-1.8.7-3.15"
-            stroke="var(--warp-orbit, currentColor)"
-          />
-          <path
-            d="M11.5 4.6c.75 3.8 1.9 5 5.8 5.8-3.9.8-5.05 2-5.8 5.8-.75-3.8-1.9-5-5.8-5.8 3.9-.8 5.05-2 5.8-5.8Z"
-            fill="currentColor"
-            stroke="none"
-          />
-        </symbol>
+        <symbol id="i-voice" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4" /></symbol>
         <symbol id="i-updates" viewBox="0 0 24 24">
           <path d="M12 3v12" />
           <path d="m7 10 5 5 5-5" />
@@ -113,14 +103,9 @@
           <rect x="3" y="16" width="6" height="4" rx="1" />
           <rect x="15" y="16" width="6" height="4" rx="1" />
         </symbol>
-        <symbol id="i-meta-dns" viewBox="0 0 24 24">
+        <symbol id="i-shield" viewBox="0 0 24 24">
           <path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6l-8-3Z" />
           <path d="m8 12 3 3 5-6" />
-        </symbol>
-        <symbol id="i-dns" viewBox="0 0 24 24">
-          <rect x="4" y="4" width="16" height="6" rx="2" />
-          <rect x="4" y="14" width="16" height="6" rx="2" />
-          <path d="M8 7h1m-1 10h1m4-10h3m-3 10h3" />
         </symbol>
         <symbol id="i-telegram-watchdog" viewBox="0 0 24 24">
           <path d="m20 5-5 10-3-3-6-2 14-5ZM5 16v3m4-4v4m4-2v2" />
@@ -200,14 +185,18 @@
               <b id="nav-telegram"></b>
             </a>
 
-            <a id="warp-nav" href="#warp" data-nav="warp" title="WARP">
-              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-warp"></use></svg>
-              <span class="nav-label">WARP</span>
+            <a href="#voice" data-nav="voice" title="Discord Voice">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-voice"></use></svg>
+              <span class="nav-label"
+                ><span class="nav-full">Discord Voice</span><span class="nav-short">Discord</span></span
+              >
             </a>
-            <a data-nav="dns-page" href="#dns-page" title="DNS и Meta"
-              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-dns" /></svg
-              ><span class="nav-label">DNS и Meta</span></a
-            >
+            <a href="#protector" data-nav="protector" title="Meta Protector">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield"></use></svg>
+              <span class="nav-label"
+                ><span class="nav-full">Meta Protector</span><span class="nav-short">Meta</span></span
+              >
+            </a>
             <a href="#updates" data-nav="updates" title="Обновления">
               <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-updates"></use></svg>
               <span class="nav-label"
@@ -410,9 +399,9 @@
                 <a class="jump" href="#boxes">Открыть каталог</a>
               </details>
               <details class="block card">
-                <summary>DNS и Meta <span id="dns-summary"></span></summary>
-                <div id="dns-mini"></div>
-                <a class="jump" href="#dns-page">Управление наблюдением</a>
+                <summary>Meta Protector <span id="meta-summary"></span></summary>
+                <div id="meta-mini"></div>
+                <a class="jump" href="#protector">Настроить защиту</a>
               </details>
             </div>
           </section>
@@ -512,6 +501,7 @@
                 <option value="">Все протоколы</option>
                 <option>TLS</option>
                 <option>QUIC</option>
+                <option>Голос</option>
                 <option>HTTP</option>
               </select>
               <button id="reload-catalog" class="btn">Обновить</button>
@@ -698,7 +688,6 @@
                   и пароль пустыми.
                 </li>
               </ol>
-              <a class="jump" href="#warp">Маршрут через WARP</a>
             </section>
             <section class="card block">
               <h3>Диагностика Telegram</h3>
@@ -709,66 +698,74 @@
               </p>
             </section>
           </section>
-          <section class="sheet" data-screen="warp" id="warp" data-kicker="Сервисы" data-title="WARP" hidden>
-            <header class="screen-head">
-              <div class="screen-head-copy">
-                <span class="kicker">Сервисы</span>
-                <h2>WARP</h2>
-                <p>Дополнительный маршрут для локального прокси Telegram.</p>
-              </div>
-            </header>
-            <section class="card block">
-              <h3>Cloudflare WARP</h3>
-              <label class="setting"
-                ><span><strong>Использовать WARP</strong><small>Локальный прокси на порту 40000</small></span
-                ><input type="checkbox" role="switch" id="use_warp"
-              /></label>
-              <div class="route" id="warp-flow"></div>
-              <div id="warp-details"></div>
-            </section>
-            <section class="card block">
-              <h3>Модуль WARP</h3>
-              <p>
-                Установка, регистрация и обновление выполняются в клиенте Cloudflare. Выберите режим
-                локального прокси и порт 40000. Если WARP пропадёт, Telegram-прокси приостановится до его
-                возврата.
-              </p>
-              <a class="jump" href="#telegram">К Telegram</a>
-            </section>
-          </section>
           <section
             class="sheet"
-            data-screen="dns-page"
-            id="dns-page"
+            data-screen="voice"
+            id="voice"
             data-kicker="Сервисы"
-            data-title="DNS и Meta"
+            data-title="Discord Voice"
             hidden
           >
             <header class="screen-head">
               <div class="screen-head-copy">
                 <span class="kicker">Сервисы</span>
-                <h2>DNS и Meta</h2>
-                <p>Обработка ответов DNS на этом компьютере. Системные параметры DNS сохраняются.</p>
+                <h2>Discord Voice</h2>
+                <p>Откройте голосовой канал. R2W покажет, на каком этапе остановилось подключение.</p>
               </div>
             </header>
             <section class="card block">
-              <h3>DNS</h3>
-              <label class="setting"
-                ><span
-                  ><strong>Наблюдать ответы DNS</strong
-                  ><small>Открытые запросы UDP · адреса IPv4 и IPv6</small></span
-                ><input type="checkbox" role="switch" id="dns"
-              /></label>
-              <div id="dns-details"></div>
+              <div class="tools">
+                <h3 id="voice-state"></h3>
+                <span class="mono" id="voice-latency"></span>
+              </div>
+              <div class="route" id="voice-flow"></div>
+              <p id="voice-guide"></p>
             </section>
             <section class="card block">
-              <h3>
-                <span class="meta-icon"><span class="meta-mark meta-mark-quest"></span></span> Meta
-              </h3>
+              <h3>С начала обработки</h3>
+              <div id="voice-details"></div>
+              <p>
+                План сохраняется после ответа на IP Discovery и передачи RTP в обе стороны. Если микрофон
+                выключен, исходящих пакетов может не быть.
+              </p>
+            </section>
+          </section>
+          <section
+            class="sheet"
+            data-screen="protector"
+            id="protector"
+            data-kicker="Сервисы"
+            data-title="Meta Protector"
+            hidden
+          >
+            <header class="screen-head">
+              <div class="screen-head-copy">
+                <span class="kicker">Сервисы</span>
+                <h2>Meta Protector</h2>
+                <p>
+                  Восстанавливает IPv4-адреса выбранных сервисов, если имя не найдено или получен локальный
+                  либо нулевой адрес.
+                </p>
+              </div>
+            </header>
+            <section class="card block">
+              <label class="setting"
+                ><span
+                  ><strong>Защита Meta</strong
+                  ><small>Проверять имена через Cloudflare по HTTPS и сверять сертификат сервиса</small></span
+                ><input type="checkbox" role="switch" id="meta-on"
+              /></label>
+              <div class="product-list" id="products"></div>
+            </section>
+            <section class="card block">
+              <div class="tools">
+                <h3>Проверка адресов</h3>
+                <button class="btn" id="meta-check">Проверить сейчас</button>
+              </div>
               <div id="meta-details"></div>
               <p>
-                Классификация включается вместе с наблюдением DNS. У Windows-адаптера пока нет отдельной
-                подмены ответов, базы CDN и управления зашифрованными резолверами.
+                Поддерживаются обычные запросы A по UDP. Защищённые запросы, IPv6 и системные настройки
+                остаются без изменений. После проверки может понадобиться повторное подключение приложения.
               </p>
             </section>
           </section>

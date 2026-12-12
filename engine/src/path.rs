@@ -3,12 +3,11 @@
 use crate::*;
 use r2o_core::{
     control::*,
-    dns,
     http_response::HttpResponseParser,
-    httpup, meta,
+    httpup,
     packet::{PacketView, client_tcp_profile},
     plan::PacketInput,
-    quic, stun, tls,
+    quic, tls,
 };
 use std::{
     collections::HashMap,
@@ -56,18 +55,8 @@ impl Flow {
         }
     }
 }
-struct Question {
-    at: Instant,
-    host: String,
-    query: Vec<u8>,
-}
-#[derive(Default)]
-struct Media {
-    last: [Option<(u32, u16)>; 2],
-    progress: [u8; 2],
-    at: Option<Instant>,
-    confirmed: bool,
-}
+mod voice;
+use voice::Media;
 #[derive(Default)]
 pub struct Engine {
     pub config: Config,
@@ -79,7 +68,7 @@ pub struct Engine {
     next_id: u64,
     failed: HashMap<Target, (usize, Instant)>,
     generation: u64,
-    questions: HashMap<(Key, u16), Question>,
+    pub(crate) protector: Protector,
     media: HashMap<Key, Media>,
     own: HashMap<(u16, SocketAddr), Instant>,
     pub outcomes: std::collections::VecDeque<Observation>,
@@ -122,7 +111,7 @@ impl Engine {
         self.network = context;
         self.flows.clear();
         self.outcomes.clear();
-        self.questions.clear();
+        self.protector.reset();
         self.media.clear();
         self.failed.clear();
         self.stats = Stats::default();
@@ -151,12 +140,10 @@ impl Engine {
     }
     pub fn tick(&mut self, at: Instant) {
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
-        self.questions
-            .retain(|_, q| at.duration_since(q.at).as_secs() < 8);
+        self.protector.tick(at);
         self.failed
             .retain(|_, (_, t)| at.duration_since(*t).as_secs() < 90);
-        self.media
-            .retain(|_, m| m.at.is_some_and(|t| at.duration_since(t).as_secs() < 30));
+        self.voice_tick(at);
         let lost: Vec<_> = self
             .flows
             .extract_if(|_, f| at.duration_since(f.start) > Duration::from_secs(5))
@@ -254,8 +241,30 @@ impl Engine {
         } else {
             &p[v.udp_payload_range(p)?]
         };
-        if v.protocol == 17 && peer.port() != 443 {
-            self.observe_udp(k, data, out, at);
+        if v.protocol == 17 && peer.port() == 53 {
+            if let Some(answer) = self.protector.process(
+                &self.config,
+                &mut self.stats,
+                (local, peer, interface),
+                data,
+                out,
+                at,
+            ) {
+                let revised = udp_with_payload(p, &answer)?;
+                if io.send(&revised).is_ok() {
+                    self.stats.meta_repaired += 1;
+                    return Some(true);
+                }
+                self.stats.local_errors += 1;
+            }
+            return None;
+        }
+        if v.protocol == 17
+            && (peer.port() != 443
+                || (data.len() == 74 && data[0] == 0)
+                || self.media.contains_key(&k))
+        {
+            self.voice(k, p, data, out, at, io);
             return None;
         }
         if !out {
@@ -396,6 +405,9 @@ impl Engine {
             qid = Some(quic::r2o_quic_initial_flight_id(data)?);
             Target::new(&self.network, interface, peer, &host, SHAPE_QUIC, 0)?
         };
+        if target.transport == 17 || target.endpoint.port() == 443 {
+            self.protector.learn(&self.config, &target.host, at);
+        }
         let end = input.seq.wrapping_add(expected as u32);
         // A retransmission shares its ACK and server response with the first
         // attempt. Keep the same recipe and deadline even if parallel flows
@@ -462,63 +474,20 @@ impl Engine {
         );
         Some(true)
     }
-    fn observe_udp(&mut self, k: Key, data: &[u8], out: bool, at: Instant) {
-        if k.peer.port() == 53 && self.config.dns && data.len() >= 12 {
-            let id = (k, u16::from_be_bytes([data[0], data[1]]));
-            if out && self.questions.len() < 256 {
-                if let Some((host, query)) = dns::observed_address_question(data) {
-                    self.questions.insert(
-                        id,
-                        Question {
-                            at,
-                            host,
-                            query: query.to_vec(),
-                        },
-                    );
-                }
-            } else if !out
-                && let Some(q) = self.questions.remove(&id)
-                && let Ok(a) = dns::parse_address_reply(data, &q.query, &q.host)
-            {
-                self.stats.dns += 1;
-                if a.iter().any(|ip| ip.is_ipv4()) {
-                    self.stats.dns_v4 += 1
-                }
-                if a.iter().any(|ip| ip.is_ipv6()) {
-                    self.stats.dns_v6 += 1
-                }
-                if meta::product(&q.host).is_some() {
-                    self.stats.meta += 1
-                }
-                if a.iter().any(|ip| ip.is_loopback() || ip.is_unspecified()) {
-                    self.stats.dns_blocked += 1
-                }
-            }
-        } else if out
-            && stun::is_discord_voice_request(data, k.peer.port())
-            && self.media.len() < 64
-        {
-            self.media.entry(k).or_default().at = Some(at);
-        } else if data.len() > 12
-            && data[0] >> 6 == 2
-            && !(192..224).contains(&data[1])
-            && let Some(m) = self.media.get_mut(&k)
-        {
-            let i = out as usize;
-            let seq = u16::from_be_bytes([data[2], data[3]]);
-            let ssrc = u32::from_be_bytes(data[8..12].try_into().unwrap());
-            if let Some((id, last)) = m.last[i]
-                && id == ssrc
-                && (1..128).contains(&seq.wrapping_sub(last))
-            {
-                m.progress[i] = m.progress[i].saturating_add(1)
-            }
-            m.last[i] = Some((ssrc, seq));
-            m.at = Some(at);
-            if !m.confirmed && m.progress.iter().all(|&n| n >= 3) {
-                m.confirmed = true;
-                self.stats.voice += 1;
-            }
-        }
+}
+
+// Called only for a parsed UDP packet with a fixed IPv4/IPv6 header.
+// Sender always recalculates the IP and UDP checksums before injection.
+fn udp_with_payload(packet: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
+    let off = PacketView::parse(packet)?.udp_payload_range(packet)?.start;
+    let mut reply = packet[..off].to_vec();
+    reply.extend_from_slice(payload);
+    let n = u16::try_from(reply.len()).ok()?;
+    if reply[0] >> 4 == 4 {
+        reply[2..4].copy_from_slice(&n.to_be_bytes())
+    } else {
+        reply[4..6].copy_from_slice(&(n - 40).to_be_bytes())
     }
+    reply[off - 4..off - 2].copy_from_slice(&(payload.len() as u16 + 8).to_be_bytes());
+    Some(reply)
 }

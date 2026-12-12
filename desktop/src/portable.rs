@@ -207,9 +207,9 @@ impl Session {
         {
             let config = Config {
                 enabled: false,
-                dns: s.dns,
+                meta_enabled: s.meta_enabled,
                 telegram: s.telegram,
-                use_warp: s.use_warp,
+                meta_disabled: s.meta_disabled,
                 catalog: engine::Catalog {
                     rows: s.catalog.clone(),
                 },
@@ -233,9 +233,8 @@ impl Drop for Session {
 fn idle(op: Command) -> io::Result<Snapshot> {
     let mut c = disk()?.load()?;
     match op {
-        Command::DnsOn | Command::DnsOff => c.dns = op == Command::DnsOn,
+        Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op),
         Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
-        Command::WarpOn | Command::WarpOff => c.use_warp = op == Command::WarpOn,
         Command::Clear => c.catalog.rows.clear(),
         Command::Status
         | Command::Overview
@@ -253,9 +252,9 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     Ok(Snapshot {
         catalog_revision: "idle".into(),
         version: VERSION.into(),
-        dns: c.dns,
+        meta_enabled: c.meta_enabled,
         telegram: c.telegram,
-        use_warp: c.use_warp,
+        meta_disabled: c.meta_disabled,
         catalog: if matches!(op, Command::Overview | Command::Monitor) {
             Vec::new()
         } else {

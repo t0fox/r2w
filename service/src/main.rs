@@ -1,7 +1,7 @@
 mod divert;
 mod network;
+mod protector;
 mod telegram;
-mod warp;
 use engine::{
     Command, Engine, Ipc, Routing, SERVICE, Snapshot, Storage, VERSION,
     win::{Disk, Local, Meter, Server},
@@ -63,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(
             cmd @ ("--status" | "--enable" | "--disable" | "--clear" | "--telegram-on"
-            | "--telegram-off" | "--stop"),
+            | "--telegram-off" | "--meta-on" | "--meta-off" | "--stop"),
         ) => {
             let op = match cmd {
                 "--enable" => Command::Enable,
@@ -71,6 +71,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "--clear" => Command::Clear,
                 "--telegram-on" => Command::TelegramOn,
                 "--telegram-off" => Command::TelegramOff,
+                "--meta-on" => Command::MetaOn,
+                "--meta-off" => Command::MetaOff,
                 "--stop" => Command::Stop,
                 _ => Command::Status,
             };
@@ -132,7 +134,7 @@ struct Service {
     disk: Option<Disk>,
     backend: Option<divert::Backend>,
     tg: Option<telegram::Telegram>,
-    warp_ready: bool,
+    checking: Option<thread::JoinHandle<()>>,
     error: String,
     write_error: String,
     probe: Arc<Mutex<String>>,
@@ -164,15 +166,21 @@ impl Service {
         }
     }
     fn reconcile(&mut self, force: bool) {
-        let (desired, telegram, use_warp) = {
+        let (desired, telegram, meta) = {
             let e = self.engine.lock().unwrap();
             (
                 e.config.enabled && !self.sleeping,
                 e.config.telegram,
-                e.config.use_warp,
+                e.config.meta_enabled,
             )
         };
-        if !desired || force || self.backend.as_ref().is_some_and(divert::Backend::failed) {
+        if !desired
+            || force
+            || self
+                .backend
+                .as_ref()
+                .is_some_and(|b| b.failed() || b.1 != meta)
+        {
             self.backend.take();
             self.tg.take();
             let mut e = self.engine.lock().unwrap();
@@ -190,13 +198,9 @@ impl Service {
                 Err(e) => self.error = format!("WinDivert · {e}"),
             }
         }
-        self.warp_ready = warp::available();
-        if self.tg.as_ref().is_some_and(|t| t.use_warp != use_warp) {
-            self.tg.take();
-        }
-        if self.backend.is_some() && telegram && (!use_warp || self.warp_ready) {
+        if self.backend.is_some() && telegram {
             if self.tg.is_none() {
-                self.tg = Some(telegram::Telegram::start(use_warp))
+                self.tg = Some(telegram::Telegram::start())
             }
         } else {
             self.tg.take();
@@ -224,10 +228,10 @@ impl Service {
                         self.exit = cmd == Command::Stop
                     }
                     Command::Clear => e.clear(),
-                    Command::DnsOn | Command::DnsOff => e.config.dns = cmd == Command::DnsOn,
-                    Command::WarpOn | Command::WarpOff => {
-                        e.config.use_warp = cmd == Command::WarpOn
-                    }
+                    Command::MetaOn
+                    | Command::MetaOff
+                    | Command::MetaProduct(..)
+                    | Command::MetaCheck => e.meta_config(cmd),
                     Command::TelegramOn | Command::TelegramOff => {
                         e.config.telegram = cmd == Command::TelegramOn
                     }
@@ -283,26 +287,15 @@ impl Service {
             } else {
                 e.log.iter().cloned().collect()
             },
-            dns: e.config.dns,
+            meta_enabled: e.config.meta_enabled,
+            meta_disabled: e.config.meta_disabled,
+            protection: e.protection(),
             telegram: e.config.telegram,
-            use_warp: e.config.use_warp,
-            warp_available: self.warp_ready,
-            telegram_status: if e.config.telegram && e.config.use_warp && !self.warp_ready {
-                "Ожидание прокси WARP · порт 40000".into()
-            } else {
-                self.tg
-                    .as_ref()
-                    .map(|t| t.state.lock().unwrap().clone())
-                    .unwrap_or_default()
-            },
-            warp: if self.warp_ready {
-                "Локальный прокси доступен"
-            } else if warp::installed() {
-                "Нужен режим локального прокси на порту 40000"
-            } else {
-                "Клиент не обнаружен"
-            }
-            .into(),
+            telegram_status: self
+                .tg
+                .as_ref()
+                .map(|t| t.state.lock().unwrap().clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -333,7 +326,7 @@ fn run(
         disk: owner.is_none().then_some(disk),
         backend: None,
         tg: None,
-        warp_ready: warp::available(),
+        checking: None,
         error: String::new(),
         write_error: String::new(),
         probe: Default::default(),
@@ -378,6 +371,16 @@ fn run(
             check = Instant::now();
             app.metrics = app.meter.read();
             app.engine.lock().unwrap().tick(check);
+            if app.backend.is_some()
+                && app
+                    .checking
+                    .as_ref()
+                    .is_none_or(thread::JoinHandle::is_finished)
+                && let Some(job) = app.engine.lock().unwrap().meta_job(check)
+            {
+                let engine = app.engine.clone();
+                app.checking = Some(thread::spawn(move || protector::verify(engine, job)));
+            }
             if app.last_save.elapsed() >= Duration::from_secs(10) {
                 app.save()
             }
@@ -393,8 +396,6 @@ fn run(
                 }
                 if changed || app.backend.is_some() || app.engine.lock().unwrap().config.enabled {
                     app.reconcile(changed)
-                } else {
-                    app.warp_ready = warp::available();
                 }
             }
         }

@@ -235,40 +235,136 @@ fn split_client_hello_waits_for_the_entire_record() {
 }
 
 #[test]
-fn udp_evidence_requires_a_matched_exchange() {
+fn protector_only_repairs_verified_matching_a_records() {
     let mut e = init();
     let mut sink = Capture::default();
-    e.config.dns = true;
     let q = r2o_core::dns::build_a_query(213, "www.instagram.com").unwrap();
     let mut a = q.clone();
     a[2..4].copy_from_slice(&[0x81, 0x80]);
     a[7] = 1;
     a.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 0, 0, 0, 0]);
-    e.process(&frame(false, true, 53, true, &q), true, 1, &mut sink);
-    e.process(&frame(false, false, 53, true, &a), false, 2, &mut sink);
-    assert_eq!(e.stats.dns, 0);
-    e.process(&frame(false, false, 53, true, &a), false, 1, &mut sink);
-    assert_eq!((e.stats.dns, e.stats.meta, e.stats.dns_blocked), (1, 1, 1));
-    let stun = r2o_core::stun::binding_request([3; 12]);
-    e.process(&frame(false, true, 50002, true, &stun), true, 1, &mut sink);
-    for outbound in [true, false] {
-        assert_eq!(e.stats.voice, 0);
-        for seq in 0..6 {
-            let mut rtp = [0; 16];
-            rtp[0] = 128;
-            rtp[1] = 111;
-            rtp[3] = seq;
-            rtp[11] = 9;
-            e.process(
-                &frame(false, outbound, 50002, true, &rtp),
-                outbound,
-                1,
-                &mut sink,
-            );
+    let query = frame(false, true, 53, true, &q);
+    let response = frame(false, false, 53, true, &a);
+    e.process(&query, true, 1, &mut sink);
+    assert!(e.meta_job(std::time::Instant::now()).is_none());
+    e.meta_config(Command::MetaOn);
+    e.process(&query, true, 1, &mut sink);
+    let job = e.meta_job(std::time::Instant::now()).unwrap();
+    assert_eq!(job.host, "www.instagram.com");
+    assert!(job.addresses(&a).is_empty());
+    assert!(!meta_edge("127.0.0.1".parse().unwrap()));
+    e.meta_result(job, Some(("157.240.1.1".parse().unwrap(), 60)));
+    e.process(&response, false, 2, &mut sink);
+    assert_eq!(e.stats.meta, 0);
+    e.process(&response, false, 1, &mut sink);
+    assert_eq!((e.stats.meta, e.stats.meta_repaired), (1, 1));
+    let payload = &sink.0.last().unwrap()[28..];
+    assert_eq!(
+        r2o_core::dns::parse_a_reply(payload, &q, "www.instagram.com").unwrap()[0].octets(),
+        [157, 240, 1, 1]
+    );
+    let mut valid = a.clone();
+    let n = valid.len();
+    valid[n - 4..].copy_from_slice(&[1, 2, 3, 4]);
+    e.process(&query, true, 1, &mut sink);
+    let good = frame(false, false, 53, true, &valid);
+    e.process(&good, false, 1, &mut sink);
+    assert_eq!(sink.0.last().unwrap(), &good);
+    let mut secure = q.clone();
+    secure[11] = 1;
+    secure.extend_from_slice(&[0, 0, 41, 16, 0, 0, 0, 128, 0, 0, 0]);
+    e.process(&frame(false, true, 53, true, &secure), true, 1, &mut sink);
+    e.process(&response, false, 1, &mut sink);
+    assert_eq!(sink.0.last().unwrap(), &response);
+    e.process(&query, true, 1, &mut sink);
+    e.meta_config(Command::MetaProduct(1, false));
+    e.process(&response, false, 1, &mut sink);
+    assert_eq!(e.stats.meta_repaired, 1);
+    assert_eq!(e.protection()[1].seen, 0);
+    let late = e.meta_job(std::time::Instant::now()).unwrap();
+    e.reset("B".into());
+    e.meta_result(late, Some(("157.240.1.1".parse().unwrap(), 60)));
+    assert!(e.protection().iter().all(|p| p.verified == 0));
+}
+
+fn discovery(reply: bool) -> [u8; 74] {
+    let mut d = [0u8; 74];
+    d[..4].copy_from_slice(&[0, if reply { 2 } else { 1 }, 0, 70]);
+    d[7] = 9;
+    if reply {
+        d[8..17].copy_from_slice(b"192.0.2.1");
+        d[73] = 8;
+    }
+    d
+}
+#[test]
+fn discord_discovery_multi_port_requires_exact_reply_and_media() {
+    for v6 in [true, false] {
+        for port in [50002, 51892] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let request = frame(v6, true, port, true, &discovery(false));
+            e.process(&request, true, 1, &mut sink);
+            assert_eq!(sink.0.len(), 2);
+            let bind = &sink.0[0];
+            assert!(r2o_core::stun::is_binding_request(
+                &bind[PacketView::parse(bind)
+                    .unwrap()
+                    .udp_payload_range(bind)
+                    .unwrap()]
+            ));
+            assert_eq!(sink.0[1], request);
+            let mut wrong = discovery(true);
+            wrong[7] = 8;
+            e.process(&frame(v6, false, port, true, &wrong), false, 1, &mut sink);
+            let response = frame(v6, false, port, true, &discovery(true));
+            e.process(&response, false, 2, &mut sink);
+            assert_eq!(e.stats.voice_replies, 0);
+            e.process(&response, false, 1, &mut sink);
+            assert_eq!(e.stats.voice_replies, 1);
+            assert!(e.config.catalog.rows.is_empty());
+            for out in [true, false] {
+                assert_eq!(e.stats.voice, 0);
+                for seq in 0..6 {
+                    let mut rtp = [0; 16];
+                    rtp[0] = 128;
+                    rtp[1] = 120;
+                    rtp[3] = seq;
+                    rtp[11] = if out { 9 } else { 7 };
+                    let packet = frame(v6, out, port, true, &rtp);
+                    e.process(&packet, out, 1, &mut sink);
+                    assert_eq!(sink.0.last().unwrap(), &packet);
+                }
+            }
+            assert_eq!((e.stats.voice, e.stats.voice_stage), (1, 3));
+            assert_eq!(e.config.catalog.rows[0].recipe, Recipe::VoiceBinding);
+            e.reset("A".into());
+            e.process(&request, true, 1, &mut sink);
+            assert_eq!(e.stats.cached, 1);
+            e.reset("B".into());
+            e.process(&request, true, 1, &mut sink);
+            assert_eq!(e.stats.cached, 0);
         }
     }
-    assert_eq!(e.stats.voice, 1);
+}
+#[test]
+fn discord_retry_falls_back_and_late_reply_is_ignored() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let request = frame(false, true, 50002, true, &discovery(false));
+    e.process(&request, true, 1, &mut sink);
+    e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+    e.process(
+        &frame(false, false, 50002, true, &discovery(true)),
+        false,
+        1,
+        &mut sink,
+    );
+    assert_eq!((e.stats.voice_timeouts, e.stats.voice_replies), (1, 0));
     assert!(e.config.catalog.rows.is_empty());
+    e.process(&request, true, 1, &mut sink);
+    assert_eq!((e.stats.voice_requests, e.stats.voice_stun), (2, 1));
+    assert_eq!(sink.0.last().unwrap(), &request);
 }
 
 #[test]

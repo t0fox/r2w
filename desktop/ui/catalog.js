@@ -513,12 +513,13 @@
     for (const [id,items] of groups) {
       const t=items[0].target, here=t.network===network;
       const shape=shapeLabel(t.shape,t.transport);
+      const verified=t.shape===5?"Двусторонний RTP":"Полный HTTP";
       const proto=t.transport===17?"UDP":"TCP";
       const family=t.endpoint.startsWith("[")?6:4;
       const context=[shape,familyLabel(family),"профиль "+t.profile,t.prefix?"префикс":"полный запрос"].join(" · ");
       const bindings=items.map(r=>({
         target:r.target.host,endpoint:r.target.endpoint,family,transport:t.transport,shape:t.shape,
-        level:r.evidence==="Application"?4:3,level_name:r.evidence==="Application"?"Полный HTTP":"Ответ протокола",
+        level:r.evidence==="Application"?4:3,level_name:r.evidence==="Application"?verified:"Ответ протокола",
         confirmed:iso(r),plan_id:r.recipe,ms:r.ms
       }));
       const byRecipe=new Map();
@@ -527,7 +528,7 @@
         byRecipe.get(row.recipe).push(row);
       }
       const signals=[];
-      for (const [proof,level] of [["Полный HTTP",4],["Ответ протокола",3]]) {
+      for (const [proof,level] of [[verified,4],["Ответ протокола",3]]) {
         const seen=bindings.filter(b=>b.level===level).length;
         if(seen)signals.push({human:proof+" · "+shape,seen});
       }
@@ -540,7 +541,7 @@
         const http=rows.filter(r=>r.evidence==="Application").length;
         summary.plans.push({plan,box,here,family:plan.human,compatibility:[context,id,signals.at(-1).human],
           bindings:rows.length,echBindings:isEchBinding(t)?rows.length:0,
-          origins:[http?"Полный HTTP · "+http:"",rows.length>http?"Ответ протокола · "+(rows.length-http):"",rows[0].ms+" мс"].filter(Boolean),lastConfirmedAt:rows[0].at*1000});
+          origins:[http?verified+" · "+http:"",rows.length>http?"Ответ протокола · "+(rows.length-http):"",rows[0].ms+" мс"].filter(Boolean),lastConfirmedAt:rows[0].at*1000});
       }
       cards.set(id,boxNode.call(app,box,cards.size,opened));
     }
