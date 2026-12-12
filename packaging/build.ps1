@@ -28,7 +28,7 @@ if (!(Test-Path $compiler)) {
 }
 & $compiler /V3 packaging/setup.nsi
 if ($LASTEXITCODE) { throw 'NSIS failed' }
-$hash = (Get-FileHash dist/R2O-Desktop-x64.exe).Hash.ToLowerInvariant()
+$hash = (Get-FileHash dist/R2W-Desktop-x64.exe).Hash.ToLowerInvariant()
 $version = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
 $manifest = [ordered]@{product='io.github.t0fox.r2w'; target='x86_64-pc-windows-msvc'; version=$version; sha256=$hash}
 [IO.File]::WriteAllText((Join-Path $PWD 'dist/r2w.json'), ($manifest | ConvertTo-Json -Compress))

@@ -39,7 +39,7 @@ function render(data){
  $('error').hidden=!s.error||(s.error==='Служба остановлена'&&!s.running);put('error',s.error);
  document.body.classList.toggle('on',s.enabled);
  put('title',s.enabled?(s.network?'Включено':'Ожидание сети'):s.desired?'Ошибка запуска':'Выключено');
- put('subtitle',s.enabled?(s.network?'R2O обрабатывает трафик компьютера':'Подбор продолжится после подключения'):'Трафик проходит без обработки R2O');
+ put('subtitle',s.enabled?(s.network?'R2W обрабатывает трафик компьютера':'Подбор продолжится после подключения'):'Трафик проходит без обработки R2W');
  $('toggle').lastElementChild.textContent=s.desired?'Выключить':'Включить';
  put('phase',!s.enabled?'Остановлен':m.active?'Проверяется потоков · '+m.active:'Ожидание подключений');
  put('applied',m.applied);put('cached','Из каталога · '+m.cached);

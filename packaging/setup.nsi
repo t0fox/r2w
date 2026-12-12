@@ -4,9 +4,9 @@ Unicode true
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
-!define APP "R2O Desktop"
-!define SCM "R2ODesktop"
-!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\R2ODesktop"
+!define APP "R2W Desktop"
+!define SCM "R2WDesktop"
+!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop"
 !define WV "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !define BIN "..\target\x86_64-pc-windows-msvc\release"
 !define MUI_ICON "..\desktop\icons\icon.ico"
@@ -15,15 +15,15 @@ Name "${APP}"
 !ifdef R2W_ROLLBACK_TEST
 OutFile "..\build\failed-update.exe"
 !else
-OutFile "..\dist\R2O-Desktop-x64.exe"
+OutFile "..\dist\R2W-Desktop-x64.exe"
 !endif
-InstallDir "$PROGRAMFILES64\R2O Desktop"
+InstallDir "$PROGRAMFILES64\R2W Desktop"
 RequestExecutionLevel admin
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-BrandingText "R2O Desktop 0.1.0"
+BrandingText "R2W Desktop 0.1.0"
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -39,8 +39,8 @@ Var Mutex
 !macro Init
   SetRegView 64
   SetShellVarContext all
-  StrCpy $INSTDIR "$PROGRAMFILES64\R2O Desktop"
-  System::Call 'kernel32::CreateMutexW(p0,i0,w "Global\R2ODesktopSetup")p.r0 ?e'
+  StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
+  System::Call 'kernel32::CreateMutexW(p0,i0,w "Global\R2WDesktopSetup")p.r0 ?e'
   Pop $1
   StrCpy $Mutex $0
   ${If} $1 = 183
@@ -53,6 +53,13 @@ Function .onInit
   !insertmacro Init
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "Нужна Windows x64." /SD IDOK
+    Abort
+  ${EndIf}
+  ; An unpublished development build may already own the driver.
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\R2ODesktop" "DisplayName"
+  ${If} $0 != ""
+    MessageBox MB_ICONSTOP "Сначала удалите тестовую версию R2O Desktop через параметры Windows." /SD IDOK
+    SetErrorLevel 13
     Abort
   ${EndIf}
 FunctionEnd
@@ -74,8 +81,8 @@ FunctionEnd
   Goto ${LABEL}
 !macroend
 !macro Stop LABEL
-  ExecWait '"$INSTDIR\app\r2o-desktop.exe" --shutdown-ui'
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "try { $$s = Get-Service -Name R2ODesktop -ErrorAction Stop; if ($$s.Status -ne 1) { $$s.Stop(); $$s.WaitForStatus(1,[TimeSpan]::FromSeconds(15)) } } catch { exit 1 }"'
+  ExecWait '"$INSTDIR\app\r2w-desktop.exe" --shutdown-ui'
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "try { $$s = Get-Service -Name R2WDesktop -ErrorAction Stop; if ($$s.Status -ne 1) { $$s.Stop(); $$s.WaitForStatus(1,[TimeSpan]::FromSeconds(15)) } } catch { exit 1 }"'
   Pop $0
   StrCmp $0 0 +2
   Goto ${LABEL}
@@ -104,7 +111,7 @@ FunctionEnd
 
 Section
   ; Prevent /D= from redirecting a privileged service into a writable folder.
-  StrCpy $INSTDIR "$PROGRAMFILES64\R2O Desktop"
+  StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
   StrCpy $HadOld 0
   StrCpy $NewService 0
   StrCpy $StageCode 20
@@ -122,21 +129,21 @@ Section
     StrCmp $0 "0.0.0.0" error
   ${EndIf}
   SetRegView 64
-  StrCpy $Failure "Проверка файлов R2O не прошла."
+  StrCpy $Failure "Проверка файлов R2W не прошла."
   StrCpy $StageCode 30
   CreateDirectory "$INSTDIR"
   SetOutPath "$INSTDIR"
   ; Recover the previous directory after an interruption between renames.
-  IfFileExists "$INSTDIR\app\r2o-service.exe" haveApp
-  IfFileExists "$INSTDIR\previous\r2o-service.exe" 0 haveApp
+  IfFileExists "$INSTDIR\app\r2w-service.exe" haveApp
+  IfFileExists "$INSTDIR\previous\r2w-service.exe" 0 haveApp
   Rename "$INSTDIR\previous" "$INSTDIR\app"
   haveApp:
   !insertmacro Retire stage
   IfFileExists "$INSTDIR\stage\*.*" error
   ClearErrors
   SetOutPath "$INSTDIR\stage"
-  File "${BIN}\r2o-service.exe"
-  File "${BIN}\r2o-desktop.exe"
+  File "${BIN}\r2w-service.exe"
+  File "${BIN}\r2w-desktop.exe"
   File "..\build\WinDivert.dll"
   File "..\build\WinDivert64.sys"
   File "..\build\WinDivert-LICENSE.txt"
@@ -146,14 +153,14 @@ Section
   File "..\desktop\ui\fonts\OFL-*.txt"
   IfErrors error
   StrCpy $StageCode 31
-  !insertmacro Run '"$INSTDIR\stage\r2o-service.exe" --self-test' error
+  !insertmacro Run '"$INSTDIR\stage\r2w-service.exe" --self-test' error
   StrCpy $StageCode 32
-  !insertmacro Run '"$INSTDIR\stage\r2o-desktop.exe" --self-test' error
+  !insertmacro Run '"$INSTDIR\stage\r2w-desktop.exe" --self-test' error
   SetOutPath "$INSTDIR"
-  IfFileExists "$INSTDIR\app\r2o-service.exe" 0 activate
+  IfFileExists "$INSTDIR\app\r2w-service.exe" 0 activate
   StrCpy $HadOld 1
   StrCpy $StageCode 40
-  StrCpy $Failure "Не удалось остановить прежнюю версию. Закройте R2O и повторите установку."
+  StrCpy $Failure "Не удалось остановить прежнюю версию. Закройте R2W и повторите установку."
   !insertmacro Stop error
   StrCpy $StageCode 41
   !insertmacro Retire previous
@@ -174,17 +181,17 @@ Section
   IfErrors restore
   ${If} $HadOld = 0
     StrCpy $StageCode 60
-    !insertmacro SC 'create R2ODesktop binPath= "\"$INSTDIR\app\r2o-service.exe\"" start= auto DisplayName= "R2O Desktop"' rollback
+    !insertmacro SC 'create R2WDesktop binPath= "\"$INSTDIR\app\r2w-service.exe\"" start= auto DisplayName= "R2W Desktop"' rollback
     StrCpy $NewService 1
   ${EndIf}
   StrCpy $StageCode 61
-  !insertmacro SC 'sdset R2ODesktop "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRP;;;IU)"' rollback
+  !insertmacro SC 'sdset R2WDesktop "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRP;;;IU)"' rollback
   StrCpy $StageCode 62
-  !insertmacro SC 'failure R2ODesktop reset= 86400 actions= restart/5000/restart/15000/restart/60000' rollback
+  !insertmacro SC 'failure R2WDesktop reset= 86400 actions= restart/5000/restart/15000/restart/60000' rollback
   StrCpy $StageCode 63
-  !insertmacro SC 'start R2ODesktop' rollback
+  !insertmacro SC 'start R2WDesktop' rollback
   StrCpy $StageCode 80
-  !insertmacro Run '"$INSTDIR\app\r2o-service.exe" --health' rollback
+  !insertmacro Run '"$INSTDIR\app\r2w-service.exe" --health' rollback
   !ifdef R2W_ROLLBACK_TEST
     ; A separate test-only installer fails after the replacement service starts.
     StrCpy $StageCode 81
@@ -193,18 +200,18 @@ Section
   StrCpy $StageCode 90
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\R2O Desktop.lnk" "$INSTDIR\app\r2o-desktop.exe"
-  WriteRegStr HKLM "${UNKEY}" "DisplayName" "R2O Desktop"
+  CreateShortcut "$SMPROGRAMS\R2W Desktop.lnk" "$INSTDIR\app\r2w-desktop.exe"
+  WriteRegStr HKLM "${UNKEY}" "DisplayName" "R2W Desktop"
   WriteRegStr HKLM "${UNKEY}" "DisplayVersion" "0.1.0"
   WriteRegStr HKLM "${UNKEY}" "Publisher" "t0fox"
-  WriteRegStr HKLM "${UNKEY}" "DisplayIcon" "$INSTDIR\app\r2o-desktop.exe"
+  WriteRegStr HKLM "${UNKEY}" "DisplayIcon" "$INSTDIR\app\r2w-desktop.exe"
   WriteRegStr HKLM "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKLM "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNKEY}" "NoRepair" 1
   IfErrors rollback
   !insertmacro Retire previous
   IfSilent done
-  Exec '"$WINDIR\explorer.exe" "$INSTDIR\app\r2o-desktop.exe"'
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\app\r2w-desktop.exe"'
   Goto done
   rollback:
   ${If} $NewService = 1
@@ -212,7 +219,7 @@ Section
     !insertmacro Stop error
   ${EndIf}
   ${If} $NewService = 1
-    nsExec::ExecToLog '"$SYSDIR\sc.exe" delete R2ODesktop'
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" delete R2WDesktop'
     Pop $0
   ${EndIf}
   ClearErrors
@@ -222,7 +229,7 @@ Section
   ${If} $HadOld = 1
     Rename "$INSTDIR\previous" "$INSTDIR\app"
     resume:
-    nsExec::ExecToLog '"$SYSDIR\sc.exe" start R2ODesktop'
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" start R2WDesktop'
     Pop $0
   ${EndIf}
   error:
@@ -235,12 +242,12 @@ Section
 SectionEnd
 
 Section "Uninstall"
-  StrCpy $INSTDIR "$PROGRAMFILES64\R2O Desktop"
+  StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
   !insertmacro Stop unFail
-  !insertmacro SC 'delete R2ODesktop' unFail
-  Delete "$SMPROGRAMS\R2O Desktop.lnk"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "R2O Desktop"
-  DeleteRegKey HKCU "Software\R2O Desktop"
+  !insertmacro SC 'delete R2WDesktop' unFail
+  Delete "$SMPROGRAMS\R2W Desktop.lnk"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "R2W Desktop"
+  DeleteRegKey HKCU "Software\R2W Desktop"
   DeleteRegKey HKLM "${UNKEY}"
   !insertmacro Retire app
   !insertmacro Retire previous
@@ -250,7 +257,7 @@ Section "Uninstall"
   RMDir /REBOOTOK "$INSTDIR"
   Goto unDone
   unFail:
-  MessageBox MB_ICONSTOP "Не удалось остановить или удалить службу R2O." /SD IDOK
+  MessageBox MB_ICONSTOP "Не удалось остановить или удалить службу R2W." /SD IDOK
   SetErrorLevel 1
   Abort
   unDone:

@@ -1,5 +1,5 @@
 """Measure public navigation in a fresh Chrome session for each visit.
-Run on a disposable Windows machine with R2O enabled and an empty catalog.
+Run on a disposable Windows machine with R2W enabled and an empty catalog.
 Only public pages are opened. No login, challenge handling or form submission.
 """
 import json
@@ -10,7 +10,7 @@ import time
 
 from playwright.sync_api import sync_playwright, Error
 
-SERVICE = pathlib.Path(os.environ["ProgramFiles"]) / "R2O Desktop" / "app" / "r2o-service.exe"
+SERVICE = pathlib.Path(os.environ["ProgramFiles"]) / "R2W Desktop" / "app" / "r2w-service.exe"
 OUT = pathlib.Path("build/browser.json")
 URLS = {
     "youtube.com": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
@@ -25,7 +25,7 @@ URLS = {
 def snapshot():
     obj = json.loads(subprocess.check_output([str(SERVICE), "--status"]))
     if not obj["enabled"]:
-        raise RuntimeError("Enable R2O before measuring")
+        raise RuntimeError("Enable R2W before measuring")
     return {"count": len(obj["catalog"]), "stats": obj["stats"],
             "working_set": obj["memory"], "cpu": obj["cpu"]}
 

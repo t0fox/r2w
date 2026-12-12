@@ -4,7 +4,7 @@ import argparse
 import re
 import tomllib
 
-PACKAGES = ("r2o-desktop", "r2o-service", "r2w-engine")
+PACKAGES = ("r2w-desktop", "r2w-service", "r2w-engine")
 
 
 def release_version(root, number):

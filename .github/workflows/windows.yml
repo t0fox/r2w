@@ -17,7 +17,7 @@ jobs:
       binary: ${{ steps.upload.outputs.artifact-id }}
     env:
       PYTHONUTF8: '1'
-      R2W_FEED: ${{ vars.R2W_FEED || 'https://r2o-desktop.generousgleam8.chatgpt.site/latest' }}
+      R2W_FEED: ${{ vars.R2W_FEED || 'https://r2w.generousgleam8.chatgpt.site/latest' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -40,7 +40,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test engine and updater
         run: |
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-engine -p r2o-desktop
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-engine -p r2w-desktop
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build installer
         run: ./packaging/build.ps1
@@ -97,10 +97,10 @@ jobs:
         run: |
           python -m pip install --quiet playwright
           if ($LASTEXITCODE) {throw 'playwright install'}
-          $setup = Start-Process 'dist/R2O-Desktop-x64.exe' -ArgumentList /S -PassThru
+          $setup = Start-Process 'dist/R2W-Desktop-x64.exe' -ArgumentList /S -PassThru
           if (!$setup.WaitForExit(120000) -or $setup.ExitCode) {throw "Setup failed $($setup.ExitCode)"}
-          $root = "$env:ProgramFiles\R2O Desktop"
-          $svc = "$root\app\r2o-service.exe"
+          $root = "$env:ProgramFiles\R2W Desktop"
+          $svc = "$root\app\r2w-service.exe"
           try {
             & $svc --enable | Out-Null
             & $svc --clear | Out-Null

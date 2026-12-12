@@ -20,7 +20,7 @@ use tauri::{
 };
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const PREFS: &str = r"Software\R2O Desktop";
+const PREFS: &str = r"Software\R2W Desktop";
 static UPDATING: AtomicBool = AtomicBool::new(false);
 static LOCK: Mutex<()> = Mutex::new(());
 static MESSAGE: Mutex<String> = Mutex::new(String::new());
@@ -31,13 +31,13 @@ fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
         let command = format!("\"{}\" --tray", std::env::current_exe()?.display());
         if let Some(on) = value {
             if on {
-                key.set_value("R2O Desktop", &command)?
-            } else if key.get_value::<String, _>("R2O Desktop").is_ok() {
-                key.delete_value("R2O Desktop")?
+                key.set_value("R2W Desktop", &command)?
+            } else if key.get_value::<String, _>("R2W Desktop").is_ok() {
+                key.delete_value("R2W Desktop")?
             }
         }
         Ok(key
-            .get_value::<String, _>("R2O Desktop")
+            .get_value::<String, _>("R2W Desktop")
             .is_ok_and(|s| s == command))
     } else if name == "updates" {
         let (key, _) = hk.create_subkey(PREFS)?;
@@ -64,7 +64,7 @@ fn show(app: &AppHandle) {
         return;
     }
     if let Err(e) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("R2O Desktop")
+        .title("R2W Desktop")
         .inner_size(915., 618.)
         .min_inner_size(720., 520.)
         .center()
@@ -137,7 +137,7 @@ async fn export(app: AppHandle) -> Result<String, String> {
             row.target.network.clear()
         }
         s.network.clear();
-        let path = dir.join(format!("r2o-desktop-{}.json", engine::now()));
+        let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
         let f = std::fs::File::create_new(&path)?;
         serde_json::to_writer_pretty(f, &s)?;
         Ok(path.display().to_string())
@@ -171,7 +171,7 @@ fn main() {
                 return Ok(());
             }
             let menu = MenuBuilder::new(app)
-                .text("open", "Открыть R2O")
+                .text("open", "Открыть R2W")
                 .separator()
                 .text("on", "Включить")
                 .text("off", "Отключить обработку")
@@ -181,7 +181,7 @@ fn main() {
                 .build()?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("R2O Desktop")
+                .tooltip("R2W Desktop")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -232,7 +232,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("R2O Desktop");
+        .expect("R2W Desktop");
     // Closing destroys the WebView, freeing its renderer. Tray owns the app lifetime.
     app.run(|_, event| {
         if let RunEvent::ExitRequested {

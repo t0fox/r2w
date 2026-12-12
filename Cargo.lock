@@ -3174,7 +3174,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "r2o-desktop"
+name = "r2w-desktop"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
@@ -3191,7 +3191,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "r2o-service"
+name = "r2w-service"
 version = "0.1.0"
 dependencies = [
  "native-tls",

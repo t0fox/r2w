@@ -2,10 +2,10 @@
 param([switch]$WithDriver)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-$base = "$env:ProgramFiles\R2O Desktop"
-$svc = "$base\app\r2o-service.exe"
-$gui = "$base\app\r2o-desktop.exe"
-if ((Test-Path $base) -or (Get-Service R2ODesktop -ErrorAction SilentlyContinue)) { throw 'Need a clean VM' }
+$base = "$env:ProgramFiles\R2W Desktop"
+$svc = "$base\app\r2w-service.exe"
+$gui = "$base\app\r2w-desktop.exe"
+if ((Test-Path $base) -or (Get-Service R2WDesktop -ErrorAction SilentlyContinue)) { throw 'Need a clean VM' }
 function Invoke-Setup([string]$Path) {
     Write-Host "Running $Path"
     $p = Start-Process $Path -ArgumentList '/S' -PassThru
@@ -17,26 +17,26 @@ function Read-ServiceSnapshot {
     if ($LASTEXITCODE) {throw 'IPC failed'}
     return $data | ConvertFrom-Json
 }
-Invoke-Setup (Resolve-Path 'dist/R2O-Desktop-x64.exe')
+Invoke-Setup (Resolve-Path 'dist/R2W-Desktop-x64.exe')
 try {
     if (!(Read-ServiceSnapshot).running -or (Read-ServiceSnapshot).enabled) {throw 'initial state'}
     $expected = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
-    $registered = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2ODesktop').DisplayVersion
+    $registered = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop').DisplayVersion
     if ((Read-ServiceSnapshot).version -ne $expected -or $registered -ne $expected) { throw 'Installed version mismatch' }
     $p = Start-Process $gui -PassThru
     Start-Sleep 8
     $p.Refresh()
-    if ($p.HasExited -or !$p.MainWindowHandle -or $p.MainWindowTitle -ne 'R2O Desktop') {throw 'main window missing'}
+    if ($p.HasExited -or !$p.MainWindowHandle -or $p.MainWindowTitle -ne 'R2W Desktop') {throw 'main window missing'}
     $children = @(Get-CimInstance Win32_Process)
     $ids = @($p.Id)
     foreach ($n in 1..5) {
         $ids += @($children | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId)
     }
     if ($ids.Count -lt 2) {throw "WebView2 renderer missing"}
-    $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2o-service)
+    $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2w-service)
     $start = ($processes | Measure-Object CPU -Sum).Sum
     Start-Sleep 5
-    $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2o-service)
+    $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2w-service)
     $measure = [ordered]@{
         platform = (Get-CimInstance Win32_OperatingSystem).Caption
         files = (Get-ChildItem $base -Recurse -File | Measure-Object Length -Sum).Sum
@@ -48,18 +48,18 @@ try {
     Start-Sleep 3
     $p.Refresh()
     # The single-instance plugin keeps its own message window when WebView2 closes.
-    if ($p.HasExited -or $p.MainWindowTitle -eq 'R2O Desktop' -or !(Read-ServiceSnapshot).running) {throw 'tray lifecycle'}
+    if ($p.HasExited -or $p.MainWindowTitle -eq 'R2W Desktop' -or !(Read-ServiceSnapshot).running) {throw 'tray lifecycle'}
     if ($WithDriver) {
         $p.Refresh()
         $measure.trayWorkingSet = $p.WorkingSet64
         $measure.trayWebViewProcesses = @(Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'msedgewebview2').Count
         & $svc --enable | Out-Null
         if (!(Read-ServiceSnapshot).enabled) {throw 'WinDivert'}
-        $idle = Get-Process r2o-service
+        $idle = Get-Process r2w-service
         $t = [Diagnostics.Stopwatch]::StartNew()
         $idleTime = $idle.CPU
         Start-Sleep 5
-        $measure.serviceEnabledIdlePercent = 100*((Get-Process r2o-service).CPU-$idleTime)/($t.Elapsed.TotalSeconds*[Environment]::ProcessorCount)
+        $measure.serviceEnabledIdlePercent = 100*((Get-Process r2w-service).CPU-$idleTime)/($t.Elapsed.TotalSeconds*[Environment]::ProcessorCount)
         $measure | ConvertTo-Json -Depth 4 | Set-Content build/measurements.json
         & ./tests/measure.ps1
         $after = Read-ServiceSnapshot
@@ -83,10 +83,10 @@ try {
     }
     if (!$WithDriver) {& $svc --clear | Out-Null}
     $state = (Get-FileHash "$base\app\state.json").Hash
-    Restart-Service R2ODesktop
+    Restart-Service R2WDesktop
     & $svc --health
     if ($LASTEXITCODE) {throw 'restart failed'}
-    Invoke-Setup (Resolve-Path 'dist/R2O-Desktop-x64.exe')
+    Invoke-Setup (Resolve-Path 'dist/R2W-Desktop-x64.exe')
     if ((Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'state changed'}
     if (!(Read-ServiceSnapshot).running) {throw 'update startup'}
     Write-Host 'Update preserved previous state'
@@ -99,11 +99,11 @@ try {
     if ($LASTEXITCODE -or (Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'Rollback failed'}
     Write-Host 'Rollback restored service and state'
     & $svc --stop | Out-Null
-    (Get-Service R2ODesktop).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))
+    (Get-Service R2WDesktop).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))
 } finally {
     $removed = Start-Process "$base\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
     if ($removed.ExitCode) {throw "Uninstall failed $($removed.ExitCode)"}
 }
 Start-Sleep 3
-if (Get-Service R2ODesktop -ErrorAction SilentlyContinue) {throw 'Leftover service'}
+if (Get-Service R2WDesktop -ErrorAction SilentlyContinue) {throw 'Leftover service'}
 if (Test-Path $svc) {throw 'Leftover binaries'}

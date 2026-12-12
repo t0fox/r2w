@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     System::{Pipes::*, ProcessStatus::*, Services::*, Threading::*},
 };
 use windows_sys::core::w;
-const NAME: &str = r"\\.\pipe\R2O.Desktop.v1";
+const NAME: &str = r"\\.\pipe\R2W.Desktop.v1";
 const SIZE: usize = 512 * 1024;
 const WAIT: Duration = Duration::from_millis(10);
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
@@ -48,7 +48,7 @@ impl Local {
             }
             let h = OpenServiceW(
                 mgr,
-                w!("R2ODesktop"),
+                w!("R2WDesktop"),
                 SERVICE_QUERY_STATUS | if start { SERVICE_START } else { 0 },
             );
             let err = io::Error::last_os_error();

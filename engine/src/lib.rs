@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const SERVICE: &str = "R2ODesktop";
+pub const SERVICE: &str = "R2WDesktop";
 
 pub trait PacketIo {
     fn send(&mut self, packet: &[u8]) -> io::Result<()>;

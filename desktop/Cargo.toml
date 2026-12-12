@@ -1,5 +1,5 @@
 [package]
-name = "r2o-desktop"
+name = "r2w-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

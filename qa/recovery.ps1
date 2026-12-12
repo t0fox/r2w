@@ -1,11 +1,11 @@
 # Dedicated disposable Windows host. Do not disturb an existing installation.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-$base = "$env:ProgramFiles\R2O Desktop"
-$svc = "$base\app\r2o-service.exe"
-$gui = "$base\app\r2o-desktop.exe"
-$setup = (Resolve-Path 'dist/R2O-Desktop-x64.exe').Path
-if ((Test-Path $base) -or (Get-Service R2ODesktop -ErrorAction SilentlyContinue)) { throw 'Need a clean VM' }
+$base = "$env:ProgramFiles\R2W Desktop"
+$svc = "$base\app\r2w-service.exe"
+$gui = "$base\app\r2w-desktop.exe"
+$setup = (Resolve-Path 'dist/R2W-Desktop-x64.exe').Path
+if ((Test-Path $base) -or (Get-Service R2WDesktop -ErrorAction SilentlyContinue)) { throw 'Need a clean VM' }
 function Install-Desktop {
     $job = Start-Process $setup -PassThru -ArgumentList /S
     if (!$job.WaitForExit(120000) -or $job.ExitCode) {throw "Setup failed $($job.ExitCode)"}
@@ -22,20 +22,20 @@ try {
     $tray = Start-Process $gui -PassThru -ArgumentList '--tray'
     Start-Sleep 3
     $tray.Refresh()
-    if ($tray.HasExited -or $tray.MainWindowTitle -eq 'R2O Desktop') {throw 'Tray-only startup failed'}
+    if ($tray.HasExited -or $tray.MainWindowTitle -eq 'R2W Desktop') {throw 'Tray-only startup failed'}
     $other = Start-Process $gui -PassThru
     if (!$other.WaitForExit(10000)) {throw 'Second instance did not exit'}
     Start-Sleep 5
     $tray.Refresh()
-    if ($tray.MainWindowTitle -ne 'R2O Desktop') {throw 'Window did not re-open'}
+    if ($tray.MainWindowTitle -ne 'R2W Desktop') {throw 'Window did not re-open'}
     Write-Host 'Tray startup and re-opening passed'
-    $process = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name='R2ODesktop'").ProcessId
+    $process = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name='R2WDesktop'").ProcessId
     if ($process.Path -ne $svc) {throw 'Unexpected service image'}
     $watch = [Diagnostics.Stopwatch]::StartNew()
     Stop-Process -InputObject $process -Force
     & $svc --health
     if ($LASTEXITCODE -or !(Read-State).enabled) {throw 'Did not recover enabled state'}
-    $restart = (Get-CimInstance Win32_Service -Filter "Name='R2ODesktop'").ProcessId
+    $restart = (Get-CimInstance Win32_Service -Filter "Name='R2WDesktop'").ProcessId
     if (!$restart -or $restart -eq $process.Id) {throw 'Service did not restart'}
     Write-Host "Crash recovery with driver after $($watch.ElapsedMilliseconds) ms"
     Install-Desktop
@@ -50,7 +50,7 @@ try {
     $removed = Start-Process "$base\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
     if ($removed.ExitCode) {throw 'Uninstall failed'}
 }
-if ((Get-Service R2ODesktop -ErrorAction SilentlyContinue) -or (Test-Path $svc)) {throw 'Uninstall incomplete'}
+if ((Get-Service R2WDesktop -ErrorAction SilentlyContinue) -or (Test-Path $svc)) {throw 'Uninstall incomplete'}
 & curl.exe -q -fsS --max-time 10 -o NUL https://example.com/
 if ($LASTEXITCODE) {throw 'Plain HTTPS after uninstall failed'}
 Write-Host 'HTTPS after uninstall passed'

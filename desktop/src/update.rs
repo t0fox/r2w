@@ -15,7 +15,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 const KEY: &str = include_str!("../release-public.pem");
 const MAX: u64 = 128 * 1024 * 1024;
 fn feed() -> &'static str {
-    option_env!("R2W_FEED").unwrap_or("https://github.com/t0fox/r2w/releases/latest/download")
+    option_env!("R2W_FEED").unwrap_or("https://r2w.generousgleam8.chatgpt.site/latest")
 }
 fn fetch(agent: &ureq::Agent, name: &str, limit: u64) -> Result<Vec<u8>> {
     if !feed().starts_with("https://") {
@@ -55,12 +55,12 @@ pub fn run(dir: PathBuf) -> Result<bool> {
     if version <= semver::Version::parse(engine::VERSION)? {
         return Ok(false);
     }
-    let bytes = fetch(&agent, "R2O-Desktop-x64.exe", MAX)?;
+    let bytes = fetch(&agent, "R2W-Desktop-x64.exe", MAX)?;
     if format!("{:x}", Sha256::digest(&bytes)) != hash {
         return Err("Контрольная сумма установщика не совпала".into());
     }
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("R2O-{}-{}.exe", version, engine::now()));
+    let path = dir.join(format!("R2W-{}-{}.exe", version, engine::now()));
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
