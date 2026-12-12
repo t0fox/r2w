@@ -34,7 +34,7 @@ jobs:
                 $pipe.Connect(3000)
                 $bytes = [Text.Encoding]::ASCII.GetBytes("`"$op`"`n")
                 $pipe.Write($bytes,0,$bytes.Length)
-                $reader = [IO.StreamReader]::new($pipe)
+                $reader = [IO.StreamReader]::new($pipe,[Text.Encoding]::UTF8,$false,65536)
                 $reply = $reader.ReadLineAsync()
                 if (!$reply.Wait(5000)) {throw 'timeout'}
                 return $reply.Result | ConvertFrom-Json
@@ -44,11 +44,12 @@ jobs:
             $p = Start-Process $gui -PassThru
             Start-Sleep 8
             $p.Refresh()
-            Write-Host "Window $($p.MainWindowHandle) exited=$($p.HasExited)"
+            Write-Host "Window $($p.MainWindowHandle) exited=$($p.HasExited) title=$($p.MainWindowTitle)"
+            Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Name,WorkingSet64
             if ($p.MainWindowHandle) { $p.CloseMainWindow() }
             Start-Sleep 3
             $p.Refresh()
-            Write-Host "Tray $($p.MainWindowHandle) exited=$($p.HasExited)"
+            Write-Host "Tray $($p.MainWindowHandle) exited=$($p.HasExited) title=$($p.MainWindowTitle)"
             $enabled = Invoke-R2O 'enable'
             Write-Host "driver=$($enabled.enabled) error=$($enabled.error)"
             & curl.exe -q -sS -o NUL --connect-timeout 4 --max-time 8 -w '%{http_code}' https://www.youtube.com/
