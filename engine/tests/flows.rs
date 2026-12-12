@@ -1001,6 +1001,60 @@ fn limit_rejections_but_keep_their_successful_history() {
 }
 
 #[test]
+fn queued_check_follows_latest_retry_once_and_running_checks_cannot_overwrite_it() {
+    use std::time::{Duration, Instant};
+    let mut sink = Capture::default();
+    let mut req = frame(false, true, 443, false, &hello_named("demo.example.org"));
+    req[16..20].copy_from_slice(&[93, 184, 216, 34]);
+    let later = Instant::now() + Duration::from_secs(6);
+    for started in [false, true] {
+        let mut e = init();
+        e.process(&req, true, 1, &mut sink);
+        e.tick(later);
+        let current = started.then(|| e.next_check(later).unwrap());
+        e.process(&req, true, 1, &mut sink);
+        e.tick(later);
+        assert_eq!(e.live_stats().pending_checks, 1);
+        let job = current.unwrap_or_else(|| e.next_check(later).unwrap());
+        assert_eq!(e.check_current(&job), !started);
+        e.end_check(job, true);
+        assert_eq!(e.stats.started, 1);
+        assert_eq!(e.stats.probe_ok, u64::from(!started));
+        assert!(e.next_check(later).is_none());
+        e.process(&req, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe == Recipe::Direct, !started);
+    }
+    let mut e = init();
+    e.process(&req, true, 1, &mut sink);
+    e.tick(later);
+    let job = e.next_check(later).unwrap();
+    e.finish_check(job, None);
+    assert_eq!(
+        (e.stats.probe_ok, e.stats.probe_fail, e.stats.probe_unknown),
+        (0, 0, 1)
+    );
+    e.process(&req, true, 1, &mut sink);
+    e.tick(later);
+    assert!(e.next_check(later).is_none());
+}
+
+#[test]
+fn repeated_failure_cannot_extend_a_pending_check_indefinitely() {
+    use std::time::{Duration, Instant};
+    let mut sink = Capture::default();
+    let mut req = frame(false, true, 443, false, &hello_named("demo.example.org"));
+    req[16..20].copy_from_slice(&[93, 184, 216, 34]);
+    let mut e = init();
+    let later = Instant::now() + Duration::from_secs(6);
+    e.process(&req, true, 1, &mut sink);
+    e.tick(later);
+    e.process(&req, true, 1, &mut sink);
+    e.tick(later + Duration::from_secs(20));
+    assert!(e.next_check(later + Duration::from_secs(31)).is_none());
+    assert_eq!(e.stats.started, 0);
+}
+
+#[test]
 fn experience_survives_reload_without_promoting_other_paths() {
     let mut e = init();
     let mut sink = Capture::default();

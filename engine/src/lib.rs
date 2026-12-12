@@ -103,6 +103,7 @@ pub struct Stats {
     pub started: u64,
     pub probe_ok: u64,
     pub probe_fail: u64,
+    pub probe_unknown: u64,
     pub pending_checks: usize,
     pub learned: usize,
     pub voice_requests: u64,

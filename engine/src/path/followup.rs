@@ -23,9 +23,18 @@ pub(super) struct Followup {
 impl Followup {
     pub(super) fn schedule(&mut self, f: &Flow, at: Instant) {
         let t = &f.target;
+        if f.recipe == Recipe::Direct {
+            self.cancel(t);
+            return;
+        }
+        // Уже запланированная проверка нужна последней попытке. Не сдвигаем
+        // срок и не расширяем лимит обращений к одному серверу.
+        if let Some(queued) = self.queue.iter_mut().find(|job| &job.target == t) {
+            queued.request = f.id;
+            return;
+        }
         if t.transport != 6
             || t.endpoint.port() != 443
-            || f.recipe == Recipe::Direct
             || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY)
             || t.prefix
             || self.queue.len() >= LIMIT
@@ -98,26 +107,34 @@ pub fn public(ip: std::net::IpAddr) -> bool {
 }
 impl Engine {
     pub fn next_check(&mut self, at: Instant) -> Option<Check> {
-        if self.checks.running.is_some() {
+        if self.checks.running.is_some() || self.checks.queue.is_empty() {
             return None;
         }
         self.checks.prune(at);
-        let c = self.checks.queue.pop_front()?;
-        self.checks.running = Some(c.request);
-        self.stats.started += 1;
-        Some(c)
+        while let Some(c) = self.checks.queue.pop_front() {
+            if self.check_matches(&c) {
+                self.checks.running = Some(c.request);
+                self.stats.started += 1;
+                return Some(c);
+            }
+        }
+        None
     }
-    pub fn check_current(&self, c: &Check) -> bool {
+    fn check_matches(&self, c: &Check) -> bool {
         self.generation == c.generation
-            && self.checks.running == Some(c.request)
             && self
                 .failed
                 .get(&c.target)
                 .is_some_and(|trial| trial.last_flow == c.request)
             && c.target.network == self.network
-            && c.at.elapsed() < RETAIN
+    }
+    pub fn check_current(&self, c: &Check) -> bool {
+        self.checks.running == Some(c.request) && self.check_matches(c) && c.at.elapsed() < RETAIN
     }
     pub fn end_check(&mut self, c: Check, ok: bool) {
+        self.finish_check(c, Some(ok))
+    }
+    pub fn finish_check(&mut self, c: Check, result: Option<bool>) {
         let current = self.check_current(&c);
         if self.checks.running == Some(c.request) {
             self.checks.running = None;
@@ -125,11 +142,13 @@ impl Engine {
         if !current {
             return;
         }
-        if ok {
-            self.stats.probe_ok += 1;
-            self.checks.direct.insert(c.target, Instant::now());
-        } else {
-            self.stats.probe_fail += 1;
+        match result {
+            Some(true) => {
+                self.stats.probe_ok += 1;
+                self.checks.direct.insert(c.target, Instant::now());
+            }
+            Some(false) => self.stats.probe_fail += 1,
+            None => self.stats.probe_unknown += 1,
         }
     }
 }

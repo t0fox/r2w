@@ -99,7 +99,8 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
             .map(|b| b.target.clone())
             .ok_or_else(|| io::Error::other("Сначала откройте HTTPS-сайт"))?
     };
-    let mut stream = session(&engine, &t, None)?;
+    let mut attempted = false;
+    let mut stream = session(&engine, &t, None, &mut attempted)?;
     write!(
         stream,
         "HEAD / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
@@ -119,16 +120,24 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
 // Проверяем прямое рукопожатие TLS с тем же сервером. Не воспроизводим
 // файлы cookie, пути, данные приложений и учётные данные клиентских сертификатов.
 pub fn recheck(engine: Arc<Mutex<Engine>>, job: engine::Check) {
-    let ok = session(&engine, &job.target, Some(&job)).is_ok();
-    engine.lock().unwrap().end_check(job, ok);
+    let mut attempted = false;
+    let result = session(&engine, &job.target, Some(&job), &mut attempted);
+    engine
+        .lock()
+        .unwrap()
+        .finish_check(job, attempted.then_some(result.is_ok()));
 }
 
 fn session(
     engine: &Mutex<Engine>,
     t: &engine::Target,
     job: Option<&engine::Check>,
+    attempted: &mut bool,
 ) -> io::Result<native_tls::TlsStream<TcpStream>> {
     use socket2::{Domain, Socket, Type};
+    if job.is_some_and(|job| !engine.lock().unwrap().check_current(job)) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let addr = t.endpoint;
     if !(t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr) {
         return Err(io::Error::other("DNS вернул другой адрес"));
@@ -167,13 +176,23 @@ fn session(
         e.exclude_probe(port, addr);
     }
     let deadline = Duration::from_secs(3);
-    s.connect_timeout(&destination, deadline)?;
+    let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
     s.set_read_timeout(Some(deadline))?;
     s.set_write_timeout(Some(deadline))?;
-    let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+    if let Err(error) = s.connect_timeout(&destination, deadline) {
+        same_path()?;
+        *attempted = matches!(
+            error.kind(),
+            io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::TimedOut
+        );
+        return Err(error);
+    }
     let stream = tls
         .connect(&t.host, TcpStream::from(s))
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other);
     same_path()?;
-    Ok(stream)
+    *attempted = true;
+    stream
 }

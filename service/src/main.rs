@@ -397,6 +397,18 @@ fn run(
             attached = true;
             app.request(cmd)
         });
+        // Обслуживаем очередь повторов на ближайшем такте службы. Секундный
+        // интервал статистики не задерживает переподключение после явного отказа.
+        if app.backend.is_some()
+            && app
+                .followup
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
+            && let Some(job) = app.engine.lock().unwrap().next_check(Instant::now())
+        {
+            let engine = app.engine.clone();
+            app.followup = Some(thread::spawn(move || network::recheck(engine, job)));
+        }
         if check.elapsed() >= Duration::from_secs(1) {
             check = Instant::now();
             app.metrics = app.meter.read();
@@ -410,16 +422,6 @@ fn run(
             {
                 let engine = app.engine.clone();
                 app.checking = Some(thread::spawn(move || protector::verify(engine, job)));
-            }
-            if app.backend.is_some()
-                && app
-                    .followup
-                    .as_ref()
-                    .is_none_or(thread::JoinHandle::is_finished)
-                && let Some(job) = app.engine.lock().unwrap().next_check(check)
-            {
-                let engine = app.engine.clone();
-                app.followup = Some(thread::spawn(move || network::recheck(engine, job)));
             }
             if app.last_save.elapsed() >= Duration::from_secs(10) {
                 app.save()
