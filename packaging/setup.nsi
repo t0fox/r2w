@@ -17,15 +17,25 @@ OutFile "..\build\failed-update.exe"
 !else
 OutFile "..\dist\R2W-Desktop-x64.exe"
 !endif
-InstallDir "$PROGRAMFILES64\R2W Desktop"
-RequestExecutionLevel admin
+RequestExecutionLevel user
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-BrandingText "R2W Desktop 0.1.0"
+!define VERSION "0.1.0"
+BrandingText "R2W Desktop ${VERSION}"
+!define MUI_ABORTWARNING
+!define MUI_WELCOMEPAGE_TITLE "Установка R2W Desktop"
+!define MUI_WELCOMEPAGE_TEXT "Выберите папку для установки панели и службы. Установка начнётся только после нажатия кнопки «Установить».$\r$\n$\r$\nДля обычного запуска используйте ярлык R2W Desktop в меню «Пуск» или на рабочем столе."
+!insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Выберите отдельную папку на локальном диске. При изменении пути программа перенесёт настройки и каталог. Для службы нужна защищённая папка."
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckLocation
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Открыть R2W Desktop"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -35,11 +45,15 @@ Var NewService
 Var Failure
 Var StageCode
 Var Mutex
+Var Old
+Var Relocate
+Var ChangedPath
+Var PriorVersion
 
 !macro Init
   SetRegView 64
   SetShellVarContext all
-  StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
+
   System::Call 'kernel32::CreateMutexW(p0,i0,w "Global\R2WDesktopSetup")p.r0 ?e'
   Pop $1
   StrCpy $Mutex $0
@@ -49,7 +63,54 @@ Var Mutex
     Abort
   ${EndIf}
 !macroend
+Function LaunchApp
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\app\r2w-desktop.exe"'
+FunctionEnd
+
 Function .onInit
+  SetRegView 64
+  ReadRegStr $Old HKLM "${UNKEY}" "InstallLocation"
+  ReadRegStr $PriorVersion HKLM "${UNKEY}" "DisplayVersion"
+  ${If} $PriorVersion != ""
+  ${AndIf} $Old == ""
+    ; 0.1.11 and earlier had a fixed location.
+    StrCpy $Old "$PROGRAMFILES64\R2W Desktop"
+  ${EndIf}
+  ${If} $INSTDIR == ""
+    StrCpy $INSTDIR $Old
+    ${If} $INSTDIR == ""
+      StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
+    ${EndIf}
+  ${EndIf}
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/ELEVATED" $R1
+  ${If} ${Errors}
+  ${AndIfNot} ${Silent}
+  ${AndIf} $PriorVersion == "${VERSION}"
+  ${AndIf} ${FileExists} "$Old\app\r2w-desktop.exe"
+    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "R2W Desktop ${VERSION} уже установлен.$\r$\n$\r$\nДа — открыть программу.$\r$\nНет — выбрать другую папку или восстановить установку." IDYES launch IDNO repair
+    Quit
+    launch:
+    StrCpy $INSTDIR "$Old"
+    Call LaunchApp
+    Quit
+    repair:
+  ${EndIf}
+  UserInfo::GetAccountType
+  Pop $0
+  ${If} $0 != "Admin"
+    IfSilent noAdmin
+    ClearErrors
+    ${GetOptions} $R0 "/ELEVATED" $R1
+    IfErrors +2
+    Goto noAdmin
+    ExecShellWait "runas" "$EXEPATH" "/ELEVATED"
+    Quit
+    noAdmin:
+    SetErrorLevel 740
+    Abort
+  ${EndIf}
   !insertmacro Init
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "Нужна Windows x64." /SD IDOK
@@ -62,8 +123,34 @@ Function .onInit
     SetErrorLevel 13
     Abort
   ${EndIf}
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\r2w-folder.exe "${BIN}\r2w-folder.exe"
 FunctionEnd
+
+Function CheckLocation
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\r2w-folder.exe" check "$INSTDIR" "$Old"' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "Для службы выберите новую отдельную папку на локальном диске, например D:\R2W Desktop. Путь не должен проходить через ссылки или доступные для замены каталоги. Код $0."
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Function un.onInit
+  SetRegView 64
+  ReadRegStr $INSTDIR HKLM "${UNKEY}" "InstallLocation"
+  ${If} $INSTDIR == ""
+    SetErrorLevel 13
+    Abort
+  ${EndIf}
+  UserInfo::GetAccountType
+  Pop $0
+  ${If} $0 != "Admin"
+    IfSilent +2
+    ExecShellWait "runas" "$INSTDIR\Uninstall.exe"
+    Quit
+  ${EndIf}
   !insertmacro Init
 FunctionEnd
 
@@ -110,8 +197,25 @@ FunctionEnd
 !macroend
 
 Section
-  ; Prevent /D= from redirecting a privileged service into a writable folder.
-  StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
+  ; Check the registered source and destination again for silent installs.
+  StrCpy $Relocate 0
+  StrCpy $ChangedPath 0
+  ${If} $Old != ""
+    !insertmacro Run '"$PLUGINSDIR\r2w-folder.exe" check "$Old" "$Old"' badFolder
+    ${If} $Old != $INSTDIR
+      StrCpy $Relocate 1
+    ${EndIf}
+  ${EndIf}
+  !insertmacro Run '"$PLUGINSDIR\r2w-folder.exe" prepare "$INSTDIR" "$Old"' badFolder
+  Goto prepared
+  badFolder:
+    MessageBox MB_ICONSTOP "Нельзя использовать эту папку для службы R2W. Выберите новый защищённый каталог. Код $0." /SD IDOK
+    SetErrorLevel 14
+    Abort
+  prepared:
+  ${If} $Old == ""
+    StrCpy $Old $INSTDIR
+  ${EndIf}
   StrCpy $HadOld 0
   StrCpy $NewService 0
   StrCpy $StageCode 20
@@ -131,12 +235,12 @@ Section
   SetRegView 64
   StrCpy $Failure "Проверка файлов R2W не прошла."
   StrCpy $StageCode 30
-  CreateDirectory "$INSTDIR"
+
   SetOutPath "$INSTDIR"
   ; Recover the previous directory after an interruption between renames.
-  IfFileExists "$INSTDIR\app\r2w-service.exe" haveApp
-  IfFileExists "$INSTDIR\previous\r2w-service.exe" 0 haveApp
-  Rename "$INSTDIR\previous" "$INSTDIR\app"
+  IfFileExists "$Old\app\r2w-service.exe" haveApp
+  IfFileExists "$Old\previous\r2w-service.exe" 0 haveApp
+  Rename "$Old\previous" "$Old\app"
   haveApp:
   !insertmacro Retire stage
   IfFileExists "$INSTDIR\stage\*.*" error
@@ -157,22 +261,28 @@ Section
   StrCpy $StageCode 32
   !insertmacro Run '"$INSTDIR\stage\r2w-desktop.exe" --self-test' error
   SetOutPath "$INSTDIR"
-  IfFileExists "$INSTDIR\app\r2w-service.exe" 0 activate
+  IfFileExists "$Old\app\r2w-service.exe" 0 activate
   StrCpy $HadOld 1
   StrCpy $StageCode 40
   StrCpy $Failure "Не удалось остановить прежнюю версию. Закройте R2W и повторите установку."
-  !insertmacro Stop error
+  StrCpy $R7 $INSTDIR
+  StrCpy $INSTDIR $Old
+  !insertmacro Stop stopFailed
   StrCpy $StageCode 41
   !insertmacro Retire previous
+  StrCpy $INSTDIR $R7
   ClearErrors
-  Rename "$INSTDIR\app" "$INSTDIR\previous"
+  Rename "$Old\app" "$Old\previous"
   IfErrors resume
   StrCpy $StageCode 42
-  IfFileExists "$INSTDIR\previous\state.json" 0 activate
+  IfFileExists "$Old\previous\state.json" 0 activate
   ClearErrors
-  CopyFiles /SILENT "$INSTDIR\previous\state.json" "$INSTDIR\stage"
+  CopyFiles /SILENT "$Old\previous\state.json" "$INSTDIR\stage"
   IfErrors restore
-  IfFileExists "$INSTDIR\stage\state.json" 0 restore
+  IfFileExists "$INSTDIR\stage\state.json" activate restore
+  stopFailed:
+  StrCpy $INSTDIR $R7
+  Goto error
   activate:
   StrCpy $StageCode 50
   StrCpy $Failure "Служба не прошла проверку запуска. Выполняется откат."
@@ -183,6 +293,9 @@ Section
     StrCpy $StageCode 60
     !insertmacro SC 'create R2WDesktop binPath= "\"$INSTDIR\app\r2w-service.exe\"" start= auto DisplayName= "R2W Desktop"' rollback
     StrCpy $NewService 1
+  ${ElseIf} $Relocate = 1
+    !insertmacro SC 'config R2WDesktop binPath= "\"$INSTDIR\app\r2w-service.exe\""' rollback
+    StrCpy $ChangedPath 1
   ${EndIf}
   StrCpy $StageCode 61
   !insertmacro SC 'sdset R2WDesktop "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRP;;;IU)"' rollback
@@ -202,16 +315,29 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\R2W Desktop.lnk" "$INSTDIR\app\r2w-desktop.exe"
   WriteRegStr HKLM "${UNKEY}" "DisplayName" "R2W Desktop"
-  WriteRegStr HKLM "${UNKEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKLM "${UNKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UNKEY}" "Publisher" "t0fox"
   WriteRegStr HKLM "${UNKEY}" "DisplayIcon" "$INSTDIR\app\r2w-desktop.exe"
   WriteRegStr HKLM "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKLM "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNKEY}" "NoRepair" 1
   IfErrors rollback
-  !insertmacro Retire previous
-  IfSilent done
-  Exec '"$WINDIR\explorer.exe" "$INSTDIR\app\r2w-desktop.exe"'
+  CreateShortcut "$DESKTOP\R2W Desktop.lnk" "$INSTDIR\app\r2w-desktop.exe"
+  ${If} $Relocate = 1
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "R2W Desktop"
+    ${If} $0 == '"$Old\app\r2w-desktop.exe" --tray'
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "R2W Desktop" '"$INSTDIR\app\r2w-desktop.exe" --tray'
+    ${EndIf}
+    StrCpy $R7 $INSTDIR
+    StrCpy $INSTDIR $Old
+    !insertmacro Retire previous
+    Delete /REBOOTOK "$Old\Uninstall.exe"
+    RMDir /REBOOTOK "$Old"
+    StrCpy $INSTDIR $R7
+  ${Else}
+    !insertmacro Retire previous
+  ${EndIf}
   Goto done
   rollback:
   ${If} $NewService = 1
@@ -227,7 +353,10 @@ Section
   IfErrors error
   restore:
   ${If} $HadOld = 1
-    Rename "$INSTDIR\previous" "$INSTDIR\app"
+    Rename "$Old\previous" "$Old\app"
+    ${If} $ChangedPath == 1
+      !insertmacro SC 'config R2WDesktop binPath= "\"$Old\app\r2w-service.exe\""' error
+    ${EndIf}
     resume:
     nsExec::ExecToLog '"$SYSDIR\sc.exe" start R2WDesktop'
     Pop $0
@@ -242,10 +371,11 @@ Section
 SectionEnd
 
 Section "Uninstall"
-  StrCpy $INSTDIR "$PROGRAMFILES64\R2W Desktop"
+
   !insertmacro Stop unFail
   !insertmacro SC 'delete R2WDesktop' unFail
   Delete "$SMPROGRAMS\R2W Desktop.lnk"
+  Delete "$DESKTOP\R2W Desktop.lnk"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "R2W Desktop"
   DeleteRegKey HKCU "Software\R2W Desktop"
   DeleteRegKey HKLM "${UNKEY}"

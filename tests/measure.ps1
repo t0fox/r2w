@@ -1,6 +1,8 @@
 # The first pass is cold only for a new catalog. No system cache is flushed.
 $ErrorActionPreference = 'Stop'
-$svc = "$env:ProgramFiles\R2W Desktop\app\r2w-service.exe"
+$homeDir = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop').InstallLocation
+if (!$homeDir) { $homeDir = "$env:ProgramFiles\R2W Desktop" }
+$svc = "$homeDir\app\r2w-service.exe"
 $save = Join-Path (Split-Path $PSScriptRoot) 'build'
 New-Item $save -ItemType Directory -Force | Out-Null
 $initial = & $svc --status | ConvertFrom-Json

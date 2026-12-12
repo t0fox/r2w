@@ -6,9 +6,9 @@ $base = "$env:ProgramFiles\R2W Desktop"
 $svc = "$base\app\r2w-service.exe"
 $gui = "$base\app\r2w-desktop.exe"
 if ((Test-Path $base) -or (Get-Service R2WDesktop -ErrorAction SilentlyContinue)) { throw 'Need a clean VM' }
-function Invoke-Setup([string]$Path) {
+function Invoke-Setup([string]$Path, [string]$Arguments = '/S') {
     Write-Host "Running $Path"
-    $p = Start-Process $Path -ArgumentList '/S' -PassThru
+    $p = Start-Process $Path -ArgumentList $Arguments -PassThru
     if (!$p.WaitForExit(150000)) { throw "Timeout $Path" }
     if ($p.ExitCode -ne 0) { throw "Setup failed $($p.ExitCode)" }
 }
@@ -17,7 +17,24 @@ function Read-ServiceSnapshot {
     if ($LASTEXITCODE) {throw 'IPC failed'}
     return $data | ConvertFrom-Json
 }
-Invoke-Setup (Resolve-Path 'dist/R2W-Desktop-x64.exe')
+$unkey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop'
+$installer = (Resolve-Path 'dist/R2W-Desktop-x64.exe').Path
+# Opening the interactive wizard must leave the computer untouched.
+$first = Start-Process $installer -PassThru
+try {
+    for ($i=0; $i -lt 40 -and !$first.MainWindowHandle; $i++) {
+        Start-Sleep -Milliseconds 250
+        $first.Refresh()
+    }
+    if ($first.HasExited -or !$first.MainWindowHandle -or (Test-Path $base) -or (Test-Path $unkey)) {throw 'Expected wizard before installation'}
+    Write-Host 'Installer waits for user confirmation'
+} finally {
+    if (!$first.HasExited) { $first.Kill(); $first.WaitForExit() }
+}
+$helper = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/r2w-folder.exe').Path
+$folderCheck = Start-Process $helper -ArgumentList "check `"$base`"" -Wait -PassThru
+if ($folderCheck.ExitCode) { throw "Default location check failed $($folderCheck.ExitCode)" }
+Invoke-Setup $installer
 try {
     if (!(Read-ServiceSnapshot).running -or (Read-ServiceSnapshot).enabled) {throw 'initial state'}
     $expected = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
@@ -99,14 +116,29 @@ try {
     if ((Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'state changed'}
     if (!(Read-ServiceSnapshot).running) {throw 'update startup'}
     Write-Host 'Update preserved previous state'
+    $original = $base
+    $dest = "$env:SystemDrive\R2W Проверка $([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    if (Test-Path $dest) {throw 'Destination already exists'}
+    Invoke-Setup $installer "/S /D=$dest"
+    $base = (Get-ItemProperty $unkey).InstallLocation
+    $svc = "$base\app\r2w-service.exe"
+    if ($base -ne $dest -or (Test-Path "$original\app\r2w-service.exe")) {throw "Relocation failed $base"}
+    if (!(Read-ServiceSnapshot).running -or (Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'State missing after move'}
+    if (!(Test-Path "$env:PUBLIC\Desktop\R2W Desktop.lnk")) {throw 'Application shortcut missing'}
+    Invoke-Setup $installer
+    if ((Get-ItemProperty $unkey).InstallLocation -ne $dest -or !(Read-ServiceSnapshot).running) {throw 'Update ignored custom path'}
+    Write-Host 'Moved service and catalog to custom folder and updated in place'
+
     $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
     & $compiler /V2 /DR2W_ROLLBACK_TEST packaging/setup.nsi
     if ($LASTEXITCODE) {throw 'Could not compile rollback test'}
-    $failure = Start-Process (Resolve-Path 'build/failed-update.exe') -ArgumentList '/S' -PassThru
+    $failure = Start-Process (Resolve-Path 'build/failed-update.exe') -ArgumentList "/S /D=$original" -PassThru
     if (!$failure.WaitForExit(90000) -or $failure.ExitCode -ne 81) {throw "Rollback test exit $($failure.ExitCode)"}
     & $svc --health
     if ($LASTEXITCODE -or (Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'Rollback failed'}
+    if ((Get-ItemProperty $unkey).InstallLocation -ne $dest) {throw 'Rollback changed location'}
     Write-Host 'Rollback restored service and state'
+    if ((Test-Path $original) -and !(Get-ChildItem -Force $original)) { [IO.Directory]::Delete($original) }
     & $svc --stop | Out-Null
     (Get-Service R2WDesktop).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))
 } finally {
