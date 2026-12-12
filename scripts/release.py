@@ -124,7 +124,9 @@ def select_artifact(run, jobs, artifacts, portable=False):
 
 
 def ci(commit, wait=False, portable=False):
-    deadline = time.monotonic() + 720
+    # Windows может собираться 45 минут, затем до 25 минут идут проверки.
+    # Оставляем ещё пять минут на запуск заданий и обновление статуса.
+    deadline = time.monotonic() + 75 * 60
     while True:
         runs = pages(f"actions/workflows/windows.yml/runs?head_sha={commit}")
         try:

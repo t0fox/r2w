@@ -37,7 +37,7 @@ jobs:
   package:
     if: github.ref == 'refs/heads/main' && !inputs.mirror_only
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 85
     outputs:
       package_id: ${{ steps.upload.outputs.artifact-id }}
     steps:

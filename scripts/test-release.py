@@ -66,6 +66,20 @@ class DesktopRelease(unittest.TestCase):
             with self.assertRaises(r.PendingBuild):
                 r.ci(self.commit)
 
+    def test_wait_for_cold_windows_build_is_bounded(self):
+        running = {"workflow_runs": [dict(self.run, status="in_progress", conclusion=None)]}
+        with patch.object(r, "pages", side_effect=[
+            [running], [{"workflow_runs": [self.run]}],
+            [{"jobs": [self.job]}], [{"artifacts": [self.item]}]
+        ]), patch.object(r.time, "monotonic", side_effect=[0, 20 * 60]), patch.object(r.time, "sleep"):
+            self.assertEqual(r.ci(self.commit, wait=True)[1], self.item)
+        with patch.object(r, "pages", return_value=[running]), patch.object(
+            r.time, "monotonic", side_effect=[0, 75 * 60]
+        ), patch.object(r.time, "sleep") as pause:
+            with self.assertRaises(r.PendingBuild):
+                r.ci(self.commit, wait=True)
+            pause.assert_not_called()
+
     def test_smoke_attempt_and_artifact(self):
         self.assertEqual(self.item,r.select_artifact(self.run, [self.job], [self.item]))
         for job in [dict(self.job,run_attempt=1), dict(self.job,steps=[]), dict(self.job,conclusion="failure")]:
