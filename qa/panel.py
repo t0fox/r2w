@@ -22,6 +22,7 @@ const catalog=sample.map(([host,endpoint,recipe,transport,shape,ms],i)=>({
 const samples=catalog.map((r,i)=>({...r,...r.target,id:i+1,attempt:1,acked:i===0,stage:['ACK','protocol','timeout','application'][i]}));
 window.__TAURI__={core:{invoke:async(key,args)=>{
  const op=args?.op;
+ if(key==='control')test.lastControl=args;
  const brief=op==="overview"||op==="monitor"; if(!brief&&op!=='status')test.actions.push(op||key);
  if(op==='enable')test.enabled=true;
  if(op==='disable')test.enabled=false;
@@ -109,6 +110,16 @@ with sync_playwright() as pw:
     click("#freeze")
     page.wait_for_timeout(450)
     snap("searches")
+    assert page.evaluate("""async () => {
+      const current = document.querySelector('#active-flows .flow-detail');
+      const original = window.sampleR2wCpu;
+      let samples = 0;
+      window.sampleR2wCpu = () => samples++;
+      await poll();
+      window.sampleR2wCpu = original;
+      return !samples && test.lastControl.op === 'overview' && !test.lastControl.sample &&
+        current === document.querySelector('#active-flows .flow-detail');
+    }""")
     click("#freeze")
     go("now")
     click("#shortcuts a[href='#boxes-list-title']")
@@ -174,6 +185,12 @@ with sync_playwright() as pw:
         render(d);
         if(registry.length!==306) throw Error('missing bindings');
         const hero=document.querySelector('#now-title'), card=document.querySelector('#searches .live-item');
+        const mutations=new MutationObserver(()=>{});
+        for (const id of ['memory-components','memory-stack','discovery-slots','overview-services'])
+          mutations.observe(document.getElementById(id), {subtree:true,attributes:true,childList:true});
+        render(structuredClone(d));
+        if(mutations.takeRecords().length)throw Error('stable snapshot changed dashboard');
+        mutations.disconnect();
         const original=registry;
         const baseline=document.getElementsByTagName('*').length;
         for(let i=0;i<100;i++){
