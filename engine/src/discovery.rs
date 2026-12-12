@@ -23,6 +23,8 @@ pub struct Target {
     pub shape: u8,
     pub profile: u8,
     pub backend: u16,
+    #[serde(default)]
+    pub prefix: bool,
 }
 impl Target {
     pub(crate) fn new(
@@ -51,6 +53,7 @@ impl Target {
             shape,
             profile,
             backend: BACKEND,
+            prefix: false,
         })
     }
 }

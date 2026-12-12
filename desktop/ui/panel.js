@@ -30,6 +30,7 @@ function entries(){
  $('clear').disabled=!s.catalog.length;
 }
 $('search').oninput=entries;
+$('use_warp').onchange=()=>request($('use_warp').checked?'warp_on':'warp_off');
 const ms=n=>n==null?'—':n+' мс';
 function render(data){
  const s=data.service,m=s.stats;
@@ -57,7 +58,8 @@ function render(data){
   for(const key of ['updates','autostart'])$(key).checked=data[key];
   for(const key of ['dns','telegram']){$(key).checked=s[key];$(key).disabled=!s.running}
   put('telegram_status',s.telegram_status||(s.telegram?'Запустится вместе с обработкой':'Для Telegram Desktop · 127.0.0.1, порт 11443'));
-  put('warp',(s.warp||'Нет данных')+' · управление недоступно');put('update',data.update||'Ежедневно при работающем интерфейсе');
+  $('use_warp').checked=!!s.use_warp;$('use_warp').disabled=!s.running||(!s.use_warp&&!s.warp_available);
+  put('warp',s.warp||'Нет данных');put('update',data.update||'Ежедневно при работающем интерфейсе');
   $('stop').disabled=!s.running;
  }
 }

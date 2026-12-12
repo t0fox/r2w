@@ -8,7 +8,7 @@ if (!$initial.enabled) { throw 'Enable R2O before measuring' }
 $hostsToTest = 'youtube.com','discord.com','x.com','rutracker.org','rutor.info','nnmclub.to'
 $start = (Get-Process r2o-service).CPU
 $timer = [Diagnostics.Stopwatch]::StartNew()
-$rows = foreach ($pass in 'first','repeat') {
+$rows = foreach ($pass in 'first','repeat','repeat2') {
     foreach ($domain in $hostsToTest) {
         $profile = & curl.exe -q -sS -o NUL --connect-timeout 5 --max-time 10 --write-out '%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}' "https://$domain/"
         $exit = $LASTEXITCODE

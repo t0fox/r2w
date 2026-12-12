@@ -163,7 +163,8 @@ impl Engine {
         io: &mut impl PacketIo,
     ) -> Option<bool> {
         let v = PacketView::parse(p)?;
-        if v.total_len != p.len()
+        if p.len() < v.l4_offset + 4
+            || v.total_len != p.len()
             || v.fragment & 0x3fff != 0
             || v.l4_offset != if v.family == 4 { 20 } else { 40 }
         {
@@ -267,6 +268,7 @@ impl Engine {
         let mut qid = None;
         let mut http = None;
         let mut next = 0;
+        let mut expected = data.len();
         let target = if let Some(t) = tcp {
             input.seq = t.sequence;
             input.tcp_flags = Some(t.wire_flags);
@@ -292,10 +294,19 @@ impl Engine {
                 )?
             } else {
                 let hello = tls::parse(data);
-                if !hello.is_client_hello || hello.record_end.is_none() {
+                if !hello.is_client_hello {
                     return None;
                 }
-                let range = tls::complete_sni(data)?;
+                let range = match hello.record_end {
+                    Some(end) => tls::complete_sni(&data[..end])?,
+                    None if hello.extensions_truncated => {
+                        // Require a coherent upstream ClientHello prefix and a complete
+                        // SNI. Only the server ACK for the *whole record* can count.
+                        expected = tls::ClientHelloRecordSplit::at_prefix(data)?.end;
+                        hello.sni_range?
+                    }
+                    None => return None,
+                };
                 input.have_sni = true;
                 input.sni_off = range.start;
                 input.sni_len = range.len();
@@ -307,7 +318,10 @@ impl Engine {
                 } else {
                     SHAPE_LEGACY
                 };
-                Target::new(&self.network, interface, peer, &data[range], shape, profile)?
+                let mut t =
+                    Target::new(&self.network, interface, peer, &data[range], shape, profile)?;
+                t.prefix = hello.record_end.is_none();
+                t
             }
         } else {
             if !quic::r2o_quic_is_initial(data) {
@@ -317,7 +331,7 @@ impl Engine {
             qid = Some(quic::r2o_quic_initial_flight_id(data)?);
             Target::new(&self.network, interface, peer, &host, SHAPE_QUIC, 0)?
         };
-        let end = input.seq.wrapping_add(data.len() as u32);
+        let end = input.seq.wrapping_add(expected as u32);
         // A retransmission shares its ACK and server response with the first
         // attempt. Keep the same recipe and deadline even if parallel flows
         // changed the ranking in the meantime.

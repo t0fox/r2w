@@ -12,7 +12,11 @@ Unicode true
 !define MUI_ICON "..\desktop\icons\icon.ico"
 !define MUI_UNICON "..\desktop\icons\icon.ico"
 Name "${APP}"
+!ifdef R2W_ROLLBACK_TEST
+OutFile "..\build\failed-update.exe"
+!else
 OutFile "..\dist\R2O-Desktop-x64.exe"
+!endif
 InstallDir "$PROGRAMFILES64\R2O Desktop"
 RequestExecutionLevel admin
 ManifestDPIAware true
@@ -29,6 +33,7 @@ BrandingText "R2O Desktop 0.1.0"
 Var HadOld
 Var NewService
 Var Failure
+Var StageCode
 Var Mutex
 
 !macro Init
@@ -82,6 +87,7 @@ Section
   StrCpy $INSTDIR "$PROGRAMFILES64\R2O Desktop"
   StrCpy $HadOld 0
   StrCpy $NewService 0
+  StrCpy $StageCode 20
   StrCpy $Failure "Не удалось установить WebView2."
   SetRegView 32
   ReadRegStr $0 HKLM "${WV}" "pv"
@@ -97,6 +103,7 @@ Section
   ${EndIf}
   SetRegView 64
   StrCpy $Failure "Проверка файлов R2O не прошла."
+  StrCpy $StageCode 30
   CreateDirectory "$INSTDIR"
   SetOutPath "$INSTDIR"
   ; Recover the previous directory after an interruption between renames.
@@ -117,11 +124,14 @@ Section
   File "..\docs\*.txt"
   File "..\desktop\ui\fonts\OFL-*.txt"
   IfErrors error
+  StrCpy $StageCode 31
   !insertmacro Run '"$INSTDIR\stage\r2o-service.exe" --self-test' error
+  StrCpy $StageCode 32
   !insertmacro Run '"$INSTDIR\stage\r2o-desktop.exe" --self-test' error
   SetOutPath "$INSTDIR"
   IfFileExists "$INSTDIR\app\r2o-service.exe" 0 activate
   StrCpy $HadOld 1
+  StrCpy $StageCode 40
   StrCpy $Failure "Не удалось остановить прежнюю версию. Закройте R2O и повторите установку."
   !insertmacro Stop error
   RMDir /r "$INSTDIR\previous"
@@ -134,18 +144,30 @@ Section
   IfErrors restore
   IfFileExists "$INSTDIR\stage\state.json" 0 restore
   activate:
+  StrCpy $StageCode 50
   StrCpy $Failure "Служба не прошла проверку запуска. Выполняется откат."
   ClearErrors
   Rename "$INSTDIR\stage" "$INSTDIR\app"
   IfErrors restore
   ${If} $HadOld = 0
+    StrCpy $StageCode 60
     !insertmacro SC 'create R2ODesktop binPath= "\"$INSTDIR\app\r2o-service.exe\"" start= auto DisplayName= "R2O Desktop"' rollback
     StrCpy $NewService 1
   ${EndIf}
+  StrCpy $StageCode 61
   !insertmacro SC 'sdset R2ODesktop "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRP;;;IU)"' rollback
+  StrCpy $StageCode 62
   !insertmacro SC 'failure R2ODesktop reset= 86400 actions= restart/5000/restart/15000/restart/60000' rollback
+  StrCpy $StageCode 63
   !insertmacro SC 'start R2ODesktop' rollback
+  StrCpy $StageCode 80
   !insertmacro Run '"$INSTDIR\app\r2o-service.exe" --health' rollback
+  !ifdef R2W_ROLLBACK_TEST
+    ; A separate test-only installer fails after the replacement service starts.
+    StrCpy $StageCode 81
+    Goto rollback
+  !endif
+  StrCpy $StageCode 90
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\R2O Desktop.lnk" "$INSTDIR\app\r2o-desktop.exe"
@@ -184,7 +206,7 @@ Section
   SetOutPath "$TEMP"
   RMDir /r "$INSTDIR\stage"
   MessageBox MB_ICONSTOP "$Failure" /SD IDOK
-  SetErrorLevel 1
+  SetErrorLevel $StageCode
   Abort
   done:
 SectionEnd

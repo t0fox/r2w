@@ -29,7 +29,8 @@ try {
     foreach ($n in 1..5) {
         $ids += @($children | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId)
     }
-    $processes = @(Get-Process -Id $ids) + @(Get-Process r2o-service)
+    if ($ids.Count -lt 2) {throw "WebView2 renderer missing"}
+    $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2o-service)
     $start = ($processes | Measure-Object CPU -Sum).Sum
     Start-Sleep 5
     $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2o-service)
@@ -48,10 +49,23 @@ try {
         & $svc --enable
         if (!(Read-ServiceSnapshot).enabled) {throw 'WinDivert'}
         & ./tests/measure.ps1
+        & $svc --telegram-on | Out-Null
+        for ($i=0; $i -lt 30 -and (Read-ServiceSnapshot).telegram_status -notlike 'SOCKS5*'; $i++) { Start-Sleep -Milliseconds 250 }
+        $status = (Read-ServiceSnapshot).telegram_status
+        if ($status -notlike 'SOCKS5*') { throw "Telegram listener: $status" }
+        $tg = [Net.Sockets.TcpClient]::new('127.0.0.1',11443)
+        try {
+            $s = $tg.GetStream()
+            $s.ReadTimeout = 3000
+            $s.Write([byte[]](5,1,0),0,3)
+            if ($s.ReadByte() -ne 5 -or $s.ReadByte() -ne 0) { throw 'Telegram SOCKS negotiation failed' }
+            Write-Host 'Telegram local SOCKS5 handshake passed'
+        } finally { $tg.Dispose() }
+        & $svc --telegram-off | Out-Null
         & $svc --disable | Out-Null
         if ((Read-ServiceSnapshot).enabled) {throw 'still enabled'}
     }
-    & $svc --clear | Out-Null
+    if (!$WithDriver) {& $svc --clear | Out-Null}
     $state = (Get-FileHash "$base\app\state.json").Hash
     Restart-Service R2ODesktop
     & $svc --health
@@ -59,6 +73,17 @@ try {
     Invoke-Setup (Resolve-Path 'dist/R2O-Desktop-x64.exe')
     if ((Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'state changed'}
     if (!(Read-ServiceSnapshot).running) {throw 'update startup'}
+    Write-Host 'Update preserved previous state'
+    $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+    & $compiler /V2 /DR2W_ROLLBACK_TEST packaging/setup.nsi
+    if ($LASTEXITCODE) {throw 'Could not compile rollback test'}
+    $failure = Start-Process (Resolve-Path 'build/failed-update.exe') -ArgumentList '/S' -PassThru
+    if (!$failure.WaitForExit(90000) -or $failure.ExitCode -ne 81) {throw "Rollback test exit $($failure.ExitCode)"}
+    & $svc --health
+    if ($LASTEXITCODE -or (Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'Rollback failed'}
+    Write-Host 'Rollback restored service and state'
+    & $svc --stop | Out-Null
+    (Get-Service R2ODesktop).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))
 } finally {
     Invoke-Setup "$base\Uninstall.exe"
 }

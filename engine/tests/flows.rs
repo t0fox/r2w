@@ -205,3 +205,88 @@ fn same_flight_cannot_change_recipe_or_extend_deadline() {
     e.tick(std::time::Instant::now() + std::time::Duration::from_millis(4900));
     assert_eq!(e.stats.timeouts, 1);
 }
+
+#[test]
+fn split_client_hello_waits_for_the_entire_record() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let first = frame(false, true, 443, false, &HELLO[..175]);
+    e.process(&first, true, 1, &mut sink);
+    assert_eq!(e.stats.applied, 1);
+    let mut response = frame(false, false, 443, false, &server());
+    response[28..32].copy_from_slice(&144u32.to_be_bytes());
+    e.process(&response, false, 1, &mut sink);
+    assert_eq!(e.stats.ack, 0);
+    assert!(e.config.catalog.rows.is_empty());
+    response[28..32].copy_from_slice(&183u32.to_be_bytes());
+    e.process(&response, false, 1, &mut sink);
+    assert!(e.config.catalog.rows[0].target.prefix);
+    e.process(&frame(false, true, 443, false, HELLO), true, 1, &mut sink);
+    assert_eq!(e.stats.cached, 0);
+}
+
+#[test]
+fn udp_evidence_requires_a_matched_exchange() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    e.config.dns = true;
+    let q = r2o_core::dns::build_a_query(213, "www.instagram.com").unwrap();
+    let mut a = q.clone();
+    a[2..4].copy_from_slice(&[0x81, 0x80]);
+    a[7] = 1;
+    a.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 0, 0, 0, 0]);
+    e.process(&frame(false, true, 53, true, &q), true, 1, &mut sink);
+    e.process(&frame(false, false, 53, true, &a), false, 2, &mut sink);
+    assert_eq!(e.stats.dns, 0);
+    e.process(&frame(false, false, 53, true, &a), false, 1, &mut sink);
+    assert_eq!((e.stats.dns, e.stats.meta, e.stats.dns_blocked), (1, 1, 1));
+    let stun = r2o_core::stun::binding_request([3; 12]);
+    e.process(&frame(false, true, 50002, true, &stun), true, 1, &mut sink);
+    for outbound in [true, false] {
+        assert_eq!(e.stats.voice, 0);
+        for seq in 0..6 {
+            let mut rtp = [0; 16];
+            rtp[0] = 128;
+            rtp[1] = 111;
+            rtp[3] = seq;
+            rtp[11] = 9;
+            e.process(
+                &frame(false, outbound, 50002, true, &rtp),
+                outbound,
+                1,
+                &mut sink,
+            );
+        }
+    }
+    assert_eq!(e.stats.voice, 1);
+    assert!(e.config.catalog.rows.is_empty());
+}
+
+#[test]
+fn local_failure_never_commits_a_recipe() {
+    #[derive(Default)]
+    struct RefuseOnce(Vec<Vec<u8>>);
+    impl PacketIo for RefuseOnce {
+        fn send(&mut self, p: &[u8]) -> io::Result<()> {
+            self.0.push(p.to_vec());
+            if self.0.len() == 1 {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut e = init();
+    let mut tx = RefuseOnce::default();
+    let p = frame(false, true, 443, false, HELLO);
+    e.process(&p, true, 5, &mut tx);
+    assert_eq!(tx.0[1], p);
+    assert_eq!(e.stats.local_errors, 1);
+    e.process(
+        &frame(false, false, 443, false, &server()),
+        false,
+        5,
+        &mut tx,
+    );
+    assert!(e.config.catalog.rows.is_empty());
+}

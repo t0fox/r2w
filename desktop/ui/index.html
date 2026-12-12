@@ -50,7 +50,8 @@
 <small id="telegram_status"></small>
 <label>Диагностика DNS и Meta<input type="checkbox" id="dns"></label>
 <small>Распознаёт ответы DNS по UDP. Системный DNS и hosts сохраняются.</small>
-<div class="row">WARP <small id="warp"></small></div>
+<label>Telegram через WARP<input type="checkbox" id="use_warp" disabled></label>
+<small id="warp"></small>
 </div><div class="row"><small>Закрытие окна оставляет службу и значок в трее.</small><button class="secondary warn" id="stop">Остановить службу</button></div></section>
 </main><div id="toast" role="status" hidden></div>
 <dialog id="dialog"><h3>Очистить весь каталог?</h3><p>Все сети потеряют сохранённые результаты. Подбор начнётся заново.</p><form method="dialog" class="row"><button value="no" class="secondary">Отмена</button><button value="yes" class="primary">Очистить</button></form></dialog>

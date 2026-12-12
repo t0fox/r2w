@@ -1,6 +1,7 @@
 mod divert;
 mod network;
 mod telegram;
+mod warp;
 use engine::{
     Command, Engine, Ipc, Routing, SERVICE, Snapshot, Storage, VERSION,
     win::{Disk, Local, Meter, Server},
@@ -45,11 +46,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Err("IPC health check".into());
         }
-        Some(cmd @ ("--status" | "--enable" | "--disable" | "--clear")) => {
+        Some(
+            cmd @ ("--status" | "--enable" | "--disable" | "--clear" | "--telegram-on"
+            | "--telegram-off" | "--stop"),
+        ) => {
             let op = match cmd {
                 "--enable" => Command::Enable,
                 "--disable" => Command::Disable,
                 "--clear" => Command::Clear,
+                "--telegram-on" => Command::TelegramOn,
+                "--telegram-off" => Command::TelegramOff,
+                "--stop" => Command::Stop,
                 _ => Command::Status,
             };
             println!("{}", serde_json::to_string(&Local.request(op)?)?)
@@ -110,6 +117,7 @@ struct Service {
     disk: Disk,
     backend: Option<divert::Backend>,
     tg: Option<telegram::Telegram>,
+    warp_ready: bool,
     error: String,
     write_error: String,
     probe: Arc<Mutex<String>>,
@@ -139,9 +147,13 @@ impl Service {
         }
     }
     fn reconcile(&mut self, force: bool) {
-        let (desired, telegram) = {
+        let (desired, telegram, use_warp) = {
             let e = self.engine.lock().unwrap();
-            (e.config.enabled && !self.sleeping, e.config.telegram)
+            (
+                e.config.enabled && !self.sleeping,
+                e.config.telegram,
+                e.config.use_warp,
+            )
         };
         if !desired || force || self.backend.as_ref().is_some_and(divert::Backend::failed) {
             self.backend.take();
@@ -161,9 +173,13 @@ impl Service {
                 Err(e) => self.error = format!("WinDivert · {e}"),
             }
         }
-        if self.backend.is_some() && telegram {
+        self.warp_ready = warp::available();
+        if self.tg.as_ref().is_some_and(|t| t.use_warp != use_warp) {
+            self.tg.take();
+        }
+        if self.backend.is_some() && telegram && (!use_warp || self.warp_ready) {
             if self.tg.is_none() {
-                self.tg = Some(telegram::Telegram::start())
+                self.tg = Some(telegram::Telegram::start(use_warp))
             }
         } else {
             self.tg.take();
@@ -192,6 +208,9 @@ impl Service {
                     }
                     Command::Clear => e.clear(),
                     Command::DnsOn | Command::DnsOff => e.config.dns = cmd == Command::DnsOn,
+                    Command::WarpOn | Command::WarpOff => {
+                        e.config.use_warp = cmd == Command::WarpOn
+                    }
                     Command::TelegramOn | Command::TelegramOff => {
                         e.config.telegram = cmd == Command::TelegramOn
                     }
@@ -225,17 +244,20 @@ impl Service {
             log: e.log.iter().cloned().collect(),
             dns: e.config.dns,
             telegram: e.config.telegram,
-            telegram_status: self
-                .tg
-                .as_ref()
-                .map(|t| t.state.lock().unwrap().clone())
-                .unwrap_or_default(),
-            warp: if std::path::Path::new(
-                r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
-            )
-            .is_file()
-            {
-                "Установлен отдельный клиент"
+            use_warp: e.config.use_warp,
+            warp_available: self.warp_ready,
+            telegram_status: if e.config.telegram && e.config.use_warp && !self.warp_ready {
+                "Ожидание прокси WARP · порт 40000".into()
+            } else {
+                self.tg
+                    .as_ref()
+                    .map(|t| t.state.lock().unwrap().clone())
+                    .unwrap_or_default()
+            },
+            warp: if self.warp_ready {
+                "Локальный прокси доступен"
+            } else if warp::installed() {
+                "Нужен режим локального прокси на порту 40000"
             } else {
                 "Клиент не обнаружен"
             }
@@ -255,6 +277,7 @@ fn run(rx: mpsc::Receiver<Signal>, status: impl Fn(ServiceState)) -> io::Result<
         disk,
         backend: None,
         tg: None,
+        warp_ready: warp::available(),
         error: String::new(),
         write_error: String::new(),
         probe: Default::default(),
@@ -306,6 +329,8 @@ fn run(rx: mpsc::Receiver<Signal>, status: impl Fn(ServiceState)) -> io::Result<
                 }
                 if changed || app.backend.is_some() || app.engine.lock().unwrap().config.enabled {
                     app.reconcile(changed)
+                } else {
+                    app.warp_ready = warp::available();
                 }
             }
         }

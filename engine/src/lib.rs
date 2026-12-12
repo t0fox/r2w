@@ -42,6 +42,8 @@ pub enum Command {
     DnsOff,
     TelegramOn,
     TelegramOff,
+    WarpOn,
+    WarpOff,
 }
 
 #[derive(Default, Serialize, Deserialize, Clone)]
@@ -51,6 +53,7 @@ pub struct Config {
     pub catalog: Catalog,
     pub dns: bool,
     pub telegram: bool,
+    pub use_warp: bool,
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -89,8 +92,10 @@ pub struct Snapshot {
     pub log: Vec<String>,
     pub dns: bool,
     pub telegram: bool,
+    pub use_warp: bool,
     pub telegram_status: String,
     pub warp: String,
+    pub warp_available: bool,
 }
 pub fn now() -> u64 {
     std::time::SystemTime::now()
