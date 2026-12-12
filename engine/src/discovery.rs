@@ -242,34 +242,82 @@ impl Catalog {
             .find(|b| self.usable(b, t, now))
             .map(|b| b.recipe)
     }
-    // Соседняя цель даёт кандидата без попадания в кеш.
-    // При неудаче остаётся полная очередь вариантов. Новая привязка требует
-    // своего ответа. Разделяем ECH, семейства адресов, профили и сети.
+    // Отбор по select_sibling_recovery_candidates из r2o-controller.
+    // Соседняя привязка изменяет только очередь. Её подтверждение не переносим.
     pub(crate) fn family_candidate(&self, t: &Target, at: u64) -> Option<Recipe> {
-        if t.transport != 6 || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY) {
+        if t.transport != 6
+            || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY | SHAPE_ECH_TCP)
+            || self.rows.is_empty()
+            || !matches!(t.profile, 1 | 2)
+        {
             return None;
         }
-        self.rows
-            .iter()
-            .find(|row| {
-                let other = &row.target;
-                row.recipe != Recipe::Direct
-                    && row.recipe.compatible(t)
-                    && !self.paused(other, row.recipe, at)
-                    && !self.paused(t, row.recipe, at)
-                    && other.transport == t.transport
-                    && other.network == t.network
-                    && other.backend == t.backend
-                    && other.interface == t.interface
-                    && other.prefix == t.prefix
-                    && other.shape == t.shape
-                    && other.profile == t.profile
-                    && other.endpoint.is_ipv4() == t.endpoint.is_ipv4()
-                    && ((other.host == t.host && other.endpoint.port() == t.endpoint.port())
-                        || (t.is_rtc() && other.is_rtc()))
-                    && at.checked_sub(row.at).is_some_and(|age| age <= WEEK)
-            })
-            .map(|row| row.recipe)
+        let rtc = t.is_rtc();
+        let domain = crate::registrable_domain(&t.host);
+        let brand = domain.as_deref().and_then(|d| d.split('.').next());
+        let mut best = None;
+        for row in &self.rows {
+            let other = &row.target;
+            if row.recipe == Recipe::Direct
+                || other.transport != t.transport
+                || other.network != t.network
+                || other.backend != t.backend
+                || other.interface != t.interface
+                || other.prefix != t.prefix
+                || other.profile != t.profile
+                || other.endpoint.is_ipv4() != t.endpoint.is_ipv4()
+                || !at.checked_sub(row.at).is_some_and(|age| age <= WEEK)
+                || !row.recipe.compatible(t)
+                || !row.recipe.compatible(other)
+            {
+                continue;
+            }
+            let same_name = other.host == t.host;
+            let same_shape = other.shape == t.shape;
+            if !same_name
+                && !same_shape
+                && !(rtc && other.shape == SHAPE_MODERN && t.shape == SHAPE_ECH_TCP)
+            {
+                continue;
+            }
+            // До разбора PSL пропускаем имена без общего ярлыка.
+            let shared_label = brand.is_some_and(|b| other.host.split('.').any(|s| s == b));
+            if !same_name && !rtc && !shared_label {
+                continue;
+            }
+            let sibling = if !same_name && shared_label {
+                crate::registrable_domain(&other.host)
+            } else {
+                None
+            };
+            let same_zone = sibling.is_some() && sibling == domain;
+            let same_brand = sibling
+                .as_deref()
+                .is_some_and(|d| d.split('.').next() == brand);
+            if !(same_name || same_zone || same_brand || rtc)
+                || self.paused(other, row.recipe, at)
+                || self.paused(t, row.recipe, at)
+            {
+                continue;
+            }
+            let successes = self
+                .experience
+                .iter()
+                .find(|e| e.target == *other && e.recipe == row.recipe)
+                .map_or(1, |e| e.successes);
+            let rank = (
+                same_name && same_shape,
+                same_name,
+                same_zone,
+                successes,
+                same_shape,
+                row.at,
+            );
+            if best.is_none_or(|(previous, _)| rank > previous) {
+                best = Some((rank, row.recipe));
+            }
+        }
+        best.map(|(_, recipe)| recipe)
     }
     pub(crate) fn save(&mut self, row: Binding, attempt: usize) {
         self.learn(&row, attempt);

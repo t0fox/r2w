@@ -4,10 +4,14 @@ Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 
 Originally derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
 on 2026-12-12. The r2o-core and tg-ws-proxy-rs dependencies now use upstream
-commit 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1. Desktop adaptations
+commit 4ec4003021680dc908f7f8697009008b5b6adbd2. Desktop adaptations
 are in engine/src, service/src and desktop/ui. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
+- The registrable domain classifier is adapted from r2o-controller/src/domain.rs.
+  The Mozilla Public Suffix List snapshot in engine/src/psl_rules.txt is reproduced
+  from r2o-controller/data/psl_rules.txt under MPL 2.0. See docs/public-suffix-list.txt
+  and https://publicsuffix.org/list/. The source accompanies each release.
 - Meta Protector uses router/files/meta-ranges.txt from the pinned R2O revision,
   reproduced as engine/src/meta-ranges.txt. Manual checks reuse META_HOSTS
   from crates/r2o-telegram/src/meta_edge.rs. The two AS32934 IPv6 ranges

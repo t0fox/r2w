@@ -56,7 +56,7 @@ const time = (t) => new Date(t * 1000).toLocaleTimeString('ru-RU');
 const protocol = (t) =>
   t.shape === 5 ? 'Голос' : t.transport === 17 ? 'QUIC' : t.shape === 7 ? 'HTTP' : 'TLS';
 const ip = (t) => (t.endpoint.startsWith('[') ? 'IPv6' : 'IPv4');
-const family = (t) => t.host.replace(/\.$/, '').split('.').slice(-2).join('.');
+const family = (r) => r.domain || r.target.host;
 const evidence = (r) =>
   r.target?.shape === 5
     ? 'Двусторонний RTP'
@@ -785,7 +785,7 @@ function catalog() {
   lastCatalog = key;
   openKeys = new Set(all('#boxes details[open][data-key]').map((n) => n.dataset.key));
   const rows = registry.filter((r) => matches(r.target, r.recipe, r.box));
-  const groups = grouped(rows, (r) => family(r.target)),
+  const groups = grouped(rows, family),
     boxes = grouped(rows, (r) => r.box),
     plans = grouped(rows, planKey);
   const counts = { family: groups.size, box: boxes.size, plan: plans.size, binding: rows.length };
@@ -1404,13 +1404,13 @@ function indexCatalog(data) {
   if (ready)
     for (const [box, plans] of Object.entries(data.catalog.boxes)) {
       for (const indices of Object.values(plans))
-        for (const index of indices) registry.push({ ...service.catalog[index], box });
+        for (const index of indices) registry.push({ ...service.catalog[index], box, domain: data.catalog.domains?.[index] });
     }
   registry.sort((a, b) => b.at - a.at);
   const ips = new Set(registry.map((r) => r.target.endpoint.replace(/:\d+$/, '')));
   totals = {
     values: [
-      grouped(registry, (r) => family(r.target)).size,
+      grouped(registry, family).size,
       grouped(registry, (r) => r.box).size,
       grouped(registry, planKey).size,
       registry.length,

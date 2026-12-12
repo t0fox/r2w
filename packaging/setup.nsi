@@ -253,6 +253,7 @@ Section
   File "..\build\WinDivert-LICENSE.txt"
   File "..\LICENSE"
   File "..\THIRD_PARTY_NOTICES.md"
+  File "..\docs\public-suffix-list.txt"
   File "..\docs\*.txt"
   File "..\desktop\ui\fonts\OFL-*.txt"
   IfErrors error

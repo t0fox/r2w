@@ -1,5 +1,7 @@
 //! Адаптер Windows для закреплённой версии протоколов R2O.
 mod discovery;
+mod domain;
+pub use domain::registrable_domain;
 mod learning;
 pub use learning::Entry;
 mod path;

@@ -58,6 +58,10 @@ def verify_file(name, original):
     require((root / name).read_bytes() == source(original), f"File differs: {name} vs {original}")
 
 
+verify_file("engine/src/psl_rules.txt", "crates/r2o-controller/data/psl_rules.txt")
+verify_file("docs/public-suffix-list.txt", "docs/licenses/public-suffix-list.txt")
+check("engine/src/domain.rs", fragment("crates/r2o-controller/src/domain.rs",
+      "//! Проверка доменных имён", "/// Проверить, совпадает ли").replace("../data/psl_rules.txt", "psl_rules.txt"))
 verify_file("engine/src/meta-ranges.txt", "router/files/meta-ranges.txt")
 verify_file("engine/tests/fixtures/client.bin",
             "crates/r2o-controller/tests/fixtures/legacy-youtube-c.bin")
@@ -73,7 +77,7 @@ for font in ("manrope", "plexmono", "plexmono-semibold", "unbounded"):
         verify_file("desktop/ui/" + name, assets + name)
 verify_file("service/src/telegram/mtproto_response_observer.tsv",
             "crates/r2o-telegram/tests/fixtures/mtproto_response_observer.tsv")
-print(f"Verified 16 imported files at {rev}")
+print(f"Verified 18 imported files at {rev}")
 
 check("engine/src/protector.rs", fragment("crates/r2o-telegram/src/meta_edge.rs",
       "pub const META_HOSTS", "/// Возвращает точное"))

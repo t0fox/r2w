@@ -39,7 +39,11 @@ pub fn view(rows: &[Binding]) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    json!({"boxes":boxes,"plans":plans})
+    let domains = rows
+        .iter()
+        .map(|row| engine::registrable_domain(&row.target.host))
+        .collect::<Vec<_>>();
+    json!({"boxes":boxes,"plans":plans,"domains":domains})
 }
 #[cfg(test)]
 mod tests {

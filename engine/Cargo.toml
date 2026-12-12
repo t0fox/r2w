@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-r2o-core = { git = "https://github.com/t0fox/r2o", rev = "a663b28743b937d5532cfb7c4ab9e2b1409d7fed" }
+r2o-core = { git = "https://github.com/t0fox/r2o", rev = "4ec4003021680dc908f7f8697009008b5b6adbd2" }
 serde.workspace = true
 
 [dev-dependencies]

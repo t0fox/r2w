@@ -753,7 +753,7 @@ impl Engine {
         } else {
             self.config.catalog.exact(&target, timestamp)
         };
-        let candidate = if address_only {
+        let candidate = if address_only || prior.is_some() {
             None
         } else {
             cached.or_else(|| self.config.catalog.family_candidate(&target, timestamp))

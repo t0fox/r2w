@@ -1095,6 +1095,103 @@ fn older_voice_session_cannot_replace_the_latest_confirmed_path() {
     }
 }
 
+fn hello_modern(host: &str, ech: bool) -> Vec<u8> {
+    let mut data = hello_named(host);
+    let mut extra = vec![0, 43, 0, 3, 2, 3, 4];
+    if ech {
+        extra.extend_from_slice(&[0xfe, 13, 0, 11, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 3]);
+    }
+    for offset in [3, 7, 140] {
+        let n = u16::from_be_bytes([data[offset], data[offset + 1]]) + extra.len() as u16;
+        data[offset..offset + 2].copy_from_slice(&n.to_be_bytes());
+    }
+    data.extend_from_slice(&extra);
+    let info = r2o_core::tls::parse(&data);
+    assert!(info.is_tls13);
+    assert_eq!(info.ech_offer, ech);
+    data
+}
+
+#[test]
+fn upstream_modern_to_ech_is_a_trial_for_rtc_only() {
+    for v6 in [true, false] {
+        let mut e = init();
+        let mut cap = Capture::default();
+        let request = frame(v6, true, 443, false, &hello_modern("discord.com", false));
+        e.process(&request, true, 4, &mut cap);
+        e.process(&frame(v6, false, 443, false, &server()), false, 4, &mut cap);
+        e.config.catalog.rows[0].recipe = Recipe::Reverse;
+        for (name, iface, expected) in [
+            ("api.example.com", 4, false),
+            ("latency.discord.media.example.com", 4, false),
+            ("latency.discord.media", 3, false),
+            ("latency.discord.media", 4, true),
+        ] {
+            e.reset("A".into());
+            let packet = frame(v6, true, 443, false, &hello_modern(name, true));
+            e.process(&packet, true, iface, &mut cap);
+            assert_eq!(e.stats.family_trials, u64::from(expected));
+            assert_eq!(e.latest()[0].recipe == Recipe::Reverse, expected);
+            assert_eq!(e.stats.cached, 0);
+            assert_eq!(e.config.catalog.rows.len(), 1);
+        }
+        e.process(&frame(v6, false, 443, false, &server()), false, 4, &mut cap);
+        assert_eq!(e.config.catalog.rows.len(), 2);
+        assert_eq!(
+            e.config.catalog.rows[0].target.shape,
+            r2o_core::control::SHAPE_ECH_TCP
+        );
+        assert_eq!(
+            e.config.catalog.rows[1].target.shape,
+            r2o_core::control::SHAPE_MODERN
+        );
+    }
+}
+
+#[test]
+fn sibling_ranking_respects_public_suffix_and_client_scope() {
+    assert_eq!(
+        registrable_domain("A.B.Example.Co.UK.").as_deref(),
+        Some("example.co.uk")
+    );
+    assert_eq!(
+        registrable_domain("www.city.kawasaki.jp").as_deref(),
+        Some("city.kawasaki.jp")
+    );
+    for name in ["co.uk", "service.invalid", "a..com", "192.0.2.1"] {
+        assert_eq!(registrable_domain(name), None);
+    }
+    let mut e = init();
+    let mut cap = Capture::default();
+    let request = frame(false, true, 443, false, &hello_named("a.example.co.uk"));
+    e.process(&request, true, 4, &mut cap);
+    e.process(
+        &frame(false, false, 443, false, &server()),
+        false,
+        4,
+        &mut cap,
+    );
+    e.config.catalog.rows[0].recipe = Recipe::Reverse;
+    for (name, v6, expected) in [
+        ("other.co.uk", false, false),
+        ("example.other.co.uk", false, false),
+        ("media.example.co.uk", false, true),
+        ("media.example.net", false, true),
+        ("media.example.co.uk", true, false),
+    ] {
+        e.reset("A".into());
+        e.process(
+            &frame(v6, true, 443, false, &hello_named(name)),
+            true,
+            4,
+            &mut cap,
+        );
+        assert_eq!(e.latest()[0].recipe == Recipe::Reverse, expected, "{name}");
+        assert_eq!(e.config.catalog.rows.len(), 1);
+        assert_eq!(e.stats.cached, 0);
+    }
+}
+
 #[test]
 fn experience_survives_reload_without_promoting_other_paths() {
     let mut e = init();

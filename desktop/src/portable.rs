@@ -30,6 +30,10 @@ static FILES: &[(&str, &[u8])] = &[
         "R2W-Engine.exe",
         include_bytes!("../../build/r2w-engine.exe"),
     ),
+    (
+        "public-suffix-list.txt",
+        include_bytes!("../../docs/public-suffix-list.txt"),
+    ),
     ("WinDivert.dll", include_bytes!("../../build/WinDivert.dll")),
     (
         "WinDivert64.sys",
