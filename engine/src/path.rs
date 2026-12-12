@@ -689,7 +689,8 @@ impl Engine {
             return None;
         }
         if target.transport == 17 || target.endpoint.port() == 443 {
-            self.protector.learn(&self.config, &target.host, at);
+            self.protector
+                .learn(&self.config, &target.host, peer.is_ipv6(), at);
         }
         let end = input.seq.wrapping_add(expected as u32);
         // Для повтора и первой отправки сервер возвращает общий ACK и ответ.

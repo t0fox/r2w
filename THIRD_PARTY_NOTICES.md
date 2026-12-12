@@ -9,7 +9,10 @@ are in engine/src, service/src and desktop/ui. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
 - Meta Protector uses router/files/meta-ranges.txt from the pinned R2O revision,
-  reproduced as engine/src/meta-ranges.txt. Windows voice handling adapts
+  reproduced as engine/src/meta-ranges.txt. Manual checks reuse META_HOSTS
+  from crates/r2o-telegram/src/meta_edge.rs. The two AS32934 IPv6 ranges
+  are from https://github.com/ipverse/as-ip-blocks/blob/master/as/32934/ipv6-aggregated.txt
+  (ipverse, CC0, retrieved 2026-12-12). Windows voice handling adapts
   crates/r2o-controller/src/voice_discovery.rs and the r2o-core STUN parser
   under the same AGPL-3.0-only terms.
 - r2o-core, protocol parsers, plan compiler, executor, wire helpers, test inputs
@@ -61,3 +64,5 @@ blend_cost, fresh and evidence_rank from crates/r2o-controller/src/discovery/out
 at the R2O revision above (t0fox, AGPL-3.0-only). The Telegram DC check in
 service/src/tg_check.rs adapts crates/r2o-telegram/src/dc_discovery.rs and
 diagnostics.rs for the Windows SOCKS listener using tg-ws-proxy-rs.
+service/src/telegram/ adapts R2O's MTProto response observer, fixtures
+and ws_client.rs domain selection at the same revision (AGPL-3.0-only).
