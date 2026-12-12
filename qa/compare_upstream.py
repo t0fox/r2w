@@ -90,7 +90,7 @@ rtp = rtp.replace("// With RTCP multiplexing, RTP payload types 64–95 overlap 
 require(body.split("\n", 2)[2].strip() == rtp, "RTP sequence tracker or parser differs")
 check("engine/src/path/voice.rs",
       "const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;")
-for const in ("const DISCOVERY_START_SILENCE:", "pub const VOICE_TRIAL_TTL:"):
+for const in ("const VOICE_SILENCE:", "const DISCOVERY_START_SILENCE:", "pub const VOICE_TRIAL_TTL:"):
     check("engine/src/path/voice.rs", fragment(voice, const, ";").removeprefix("pub ") + ";")
 limit = fragment(voice, "const VOICE_TRIAL_LIMIT:", ";").replace("VOICE_TRIAL_LIMIT", "LIMIT")
 check("engine/src/path/voice.rs", limit + ";")

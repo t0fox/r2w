@@ -1055,6 +1055,47 @@ fn repeated_failure_cannot_extend_a_pending_check_indefinitely() {
 }
 
 #[test]
+fn older_voice_session_cannot_replace_the_latest_confirmed_path() {
+    use std::time::{Duration, Instant};
+    for v6 in [true, false] {
+        let mut e = init();
+        let mut cap = Capture::default();
+        let mut send = |e: &mut Engine, client: u16, out: bool, data: &[u8]| {
+            let mut p = frame(v6, out, 51892, true, data);
+            let start = (if v6 { 40 } else { 20 }) + if out { 0 } else { 2 };
+            p[start..start + 2].copy_from_slice(&client.to_be_bytes());
+            e.process(&p, out, 3, &mut cap);
+        };
+        send(&mut e, 32100, true, &discovery(false));
+        send(&mut e, 32100, false, &discovery(true));
+        send(&mut e, 32101, true, &discovery(false));
+        e.tick(Instant::now() + Duration::from_secs(6));
+        send(&mut e, 32102, true, &discovery(false));
+        send(&mut e, 32102, false, &discovery(true));
+        assert_eq!(e.stats.voice_retries, 1);
+        for client in [32102, 32100] {
+            for out in [true, false] {
+                for seq in 0..3 {
+                    let mut rtp = [0; 16];
+                    rtp[0] = 128;
+                    rtp[1] = 111;
+                    rtp[3] = seq;
+                    rtp[11] = if out { 9 } else { 7 };
+                    send(&mut e, client, out, &rtp);
+                }
+            }
+            assert_eq!(e.config.catalog.rows.len(), 1);
+            assert_eq!(e.config.catalog.rows[0].recipe, Recipe::Direct);
+            assert_eq!(e.config.catalog.experience.len(), 1);
+        }
+        assert_eq!(e.stats.voice, 2);
+        assert_eq!(e.live_stats().voice_recent, 2);
+        e.tick(Instant::now() + Duration::from_secs(121));
+        assert_eq!(e.live_stats().voice_recent, 0);
+    }
+}
+
+#[test]
 fn experience_survives_reload_without_promoting_other_paths() {
     let mut e = init();
     let mut sink = Capture::default();

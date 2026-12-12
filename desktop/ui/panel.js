@@ -1089,6 +1089,7 @@ function voicePanel() {
     ['Попытки без ответа', num(m.voice_timeouts)],
     ['RTP · входящие / исходящие', num(m.voice_in) + ' / ' + num(m.voice_out)],
     ['Подтверждённые сеансы', num(m.voice)],
+    ['RTP в обе стороны за последние 2 с', num(m.voice_recent)],
   ]);
 }
 function telegramDetails(s) {

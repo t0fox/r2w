@@ -130,6 +130,7 @@ impl Engine {
     pub fn live_stats(&self) -> Stats {
         Stats {
             active: self.flows.len(),
+            voice_recent: self.recent_media(Instant::now()),
             learned: self.config.catalog.experience.len(),
             pending_checks: self.checks.pending(),
             ..self.stats.clone()

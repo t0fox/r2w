@@ -5,6 +5,7 @@ use super::*;
 use r2o_core::stun;
 // Лимит попыток совпадает с R2O. Память выделяем по мере поступления запросов.
 const LIMIT: usize = 1024;
+const VOICE_SILENCE: Duration = Duration::from_secs(2);
 const DISCOVERY_START_SILENCE: Duration = Duration::from_millis(500);
 const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;
 const VOICE_TRIAL_TTL: Duration = Duration::from_secs(120);
@@ -27,6 +28,9 @@ pub(super) struct Media {
     next_stream: usize,
     serial: u64,
     confirmed: bool,
+    superseded: bool,
+    in_at: Option<Instant>,
+    out_at: Option<Instant>,
 }
 // Исходная проверка допускает цифры, точки и двоеточия. На Windows
 // сервер может вернуть шестнадцатеричную запись IPv6. Проверяем формат,
@@ -56,6 +60,18 @@ fn discovery_response(data: &[u8], ssrc: &[u8; 4], ipv6: bool) -> bool {
 }
 
 impl Engine {
+    pub(super) fn recent_media(&self, at: Instant) -> usize {
+        self.media
+            .values()
+            .filter(|m| {
+                m.confirmed
+                    && m.in_at
+                        .is_some_and(|t| at.saturating_duration_since(t) < VOICE_SILENCE)
+                    && m.out_at
+                        .is_some_and(|t| at.saturating_duration_since(t) < VOICE_SILENCE)
+            })
+            .count()
+    }
     pub(super) fn voice_tick(&mut self, now: Instant) {
         for m in self.media.values_mut() {
             if !m.expired
@@ -181,6 +197,9 @@ impl Engine {
                     incoming: Default::default(),
                     next_stream: 0,
                     confirmed: false,
+                    superseded: false,
+                    in_at: None,
+                    out_at: None,
                 },
             );
             return;
@@ -213,11 +232,15 @@ impl Engine {
         let Some(header) = parse_rtp_header(data) else {
             return;
         };
-        if let Request::Discovery(client) = m.request
-            && out
-            && header.ssrc != client
-        {
-            return;
+        // В варианте STUN первый исходящий RTP задаёт SSRC клиента.
+        if out {
+            let client = match m.request {
+                Request::Discovery(client) => Some(client),
+                Request::Binding(_) => m.outgoing.ssrc,
+            };
+            if client.is_some_and(|ssrc| ssrc != header.ssrc) {
+                return;
+            }
         }
         // Участники и демонстрация экрана присылают чередующиеся SSRC.
         // Счётчик каждого потока независим. Дубликат не продлевает активность.
@@ -242,8 +265,10 @@ impl Engine {
         }
         m.at = at;
         if out {
+            m.out_at = Some(at);
             self.stats.voice_out += 1;
         } else {
+            m.in_at = Some(at);
             self.stats.voice_in += 1;
         }
         if !m.confirmed
@@ -257,17 +282,24 @@ impl Engine {
             if m.serial == self.voice_serial {
                 self.stats.voice_stage = 3;
             }
-            if matches!(m.request, Request::Discovery(_)) {
-                self.config.catalog.save(
-                    Binding {
-                        target: m.target.clone(),
-                        recipe: m.recipe,
-                        evidence: Evidence::Application,
-                        at: now(),
-                        ms: m.reply.unwrap(),
-                    },
-                    m.attempt,
-                );
+            if !m.superseded && matches!(m.request, Request::Discovery(_)) {
+                let serial = m.serial;
+                let attempt = m.attempt;
+                let binding = Binding {
+                    target: m.target.clone(),
+                    recipe: m.recipe,
+                    evidence: Evidence::Application,
+                    at: now(),
+                    ms: m.reply.unwrap(),
+                };
+                // Параллельные сеансы продолжают учитываться в статистике.
+                // Старый сокет не может отменить более новое решение для того же пути.
+                for other in self.media.values_mut() {
+                    if other.serial < serial && other.target == binding.target {
+                        other.superseded = true;
+                    }
+                }
+                self.config.catalog.save(binding, attempt);
                 self.catalog_revision += 1;
                 self.dirty = true;
             }

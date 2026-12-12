@@ -116,6 +116,7 @@ pub struct Stats {
     pub voice_stage: u8,
     pub voice_ms: Option<u64>,
     pub voice: u64,
+    pub voice_recent: usize,
     pub last_ms: Option<u64>,
     pub warm_ms: Option<u64>,
     pub cold_ms: Option<u64>,
