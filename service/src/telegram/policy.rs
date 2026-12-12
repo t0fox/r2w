@@ -2,8 +2,9 @@
 //! Прозрачная маршрутизация Linux не участвует в локальном режиме SOCKS5.
 use super::response::MtprotoResponseObserver;
 use engine::TelegramActivity;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     net::{IpAddr, SocketAddr},
     pin::Pin,
@@ -268,6 +269,89 @@ impl TcpObserver for Session {
     }
 }
 
+// Очередь и ограничение параллелизма из r2o-telegram/src/ws_client.rs.
+type CandidateFuture<'a, T, E> = Pin<Box<dyn Future<Output = (String, Result<T, E>)> + Send + 'a>>;
+
+fn queue_ws_candidate<'a, T, E, F, Fut>(
+    domain: String,
+    pending: &mut FuturesUnordered<CandidateFuture<'a, T, E>>,
+    connect: &F,
+) where
+    T: Send + 'a,
+    E: Send + 'a,
+    F: Fn(String) -> Fut + Clone + Send + 'a,
+    Fut: Future<Output = Result<T, E>> + Send + 'a,
+{
+    let result_domain = domain.clone();
+    let future = connect.clone()(domain);
+    pending.push(Box::pin(async move { (result_domain, future.await) }));
+}
+
+pub(crate) async fn race_ws_candidates<'a, T, E, F, Fut>(
+    domains: Vec<String>,
+    hedge_delay: impl Into<Option<Duration>>,
+    connect: F,
+    should_stop: impl Fn(&[(String, E)]) -> bool + Send,
+) -> (Option<(String, T)>, Vec<(String, E)>)
+where
+    T: Send + 'a,
+    E: Send + 'a,
+    F: Fn(String) -> Fut + Clone + Send + 'a,
+    Fut: Future<Output = Result<T, E>> + Send + 'a,
+{
+    let mut remaining = VecDeque::from(domains);
+    let mut pending = FuturesUnordered::new();
+    if let Some(domain) = remaining.pop_front() {
+        queue_ws_candidate(domain, &mut pending, &connect);
+    }
+
+    let hedge_delay = hedge_delay.into();
+    let delay = tokio::time::sleep(hedge_delay.unwrap_or_default());
+    tokio::pin!(delay);
+    let mut hedge_started = false;
+    let mut failures = Vec::new();
+
+    while !pending.is_empty() || !remaining.is_empty() {
+        if pending.is_empty() {
+            if let Some(domain) = remaining.pop_front() {
+                queue_ws_candidate(domain, &mut pending, &connect);
+            }
+            continue;
+        }
+
+        tokio::select! {
+            outcome = pending.next() => {
+                if let Some((domain, result)) = outcome {
+                    match result {
+                        Ok(value) => return (Some((domain, value)), failures),
+                        Err(error) => {
+                            failures.push((domain, error));
+                            if should_stop(&failures) {
+                                return (None, failures);
+                            }
+                        }
+                    }
+                    if let Some(domain) = remaining.pop_front() {
+                        queue_ws_candidate(domain, &mut pending, &connect);
+                    }
+                }
+            }
+            _ = &mut delay, if hedge_delay.is_some() && !hedge_started && pending.len() < 2 && !remaining.is_empty() => {
+                hedge_started = true;
+                if let Some(domain) = remaining.pop_front() {
+                    queue_ws_candidate(domain, &mut pending, &connect);
+                }
+            }
+        }
+    }
+
+    (None, failures)
+}
+
+const DIRECT_WS_HEDGE_DELAY: Duration = Duration::from_millis(125);
+static DIRECT_WS_DIALS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+const CF_EDGE_HEDGE_DELAY: Duration = Duration::from_millis(125);
+
 #[derive(Debug)]
 pub(crate) struct Policy {
     pub activity: Arc<Activity>,
@@ -292,19 +376,21 @@ impl Policy {
         names.extend(cf_ws_domains(dc, &self.domains, media));
         names
     }
-    async fn attempt(&self, edge: Edge, diagnostic: bool) -> Option<RouterUpstream> {
+    async fn attempt(&self, edge: Edge, diagnostic: bool) -> Result<RouterUpstream, bool> {
         if !diagnostic && !self.activity.available(&edge) {
-            return None;
+            return Err(false);
         }
-        let dial = ws_client::connect_ws(
-            &edge.endpoint.ip().to_string(),
-            &edge.name,
-            false,
-            Duration::from_secs(2),
+        let _slot = DIRECT_WS_DIALS.acquire().await.map_err(|_| true)?;
+        // Общий предел охватывает TCP, TLS и переход на WebSocket.
+        let limit = Duration::from_secs(2);
+        let dial = timeout(
+            limit,
+            ws_client::connect_ws(&edge.endpoint.ip().to_string(), &edge.name, false, limit),
         )
-        .await;
+        .await
+        .unwrap_or(WsConnectResult::TimedOut);
         if let WsConnectResult::Connected(stream) = dial {
-            return Some(RouterUpstream::Ws {
+            return Ok(RouterUpstream::Ws {
                 stream,
                 packet_framing: true,
                 observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic, false)),
@@ -319,22 +405,32 @@ impl Policy {
             };
             self.activity.failure(&edge, reason, false);
         }
-        None
+        Err(matches!(dial, WsConnectResult::ConnectTimedOut(_)))
     }
     async fn websocket(&self, req: &RouteRequest, diagnostic: bool) -> Option<RouterUpstream> {
         let dc = req.dc;
         let media = req.media;
         if let Some(ip) = self.direct.get(&dc).and_then(|v| v.parse().ok()) {
-            for name in ws_client::ws_domains(dc, media) {
-                let edge = Edge {
-                    dc,
-                    media,
-                    name,
-                    endpoint: SocketAddr::new(ip, 443),
-                };
-                if let Some(route) = self.attempt(edge, diagnostic).await {
-                    return Some(route);
-                }
+            let endpoint = SocketAddr::new(ip, 443);
+            let (winner, _) = race_ws_candidates(
+                ws_client::ws_domains(dc, media),
+                DIRECT_WS_HEDGE_DELAY,
+                |name| {
+                    self.attempt(
+                        Edge {
+                            dc,
+                            media,
+                            name,
+                            endpoint,
+                        },
+                        diagnostic,
+                    )
+                },
+                |failures| failures.iter().any(|(_, tcp_timeout)| *tcp_timeout),
+            )
+            .await;
+            if let Some((_, route)) = winner {
+                return Some(route);
             }
         }
         for name in cf_ws_domains(dc, &self.domains, media) {
@@ -346,16 +442,40 @@ impl Policy {
             else {
                 continue;
             };
-            for endpoint in addrs.filter(|a| engine::public_endpoint(a.ip())).take(4) {
-                let edge = Edge {
-                    dc,
-                    media,
-                    name: name.clone(),
-                    endpoint,
-                };
-                if let Some(route) = self.attempt(edge, diagnostic).await {
-                    return Some(route);
+            let mut candidates = Vec::new();
+            for addr in addrs.filter(|a| engine::public_endpoint(a.ip())) {
+                let key = addr.to_string();
+                if !candidates.contains(&key) {
+                    candidates.push(key);
+                    if candidates.len() == 4 {
+                        break;
+                    }
                 }
+            }
+            let (winner, _) = race_ws_candidates(
+                candidates,
+                CF_EDGE_HEDGE_DELAY,
+                |addr| {
+                    let name = name.clone();
+                    async move {
+                        let endpoint = addr.parse().map_err(|_| false)?;
+                        self.attempt(
+                            Edge {
+                                dc,
+                                media,
+                                name,
+                                endpoint,
+                            },
+                            diagnostic,
+                        )
+                        .await
+                    }
+                },
+                |_| false,
+            )
+            .await;
+            if let Some((_, route)) = winner {
+                return Some(route);
             }
         }
         None
@@ -486,6 +606,27 @@ mod tests {
             (stats.active, stats.confirmed, stats.failures, stats.sent),
             (0, 0, 0, 40)
         );
+    }
+
+    #[tokio::test]
+    async fn slow_first_edge_does_not_consume_the_whole_timeout() {
+        let start = Instant::now();
+        let race = race_ws_candidates(
+            vec!["first".into(), "second".into(), "unused".into()],
+            DIRECT_WS_HEDGE_DELAY,
+            |name| async move {
+                match name.as_str() {
+                    "first" => std::future::pending().await,
+                    "second" => Ok::<_, ()>(42),
+                    _ => panic!("Лишнее подключение"),
+                }
+            },
+            |_| false,
+        );
+        let (winner, errors) = timeout(Duration::from_secs(1), race).await.unwrap();
+        assert_eq!(winner, Some(("second".to_string(), 42)));
+        assert!(errors.is_empty());
+        assert!(start.elapsed() >= DIRECT_WS_HEDGE_DELAY);
     }
 
     #[tokio::test]
