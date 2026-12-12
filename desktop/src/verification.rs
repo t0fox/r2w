@@ -415,7 +415,9 @@ fn check_box_refresh(
     let count = d.get_targets().row_count();
     v.action("back");
     let d = v.ui.global::<D>();
-    let kind = first.plan.split_once('-').unwrap().0.to_owned();
+    let index = screen::Index::new(&data);
+    let kind = index.search[first.index as usize].protocol.to_owned();
+    assert_eq!(first.plan.len(), 32);
     d.set_protocol(kind.as_str().into());
     v.render();
     let d = v.ui.global::<D>();
@@ -429,7 +431,7 @@ fn check_box_refresh(
     assert!(
         d.get_targets()
             .iter()
-            .all(|r| r.plan.starts_with(&format!("{kind}-")))
+            .all(|r| index.search[r.index as usize].protocol == kind)
     );
     assert_eq!(d.get_box_info().count, total.count);
     assert_eq!(d.get_all_targets().row_count(), count);

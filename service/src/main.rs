@@ -302,6 +302,11 @@ impl Service {
             } else {
                 e.config.catalog.experience.clone()
             },
+            boxes: if brief || cmd == Command::Monitor {
+                Vec::new()
+            } else {
+                e.config.catalog.boxes.clone()
+            },
             catalog: if brief || cmd == Command::Monitor {
                 Vec::new()
             } else {

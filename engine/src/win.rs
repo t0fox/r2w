@@ -26,7 +26,9 @@ const NAME: &str = r"\\.\pipe\R2W.Desktop.v1";
 // FILE_GENERIC_WRITE также разрешил бы создавать серверный экземпляр канала.
 const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
 const _: () = assert!(CLIENT_ACCESS == 0x12008b && CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE == 0);
-const SIZE: usize = 512 * 1024;
+// Отпечатки записываются один раз на коробку. Учитываем восемь примет
+// и длинные имена даже при 512 независимых коробках.
+const SIZE: usize = 2 * 1024 * 1024;
 const WAIT: Duration = Duration::from_millis(10);
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()
@@ -326,7 +328,7 @@ impl Storage for Disk {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e),
             Ok(f) => {
-                let mut c: Config = serde_json::from_reader(f.take(1024 * 1024))?;
+                let mut c: Config = serde_json::from_reader(f.take(SIZE as u64))?;
                 c.catalog.prune(now());
                 Ok(c)
             }

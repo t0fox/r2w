@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 const BACKEND: u16 = 1;
 const WEEK: u64 = 7 * 86400;
 const MAX: usize = 512;
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Target {
     pub network: String,
     pub interface: u32,
@@ -214,11 +214,16 @@ pub enum Evidence {
 pub enum BoxSignal {
     Rst { ttl: u8, tos: u8, ipid: u16 },
     Silent,
+    Repeat,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BindingReport {
+    pub box_id: String,
+    pub plan_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recheck_since: Option<u64>,
     pub signal: Option<BoxSignal>,
     pub first: u64,
     pub confirmations: u16,
@@ -238,6 +243,8 @@ pub struct Binding {
 pub struct Catalog {
     pub rows: Vec<Binding>,
     #[serde(default)]
+    pub boxes: Vec<crate::boxes::BoxRecord>,
+    #[serde(default)]
     pub experience: Vec<crate::Entry>,
 }
 impl Catalog {
@@ -247,6 +254,7 @@ impl Catalog {
             b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
         });
         self.rows.truncate(MAX);
+        self.restore_boxes();
     }
     pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
         &b.target == t
@@ -337,7 +345,16 @@ impl Catalog {
         }
         best.map(|(_, recipe)| recipe)
     }
-    pub(crate) fn save(&mut self, mut row: Binding, attempt: usize) {
+    pub(crate) fn save(&mut self, row: Binding, attempt: usize) {
+        self.save_observed(row, attempt, &Default::default());
+    }
+    pub(crate) fn save_observed(
+        &mut self,
+        mut row: Binding,
+        attempt: usize,
+        fp: &crate::boxes::Fingerprint,
+    ) {
+        self.assign(&mut row, fp);
         self.learn(&row, attempt);
         // В истории всего 64 записи. Не теряем известные подтверждения привязки
         // при вытеснении истории и не переносим успехи на другой план.
@@ -351,7 +368,9 @@ impl Catalog {
             if b.target != row.target {
                 return true;
             }
-            row.report.signal = row.report.signal.or(b.report.signal);
+            if b.report.box_id == row.report.box_id {
+                row.report.signal = row.report.signal.or(b.report.signal);
+            }
             if b.recipe == row.recipe {
                 let first = if b.report.first == 0 {
                     b.at
@@ -370,6 +389,7 @@ impl Catalog {
         });
         self.rows.insert(0, row);
         self.rows.truncate(MAX);
+        self.discard_empty_boxes();
     }
 }
 pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec<Recipe> {

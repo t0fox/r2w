@@ -80,6 +80,7 @@ for svg in (root / "desktop/slint/assets").glob("*.svg"):
         continue
     body = svg.read_text(encoding="utf-8").split(">", 1)[1].split("</svg>")[0]
     require(f'<symbol id="i-{svg.stem}" viewBox="0 0 24 24">{body}</symbol>' in html, f"Icon differs: {svg.name}")
+verify_file("engine/src/r2o_volume.rs", "crates/r2o-controller/src/r2o_volume.rs")
 verify_file("service/src/telegram/mtproto_response_observer.tsv",
             "crates/r2o-telegram/tests/fixtures/mtproto_response_observer.tsv")
 print(f"Verified imported files and Slint icons at {rev}")
@@ -132,8 +133,14 @@ check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struc
 check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))
 
 discovery = "crates/r2o-controller/src/discovery.rs"
-check("desktop/src/catalog.rs", fragment(discovery, "pub(crate) fn stable_plan_id(", "#[cfg(test)]"))
-check("desktop/src/catalog.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))
+check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn stable_plan_id(", "#[cfg(test)]"))
+check("engine/src/boxes.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))
+
+catalog = "crates/r2o-controller/src/catalog.rs"
+check("engine/src/boxes.rs", fragment(catalog, "pub struct Fingerprint", "pub struct Plan {").rsplit("#[derive", 1)[0].strip())
+check("engine/src/boxes.rs", fragment(catalog, "fn same_signal(", "fn validate_group_key("))
+check("engine/src/boxes.rs", fragment(discovery, "fn volume_bucket(", "impl RankedOwnPlan {")
+      .replace("crate::catalog::Fingerprint", "Fingerprint"))
 
 if args.against:
     head = git("rev-parse", "--verify", "--end-of-options",

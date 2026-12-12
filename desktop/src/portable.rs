@@ -219,6 +219,7 @@ impl Session {
                 meta_disabled: s.meta_disabled,
                 catalog: engine::Catalog {
                     rows: s.catalog.clone(),
+                    boxes: s.boxes.clone(),
                     experience: s.experience.clone(),
                 },
             };
@@ -307,6 +308,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     if !brief {
         snapshot.experience = c.catalog.experience;
         snapshot.catalog = c.catalog.rows;
+        snapshot.boxes = c.catalog.boxes;
     }
     Ok(snapshot)
 }

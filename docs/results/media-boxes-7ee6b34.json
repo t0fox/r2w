@@ -1,0 +1,246 @@
+{
+  "base": "de88cb9add1bff544fad27a3cf97500f2cd60cfb",
+  "upstream": "7ee6b345976f91077a9730d4e64786a0e03f5f7c",
+  "os": "Windows 11 x64 26300",
+  "target": "x86_64-pc-windows-msvc",
+  "local_sha256": "f860519c686f1ff1aa7eb716ced526e30731d67297d5ea3aca0ccb3b46139256",
+  "live_test": "live_cfproxy_without_direct_connections",
+  "telegram": [
+    {
+      "run": 1,
+      "verified_res_pq": [
+        {
+          "dc": 1,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 1,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 2,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 2,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 3,
+          "media": true,
+          "via": "HTTP/2"
+        },
+        {
+          "dc": 3,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 4,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 4,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 5,
+          "media": true,
+          "via": "HTTP/2"
+        },
+        {
+          "dc": 5,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 203,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 203,
+          "media": false,
+          "via": "CFProxy"
+        }
+      ],
+      "pair_ms": {
+        "1": 3661,
+        "2": 3407,
+        "3": 757,
+        "4": 3584,
+        "5": 591,
+        "203": 1837
+      },
+      "h2_tls_timeouts": [
+        1,
+        2,
+        4
+      ]
+    },
+    {
+      "run": 2,
+      "verified_res_pq": [
+        {
+          "dc": 1,
+          "media": true,
+          "via": "HTTP/2"
+        },
+        {
+          "dc": 1,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 2,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 2,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 3,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 3,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 4,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 4,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 5,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 5,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 203,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 203,
+          "media": true,
+          "via": "CFProxy"
+        }
+      ],
+      "pair_ms": {
+        "1": 664,
+        "2": 4933,
+        "3": 5100,
+        "4": 5027,
+        "5": 3663,
+        "203": 464
+      },
+      "h2_tls_timeouts": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "run": 3,
+      "verified_res_pq": [
+        {
+          "dc": 1,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 1,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 2,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 2,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 3,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 3,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 4,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 4,
+          "media": true,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 5,
+          "media": true,
+          "via": "HTTP/2"
+        },
+        {
+          "dc": 5,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 203,
+          "media": false,
+          "via": "CFProxy"
+        },
+        {
+          "dc": 203,
+          "media": true,
+          "via": "CFProxy"
+        }
+      ],
+      "pair_ms": {
+        "1": 5096,
+        "2": 6492,
+        "3": 5100,
+        "4": 6405,
+        "5": 2379,
+        "203": 435
+      },
+      "h2_tls_timeouts": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ]
+}

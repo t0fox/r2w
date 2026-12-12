@@ -22,7 +22,7 @@ windows-sys.workspace = true
 windows-service = "0.8"
 socket2 = "0.6"
 native-tls = "0.2"
-tg-ws-proxy-rs = { git = "https://github.com/t0fox/r2o", rev = "021027c484897a910b17639adb32e3c89d4a8157" }
+tg-ws-proxy-rs = { git = "https://github.com/t0fox/r2o", rev = "7ee6b345976f91077a9730d4e64786a0e03f5f7c" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 
 [dev-dependencies]

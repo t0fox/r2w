@@ -39,6 +39,7 @@ fn client_cid(data: &[u8], outbound: bool) -> Option<[u8; 21]> {
     Some(id)
 }
 struct Trial {
+    fingerprint: boxes::Fingerprint,
     signal: Option<BoxSignal>,
     attempt: usize,
     tried: u16,
@@ -46,6 +47,10 @@ struct Trial {
     last_flow: u64,
 }
 struct Flow {
+    resource: Option<u64>,
+    response_packets: u32,
+    reference_ttl: Option<u8>,
+    repeated: bool,
     received_payload: bool,
     signal: Option<BoxSignal>,
     id: u64,
@@ -87,9 +92,11 @@ impl Flow {
 mod client_tls;
 pub use client_tls::ClientDiagnostics;
 mod followup;
+mod volume;
 pub use followup::{Check, public as public_endpoint};
 mod voice;
 struct Opening {
+    reference_ttl: Option<u8>,
     ack: u32,
     start: Instant,
     connected: bool,
@@ -116,6 +123,7 @@ pub struct Engine {
     flows: HashMap<Key, Flow>,
     syn: HashMap<Key, Opening>,
     checks: followup::Followup,
+    samples: volume::Samples,
     alerts: client_tls::Alerts,
     partials: HashMap<Key, PartialQuic>,
     latest_rtc: u64,
@@ -183,6 +191,7 @@ impl Engine {
         self.flows.clear();
         self.syn.clear();
         self.checks = Default::default();
+        self.samples = Default::default();
         self.alerts = Default::default();
         self.partials.clear();
         self.outcomes.clear();
@@ -205,6 +214,9 @@ impl Engine {
         self.own.insert((local_port, peer), Instant::now());
     }
     fn reject(&mut self, f: &Flow, at: Instant) {
+        if f.resource.is_some() && !f.superseded && f.generation == self.generation {
+            self.samples.partial(f, at);
+        }
         if f.superseded
             || f.address_only
             || f.generation != self.generation
@@ -220,6 +232,7 @@ impl Engine {
             }
         }
         let entry = self.failed.entry(f.target.clone()).or_insert(Trial {
+            fingerprint: Default::default(),
             signal: None,
             attempt: 0,
             tried: 0,
@@ -230,6 +243,25 @@ impl Engine {
             return;
         }
         self.checks.schedule(f, at);
+        if let Some(signal) = f.signal {
+            entry.fingerprint.observe(signal, f.reference_ttl);
+            if f.repeated && !f.received_payload {
+                entry.fingerprint.observe(BoxSignal::Repeat, None);
+            }
+            if f.warm
+                && let Some(row) = self
+                    .config
+                    .catalog
+                    .rows
+                    .iter_mut()
+                    .find(|b| b.target == f.target && b.recipe == f.recipe)
+                && row.report.recheck_since.is_none()
+            {
+                row.report.recheck_since = Some(now().max(1));
+                self.catalog_revision += 1;
+                self.dirty = true;
+            }
+        }
         entry.signal = f.signal.or(entry.signal);
         entry.last_flow = f.id;
         entry.attempt = entry.attempt.saturating_add(1);
@@ -242,6 +274,7 @@ impl Engine {
             .is_none_or(|last| at.saturating_duration_since(last) >= Duration::from_secs(60))
         {
             self.last_prune = Some(at);
+            self.samples.prune(at);
             let catalog = &mut self.config.catalog;
             let count = catalog.rows.len() + catalog.experience.len();
             catalog.prune(now());
@@ -326,11 +359,28 @@ impl Engine {
                 other.superseded = true;
             }
         }
-        let signal = self.failed.remove(&f.target).and_then(|trial| trial.signal);
+        let trial = self.failed.remove(&f.target);
+        let signal = trial.as_ref().and_then(|trial| trial.signal);
+        let mut fingerprint = trial.map(|trial| trial.fingerprint).unwrap_or_default();
+        if f.resource.is_some()
+            && let Some(measured) = self.samples.confirmed(&f, at)
+        {
+            fingerprint.merge_observed(&boxes::Fingerprint {
+                method: boxes::FINGERPRINT_METHOD,
+                signals: vec![measured],
+            });
+        }
         self.checks.cancel(&f.target);
         // Учитываем задержку повторов. После восьми свежих подтверждений
         // ограничиваем частоту записи на диск и передачи полного каталога.
         if f.warm
+            && fingerprint.signals.is_empty()
+            && !self
+                .config
+                .catalog
+                .rows
+                .iter()
+                .any(|b| b.target == f.target && b.report.recheck_since.is_some())
             && self.config.catalog.experience.iter().any(|entry| {
                 entry.target == f.target
                     && entry.recipe == f.recipe
@@ -342,7 +392,7 @@ impl Engine {
             return;
         }
         self.catalog_revision += 1;
-        self.config.catalog.save(
+        self.config.catalog.save_observed(
             Binding {
                 target: f.target,
                 recipe: f.recipe,
@@ -355,6 +405,7 @@ impl Engine {
                 ms,
             },
             f.attempt,
+            &fingerprint,
         );
         self.dirty = true;
     }
@@ -442,6 +493,7 @@ impl Engine {
                     && at.saturating_duration_since(opening.start) < Duration::from_secs(30)
                 {
                     opening.connected = true;
+                    opening.reference_ttl = Some(v.hop_limit);
                     self.stats.connected += 1;
                 }
                 return None;
@@ -497,7 +549,14 @@ impl Engine {
                     return None;
                 }
                 if let Some(http) = &mut f.http {
-                    http.feed(data, t.flags & 1 != 0);
+                    f.response_packets += u32::from(!data.is_empty());
+                    http.feed(data, false);
+                    if t.flags & 1 != 0
+                        && !http.is_complete()
+                        && http.fixed_body_remaining().is_none()
+                    {
+                        http.feed(&[], true);
+                    }
                     f.next = f.next.wrapping_add(data.len() as u32);
                     let stage = if http.is_invalid() || http.is_halted() {
                         "invalid"
@@ -512,6 +571,9 @@ impl Engine {
                     };
                     if stage != "application" {
                         let f = self.flows.remove(&k)?;
+                        if stage == "closed" && !f.superseded {
+                            self.samples.partial(&f, at);
+                        }
                         self.observe(&f, at, stage);
                         return None;
                     }
@@ -585,6 +647,7 @@ impl Engine {
                     self.syn.insert(
                         k,
                         Opening {
+                            reference_ttl: None,
                             ack,
                             start: at,
                             connected: false,
@@ -761,6 +824,11 @@ impl Engine {
             prior.as_ref().map(|old| vec![old.recipe])
         };
         let timestamp = now();
+        let reference_ttl = self
+            .syn
+            .get(&k)
+            .filter(|s| s.ack == input.seq)
+            .and_then(|s| s.reference_ttl);
         let cached = if address_only {
             self.syn.remove(&k);
             None
@@ -831,11 +899,12 @@ impl Engine {
                 break;
             }
         }
-        if let Some(old) = prior {
+        if let Some(mut old) = prior {
             if old.recipe != chosen {
                 return None;
             }
             self.stats.retries += 1;
+            old.repeated |= old.target.transport == 6 && !old.acked;
             self.flows.insert(k, old);
             return Some(chosen != Recipe::Direct);
         }
@@ -863,6 +932,14 @@ impl Engine {
             }
         }
         let mut f = Flow {
+            resource: if http.is_some() {
+                self.samples.resource(data)
+            } else {
+                None
+            },
+            response_packets: 0,
+            reference_ttl,
+            repeated: false,
             received_payload: false,
             signal: None,
             id: self.next_id,

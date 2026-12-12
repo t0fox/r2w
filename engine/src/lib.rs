@@ -1,4 +1,5 @@
 //! Адаптер Windows для закреплённой версии протоколов R2O.
+pub mod boxes;
 mod discovery;
 mod domain;
 pub use domain::registrable_domain;
@@ -6,6 +7,7 @@ mod learning;
 pub use learning::Entry;
 mod path;
 mod protector;
+pub mod r2o_volume;
 pub use discovery::*;
 pub use path::*;
 pub use protector::*;
@@ -194,6 +196,8 @@ pub struct Snapshot {
     pub memory: u64,
     pub stats: Stats,
     pub catalog: Vec<Binding>,
+    #[serde(default)]
+    pub boxes: Vec<boxes::BoxRecord>,
     #[serde(default)]
     pub experience: Vec<Entry>,
     pub log: Vec<String>,

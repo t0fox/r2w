@@ -15,11 +15,17 @@ files = [name for name in names if name.endswith(".rs") and "/src/" in name and 
 left = set(files)
 rows = []
 groups = [
+    ("core", "cidr", "Общая зависимость", "engine/Cargo.toml", "Разбор CIDR доступен в r2o-core. Панель исключений R2O в Windows не подключена."),
+    ("panel", "exclusions policies", "Пробел", "desktop/src/screen.rs", "Нет управления исключениями R2O и политиками Keenetic."),
+    ("controller", "catalog", "Адаптер", "engine/src/boxes.rs", "Отпечатки, совместимость, перенос привязки и идентификаторы хранятся в каталоге Windows."),
+    ("controller", "r2o_volume", "Перенесено", "engine/src/r2o_volume.rs", "Исходный верификатор R2O. Адаптер Windows подаёт наблюдения за ответами HTTP без расшифровки TLS."),
+    ("telegram", "cf_h2*", "Адаптер", "service/src/telegram/cf_h2.rs", "HTTP/2 через локальный SOCKS5, проверка resPQ, ограничение очереди, восстановление и контроль простоя. DNS системный."),
+    ("telegram", "memory_budget", "Адаптер", "service/src/telegram/memory_budget.rs", "Резервирование и возврат памяти буферов HTTP/2."),
     ("core", "addr control packet tls quic stun http_response meta dns plan plan/apply plan_text wire", "Общая библиотека", "engine/src/path.rs", "Вызовы парсеров и исполнения. Сравнение решений в qa/replay.rs."),
     ("core", "h3 httpup raw_flow quic_ranges quic_snapshot udp_plan", "Частично", "engine/src/discovery.rs", "Доступность функции в библиотеке не означает наличие активного H3-клиента, RAW-зонда или всех операций плана."),
     ("core", "telegram_cf telegram_mtproto", "Адаптер", "service/src/tg_check.rs", "Собственная проверка DC через SOCKS5 и разбор с помощью библиотеки прокси."),
     ("core", "process_diagnostics memory_diagnostics error_text lib random", "Платформа", "desktop/src/resources.rs", "Метрики процессов через Windows API. Служебные функции входят в зависимость."),
-    ("controller", "catalog saved_state portable_atomic network_scope", "Адаптер", "engine/src/win.rs", "Своё хранилище с областью действия по сети и интерфейсу. Обмен каталогом с роутером отсутствует."),
+    ("controller", "saved_state portable_atomic network_scope", "Адаптер", "engine/src/win.rs", "Своё хранилище с областью действия по сети и интерфейсу. Обмен каталогом с роутером отсутствует."),
     ("controller", "domain", "Перенос", "engine/src/domain.rs", "Нормализация и регистрируемые зоны по 10 334 правилам PSL. Данные и функции сверяются с R2O."),
     ("controller", "discovery/outcomes/client", "Адаптер", "engine/src/path/client_tls.rs", "Уровни доказательства, владелец, смена ревизии, отзыв и восстановление. WinDivert не сообщает все потери."),
     ("controller", "discovery/outcomes discovery/outcomes/*", "Частично", "engine/src/learning.rs", "Воспроизведены стоимость и старение. Агрегаты для произвольных рецептов отсутствуют."),
@@ -29,7 +35,7 @@ groups = [
     ("controller", "classify* detect_cli ask hello ech trigger", "Частично", "engine/src/path.rs", "Разбор реального клиентского обмена. Профили ECH и все вердикты контроллера не перенесены."),
     ("controller", "https_probe initial_https_recovery r2o_fallback r2o_tls response tls12 verify http_search", "Частично", "engine/src/path/followup.rs", "Отдельная проверка прямого TLS на наблюдавшейся цели и проверка HTTP. Без доказательства Finished и входа в аккаунт."),
     ("controller", "quic_* r2o_quic_*", "Частично", "engine/src/path.rs", "Обработка Initial и сверка CID. Нет активной проверки страницы HTTP/3 внутри движка."),
-    ("controller", "r2o_resource* r2o_rx_volume r2o_volume r2o_late_rx recv_ttl", "Пробел", "engine/src/path.rs", "Нет полной оценки выдачи ресурса, позднего ответа и объёма загрузки."),
+    ("controller", "r2o_resource* r2o_rx_volume r2o_late_rx recv_ttl", "Пробел", "engine/src/path.rs", "Нет полной оценки выдачи ресурса, позднего ответа и объёма загрузки."),
     ("controller", "geneva* raw_*", "Пробел", "engine/src/discovery.rs", "Нет компилятора произвольных стратегий или активного RAW-поиска."),
     ("controller", "meta_protection", "Адаптер", "engine/src/protector.rs", "Проверка точного имени и семейства адресов через Windows."),
     ("controller", "fetch bin/* lib main", "Платформа", "service/src/main.rs", "Локальная служба и переносной процесс вместо набора CLI роутера."),
@@ -44,10 +50,10 @@ groups = [
     ("manager", "update update/*", "Частично", "desktop/src/update.rs", "Подписанный канал установленной версии. Portable заменяется вручную."),
     ("panel", "cli diagnostic_export lib main process_memory remote_access server telegram_proxy", "Частично", "desktop/src/main.rs", "Локальная панель Rust + Slint, системный трей и команды IPC. Нет удалённого входа и настроек администратора роутера."),
     ("telegram", "response_observer stats health diagnostics dc_discovery dc_map crypto", "Частично", "service/src/telegram/response.rs", "Контроль ответа WSS и диагностических запросов. Прямой TCP учитывается отдельно."),
-    ("telegram", "upstream ws_client* cf_domain_pool default_domains* routing outbound/*", "Частично", "service/src/telegram/policy.rs", "Очередь WSS из upstream, два одновременных кандидата, отдельный отказ на адрес и роль. Статический список резервных доменов."),
+    ("telegram", "upstream ws_client* cf_domain_pool default_domains* routing outbound/*", "Частично", "service/src/telegram/policy.rs", "CFWorker, HTTP/2 для медиа DC1–DC5, CFProxy WSS и разрешённый резерв TCP. Очередь зон учитывает DC и класс трафика. Список доменов статический."),
     ("telegram", "meta_* list_update", "Частично", "service/src/protector.rs", "Проверка A и AAAA, собственный кеш. Динамического обновления списков и dnsmasq нет."),
-    ("telegram", "cf_h2* cf_proxy_doh doh_wire transparent*", "Пробел", "service/src/telegram.rs", "Прозрачный прокси роутера и все варианты транспорта CF не перенесены."),
-    ("telegram", "bridge cli config identity lib limits main memory_budget runtime server splitter*", "Адаптер", "service/src/telegram.rs", "Локальный сервер SOCKS5 из vendor. Без CLI и лимитов памяти роутера."),
+    ("telegram", "cf_proxy_doh doh_wire transparent*", "Пробел", "service/src/telegram.rs", "Системный DNS Windows и локальный SOCKS5. Прозрачный прокси роутера отсутствует."),
+    ("telegram", "bridge cli config identity lib limits main runtime server splitter*", "Адаптер", "service/src/telegram.rs", "Локальный сервер SOCKS5 из vendor. Без CLI и лимитов памяти роутера."),
 ]
 
 

@@ -184,6 +184,13 @@ impl Catalog {
         let entry = &mut self.experience[index];
         entry.rejected_at = at;
         entry.rejected_by = id;
+        if let Some(b) = self
+            .rows
+            .iter_mut()
+            .find(|b| &b.target == t && b.recipe == recipe)
+        {
+            b.report.recheck_since.get_or_insert(at.max(1));
+        }
         true
     }
     pub(crate) fn recover(&mut self, t: &Target, recipe: Recipe, id: u64) -> bool {
@@ -195,6 +202,13 @@ impl Catalog {
             return false;
         };
         entry.clear_rejection();
+        if let Some(b) = self
+            .rows
+            .iter_mut()
+            .find(|b| &b.target == t && b.recipe == recipe)
+        {
+            b.report.recheck_since = None;
+        }
         true
     }
     pub(crate) fn paused(&self, t: &Target, recipe: Recipe, at: u64) -> bool {
@@ -226,6 +240,7 @@ impl Catalog {
     }
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.boxes.clear();
         self.experience.clear();
     }
 }

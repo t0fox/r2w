@@ -146,6 +146,7 @@ fn export() -> io::Result<PathBuf> {
     s.activity.clear();
     s.outcomes.clear();
     s.experience.clear();
+    s.boxes.clear();
     s.log.clear();
     s.error.clear();
     s.probe.clear();

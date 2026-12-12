@@ -5,9 +5,6 @@ use crate::{BoxInfo, PlanInfo, Proof};
 use engine::{Binding, Entry, Evidence};
 use std::cmp::Reverse;
 
-pub(super) fn plan_id(t: &Target, r: Recipe) -> String {
-    format!("{}-{r:?}", proto(t.shape, t.transport))
-}
 pub(super) fn shape(t: &Target) -> String {
     let name = match t.shape {
         1 | 8 | 11 => "TLS 1.3",
@@ -28,6 +25,9 @@ pub(super) fn shape(t: &Target) -> String {
     format!("{name}{suffix}")
 }
 pub(super) fn evidence(b: &Binding) -> (&'static str, i32) {
+    if b.report.recheck_since.is_some() {
+        return ("перепроверяется", 2);
+    }
     match b.evidence {
         Evidence::Application if b.target.shape == 5 => ("RTP в обе стороны", 3),
         Evidence::Application => ("обмен прошёл", 3),
@@ -80,6 +80,51 @@ fn ago(now: u64, at: u64) -> String {
     }
 }
 type Plans<'a> = BTreeMap<&'a str, Vec<usize>>;
+fn signal_description(s: &engine::boxes::Signal) -> (String, String) {
+    let kb = s.volume;
+    let (title, mut text) = match s.kind.as_str() {
+        "rst" => (
+            "Сброс TCP · RST".to_owned(),
+            format!(
+                "Серверное соединение сброшено. TTL {}, ToS 0x{:02x}, IP ID {}.",
+                s.ttl, s.tos, s.ipid
+            ),
+        ),
+        "silent" => (
+            "Нет ответа на ClientHello".to_owned(),
+            "До истечения срока ожидания сервер не прислал данных в ответ на ClientHello."
+                .to_owned(),
+        ),
+        "repeat" => (
+            "Повтор ClientHello".to_owned(),
+            "Клиент повторил ClientHello, пока ждал ответ сервера.".to_owned(),
+        ),
+        "volume" => (
+            format!("Отправка · {kb} КБ"),
+            format!("Передача остановилась после отправки примерно {kb} КБ."),
+        ),
+        "rx-volume" => (
+            format!("Ответ · {kb} КБ"),
+            format!("Ответ HTTP оборвался примерно на {kb} КБ."),
+        ),
+        "rx-volume-wire" => (
+            format!("Поток TLS · {kb} КБ"),
+            format!("Поток TLS оборвался примерно на {kb} КБ."),
+        ),
+        _ => (s.kind.clone(), s.kind.clone()),
+    };
+    if s.ttl_delta != 0 {
+        text.push_str(&format!(" Разница TTL с SYN-ACK {:+}.", s.ttl_delta));
+    }
+    if s.packets > 0 {
+        text.push_str(&format!(" Пакетов до обрыва {}.", s.packets));
+    }
+    if s.seen > 0 {
+        text.push_str(&format!(" ×{}", s.seen));
+    }
+    (title, text)
+}
+
 fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64) -> BoxInfo {
     let mut tags = BTreeSet::new();
     let mut oldest = u64::MAX;
@@ -87,6 +132,7 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
     let mut total = 0;
     let mut exchange = 0;
     let mut held = 0;
+    let mut rechecks = 0;
     let mut observed = None;
     let t = &s.catalog[plans.values().next().unwrap()[0]].target;
     for &i in plans.values().flatten() {
@@ -102,6 +148,7 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
         if observed.is_none() {
             observed = b.report.signal;
         }
+        rechecks += usize::from(b.report.recheck_since.is_some());
         held += usize::from(
             s.experience
                 .iter()
@@ -113,6 +160,16 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
             tags.insert("IPv6".into());
         }
         total += 1;
+    }
+    let record = s
+        .boxes
+        .iter()
+        .find(|r| r.id == catalog::code(key) && r.in_scope(t));
+    if let Some(record) = record {
+        if record.created != 0 {
+            oldest = record.created;
+        }
+        latest = latest.max(record.updated);
     }
     let place = if t.network.is_empty() || s.network.is_empty() {
         "Сохранённая сеть"
@@ -128,28 +185,30 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
     } else if oldest == latest {
         format!("Подтверждено {}", time(latest))
     } else {
-        format!("Подтверждения с {} по {}", time(oldest), time(latest))
+        format!("Найдена {} · обновлена {}", time(oldest), time(latest))
     };
     let code = catalog::code(key);
-    let signal = match (code, observed) {
-        (catalog::VOICE, _) => "Голосовые каналы · UDP".to_owned(),
-        (catalog::GENERIC, _) => "Общая коробка · поведение соединения не измерено".to_owned(),
-        (_, Some(engine::BoxSignal::Silent)) => "Нет ответа на ClientHello".to_owned(),
-        (_, Some(engine::BoxSignal::Rst { ttl, tos, ipid })) => {
-            format!("Сброс TCP · RST · TTL {ttl} · ToS 0x{tos:02x} · IP ID {ipid}")
+    let mut fp = engine::boxes::Fingerprint::default();
+    if let Some(record) = record {
+        fp.clone_from(&record.fingerprint);
+    } else if let Some(signal) = observed {
+        fp = engine::boxes::Fingerprint::from(signal);
+    }
+    let (signal,behavior) = match code {
+        catalog::VOICE => ("Голосовые каналы · UDP".to_owned(),format!("Подтверждён двусторонний RTP у {exchange} из {total}. Адрес и UDP-порт проверяются для каждого канала.")),
+        catalog::GENERIC => ("Общая коробка · поведение соединения не измерено".to_owned(),format!("Общая коробка. {count_text}, {plans_text}. Единое поведение соединения не измерено. Обмен подтверждён у {exchange} из {total}. Выберите план, чтобы посмотреть связанные с ним цели.")),
+        _ if !fp.signals.is_empty() => {
+            let labels=fp.signals.iter().map(signal_description).collect::<Vec<_>>();
+            let short=if labels.len()>1 {format!("{} · ещё {}",labels[0].0,labels.len()-1)} else {labels[0].0.clone()};
+            let details=labels.into_iter().map(|(_,text)|text).collect::<Vec<_>>().join("\n");
+            (short,details)
         }
-        _ => format!(
-            "QUIC · {}",
-            if t.endpoint.is_ipv6() { "IPv6" } else { "IPv4" }
-        ),
+        _ if t.shape==3 => (format!("QUIC · {}",if t.endpoint.is_ipv6(){"IPv6"}else{"IPv4"}), "Привязки QUIC с одним планом и семейством адресов. Ответ сервера не подтверждает загрузку страницы.".to_owned()),
+        _ => ("Нет измерений".to_owned(), "В каталоге нет примет этой коробки.".to_owned()),
     };
-    let behavior = match (code,observed) {
-        (catalog::VOICE, _) => format!("Подтверждён двусторонний RTP у {exchange} из {total}. Адрес и UDP-порт проверяются для каждого канала."),
-        (catalog::GENERIC, _) => format!("Единое поведение соединения не измерено. Обмен подтверждён у {exchange} из {total}. Выберите план, чтобы посмотреть связанные с ним цели."),
-        (_, Some(engine::BoxSignal::Silent)) => "До подтверждения плана истёк срок ожидания ответа на ClientHello. Сервер не прислал данных.".to_owned(),
-        (_, Some(engine::BoxSignal::Rst { .. })) => "До подтверждения плана получен TCP RST. Сходные сбросы объединены по TTL, ToS и IP ID. Причина сброса не установлена.".to_owned(),
-        _ => "Привязки QUIC с одним планом и семейством адресов. Ответ сервера не подтверждает загрузку страницы.".to_owned(),
-    };
+    if rechecks > 0 {
+        tags.insert(format!("Перепроверяется · {rechecks}"));
+    }
     if !s.network.is_empty() && t.network != s.network {
         tags.insert(place.to_string());
     }
@@ -184,7 +243,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                 known += 1;
                 successes += usize::from(n);
             }
-            if s.catalog[i].at != 0 {
+            if s.catalog[i].at != 0 && s.catalog[i].report.recheck_since.is_none() {
                 confirmed += 1
             }
             ids.push(i)
@@ -206,7 +265,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             wins: wins.into(),
             explanation: how(b.recipe).into(),
             proof: format!("Цели с подтверждением · {confirmed}").into(),
-            source: catalog::display_plan(b).into(),
+            source: catalog::display_plan(b, id).into(),
         };
         selected |= d.get_plan_key() == id;
         left.push((Reverse(successes), Reverse(group.len()), info))
@@ -270,7 +329,9 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                     } else {
                         "Целиком"
                     },
-                    if b.report.confirmations > 0 {
+                    if b.report.recheck_since.is_some() {
+                        "Идёт перепроверка"
+                    } else if b.report.confirmations > 0 {
                         "Подтверждения привязки"
                     } else if x.successes.is_some() {
                         "Данные опыта"

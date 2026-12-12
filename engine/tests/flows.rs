@@ -1507,3 +1507,93 @@ fn catalog_report_keeps_observations_only_for_the_confirmed_target() {
         }
     }
 }
+
+#[test]
+fn repeated_hello_and_silence_survive_reload_as_one_fingerprint() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let request = frame(v6, true, 443, false, HELLO);
+        let response = frame(v6, false, 443, false, &server());
+        for _ in 0..2 {
+            e.process(&request, true, 1, &mut sink);
+        }
+        e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+        e.process(&request, true, 1, &mut sink);
+        e.process(&response, false, 1, &mut sink);
+        let saved = serde_json::to_vec(&e.config.catalog).unwrap();
+        let mut restored: Catalog = serde_json::from_slice(&saved).unwrap();
+        restored.prune(now());
+        assert_eq!(restored.boxes.len(), 1);
+        let owner = &restored.boxes[0];
+        let signals = &owner.fingerprint.signals;
+        assert_eq!(
+            signals.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(),
+            ["silent", "repeat"]
+        );
+        assert!(owner.owns(&restored.rows[0]));
+        assert_eq!(restored.rows[0].report.plan_id.len(), 32);
+        e.config.catalog = restored;
+        e.process(&request, true, 1, &mut sink);
+        e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+        assert!(e.config.catalog.rows[0].report.recheck_since.is_some());
+        e.process(&request, true, 1, &mut sink);
+        e.process(&response, false, 1, &mut sink);
+        assert!(e.config.catalog.rows[0].report.recheck_since.is_none());
+        assert_eq!(e.config.catalog.boxes.len(), 1);
+        assert_eq!(e.config.catalog.boxes[0].fingerprint.signals[0].seen, 2);
+        e.clear();
+        assert!(e.config.catalog.boxes.is_empty());
+    }
+}
+
+#[test]
+fn volume_requires_two_matching_cuts_then_complete_control_for_same_resource() {
+    for (second_path, kb, control, expected) in [
+        ("a", 16, "gzip", true),
+        ("a", 20, "gzip", true),
+        ("b", 16, "gzip", false),
+        ("a", 21, "gzip", false),
+        ("a", 16, "identity", false),
+    ] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        for (path, size, encoding, complete) in [
+            ("a", 16, "identity", false),
+            (second_path, kb, "identity", false),
+            ("a", 2, control, true),
+        ] {
+            let req = format!(
+                "GET /{path} HTTP/1.1\r\nHost: example.org\r\nAccept-Encoding: {encoding}\r\n\r\n"
+            );
+            e.process(
+                &frame(false, true, 80, false, req.as_bytes()),
+                true,
+                1,
+                &mut sink,
+            );
+            let len = if complete { size * 1024 } else { 32000 };
+            let mut data = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nContent-Encoding: {encoding}\r\n\r\n"
+            )
+            .into_bytes();
+            data.resize(data.len() + size * 1024, 17);
+            let mut reply = frame(false, false, 80, false, &data);
+            reply[33] |= 1;
+            e.process(&reply, false, 1, &mut sink);
+            if !complete {
+                assert!(e.config.catalog.rows.is_empty());
+            }
+        }
+        let catalog = &e.config.catalog;
+        assert_eq!(catalog.rows.len(), 1);
+        assert_eq!(catalog.boxes.len(), 1);
+        let signals = &catalog.boxes[0].fingerprint.signals;
+        assert_eq!(!signals.is_empty(), expected);
+        if expected {
+            assert_eq!(signals[0].kind, "rx-volume");
+            assert_eq!(signals[0].volume, (16 + kb as i32) / 2);
+            assert_eq!(signals[0].packets, 1);
+        }
+    }
+}

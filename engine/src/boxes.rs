@@ -1,0 +1,634 @@
+//! Группировка по отпечаткам из r2o-controller 021027c, AGPL-3.0-only.
+//! Изолируем каталог каждой сети, интерфейса и версии движка Windows.
+use crate::{Binding, BoxSignal, Target};
+use r2o_core::control::{SHAPE_HTTP, SHAPE_QUIC, SHAPE_VOICE};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+
+const MAX_SIGNALS: usize = 8;
+const TTL_SLACK: u8 = 2;
+pub(crate) const VOLUME_SLACK: i64 = 4;
+pub const FINGERPRINT_METHOD: i32 = 2;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Fingerprint {
+    pub method: i32,
+    #[serde(deserialize_with = "null_to_default")]
+    pub signals: Vec<Signal>,
+}
+
+impl Fingerprint {
+    /// Сравнить новое наблюдение с сохранённым отпечатком.
+    ///
+    /// По контракту источника сохранённые данные идут первыми, поэтому сравнение
+    /// направленное: отсутствие сохранённых типов сигналов не противоречит
+    /// неполному наблюдению, но известные типы должны совпадать.
+    pub fn is_compatible_with(&self, observed: &Self) -> bool {
+        if self.method != observed.method {
+            return false;
+        }
+        let mut any_agreement = false;
+        for new_signal in &observed.signals {
+            let mut kind_seen = false;
+            let mut signal_agrees = false;
+            for old_signal in self
+                .signals
+                .iter()
+                .filter(|old_signal| old_signal.kind == new_signal.kind)
+            {
+                kind_seen = true;
+                if same_signal(old_signal, new_signal) {
+                    signal_agrees = true;
+                }
+            }
+            if kind_seen && !signal_agrees {
+                return false;
+            }
+            any_agreement |= signal_agrees;
+        }
+        any_agreement
+    }
+
+    /// Обновить только объёмные приметы, не смешивая identity (как bind_confirmed D2O).
+    pub fn merge_volume_observed(&mut self, observed: &Self) {
+        if self.method != observed.method {
+            return;
+        }
+        for signal in &observed.signals {
+            if !matches!(
+                signal.kind.as_str(),
+                "volume" | "rx-volume" | "rx-volume-wire"
+            ) {
+                continue;
+            }
+            if let Some(saved) = self
+                .signals
+                .iter_mut()
+                .find(|saved| saved.kind == signal.kind && same_signal(saved, signal))
+            {
+                saved.seen = saved.seen.saturating_add(signal.seen);
+                if signal.packets > 0 {
+                    saved.packets = signal.packets;
+                }
+            }
+        }
+    }
+
+    /// Учесть повторное подтверждение известных примет без изменения
+    /// отпечатка остальных целей этой коробки.
+    pub(crate) fn note_confirmed(&mut self, observed: &Self) {
+        if self.method == observed.method {
+            for signal in &mut self.signals {
+                if let Some(new) = observed
+                    .signals
+                    .iter()
+                    .find(|new| new.kind == signal.kind && same_signal(signal, new))
+                {
+                    signal.seen = signal.seen.saturating_add(new.seen);
+                }
+            }
+        }
+    }
+
+    /// Добавить наблюдённые признаки по тем же допускам, что и донорский каталог.
+    pub fn merge_observed(&mut self, observed: &Self) {
+        if self.signals.is_empty() {
+            self.method = observed.method;
+        } else if self.method != observed.method {
+            return;
+        }
+        for signal in &observed.signals {
+            if let Some(saved) = self
+                .signals
+                .iter_mut()
+                .find(|saved| saved.kind == signal.kind && same_signal(saved, signal))
+            {
+                saved.seen = saved.seen.saturating_add(signal.seen);
+                if matches!(
+                    signal.kind.as_str(),
+                    "volume" | "rx-volume" | "rx-volume-wire"
+                ) && signal.packets > 0
+                {
+                    saved.packets = signal.packets;
+                }
+            } else if self.signals.len() < MAX_SIGNALS {
+                self.signals.push(signal.clone());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Signal {
+    pub kind: String,
+    pub ttl: u8,
+    pub ttl_delta: i32,
+    pub tos: u8,
+    pub ipid: u16,
+    pub volume: i32,
+    pub seen: i32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub packets: i32,
+}
+
+fn same_signal(saved: &Signal, observed: &Signal) -> bool {
+    match saved.kind.as_str() {
+        "volume" | "rx-volume" | "rx-volume-wire" => {
+            (i64::from(saved.volume) - i64::from(observed.volume)).abs() <= VOLUME_SLACK
+        }
+        _ => {
+            saved.ttl.abs_diff(observed.ttl) <= TTL_SLACK
+                && saved.tos == observed.tos
+                && saved.ipid == observed.ipid
+        }
+    }
+}
+
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn volume_bucket(volume: i32) -> i32 {
+    if volume <= 0 {
+        return 0;
+    }
+    (i32::BITS - volume.leading_zeros()) as i32
+}
+
+/// C `fnv1a` (`core/sched.c`): полный 64-битный хеш без замены `r2o-plan`.
+fn r2o_box_fnv1a(text: &str) -> u64 {
+    text.bytes()
+        .fold(1_469_598_103_934_665_603_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
+        })
+}
+
+fn r2o_is_volume_signal(kind: &str) -> bool {
+    matches!(kind, "volume" | "rx-volume" | "rx-volume-wire")
+}
+
+const UNCLASSIFIED_BOX_ID: &str = "box-без-приметы";
+
+/// C `box_id_for` (`core/sched.c:7648-7729`): имя коробки из отпечатка,
+/// `t->box_id`, текста плана и соли конфликта.
+pub(crate) fn r2o_box_id_for(
+    catalog: &Catalog,
+    plan_text: &str,
+    observed: Option<&Fingerprint>,
+    preferred_box_id: Option<&str>,
+) -> String {
+    if let Some(box_id) = preferred_box_id {
+        return box_id.to_owned();
+    }
+    let Some(observed) = observed else {
+        return UNCLASSIFIED_BOX_ID.to_owned();
+    };
+    if observed.signals.is_empty() {
+        return UNCLASSIFIED_BOX_ID.to_owned();
+    }
+    let mut matches = catalog.boxes.iter().filter(|record| {
+        record.id != UNCLASSIFIED_BOX_ID && record.fingerprint.is_compatible_with(observed)
+    });
+    if let Some(only) = matches.next()
+        && matches.next().is_none()
+    {
+        return only.id.clone();
+    }
+
+    let mut hash = 1_469_598_103_934_665_603_u64;
+    for signal in &observed.signals {
+        let evidence = if r2o_is_volume_signal(&signal.kind) {
+            format!(
+                "{}/{}/{}/{}/b{}",
+                signal.kind,
+                signal.ttl,
+                signal.tos,
+                signal.ipid,
+                volume_bucket(signal.volume)
+            )
+        } else {
+            format!(
+                "{}/{}/{}/{}",
+                signal.kind, signal.ttl, signal.tos, signal.ipid
+            )
+        };
+        hash ^= r2o_box_fnv1a(&evidence);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    hash ^= r2o_box_fnv1a(plan_text);
+    let mut box_id = format!("box-{:08x}", (hash & 0xffff_ffff) as u32);
+    for salt in 1..64_u64 {
+        let Some(clash) = catalog.boxes.iter().find(|record| record.id == box_id) else {
+            break;
+        };
+        if clash.fingerprint.signals.is_empty() || clash.fingerprint.is_compatible_with(observed) {
+            break;
+        }
+        hash = (hash ^ salt).wrapping_mul(1_099_511_628_211);
+        box_id = format!("box-{:08x}", (hash & 0xffff_ffff) as u32);
+    }
+    box_id
+}
+
+pub(crate) fn stable_plan_id(family: u8, shape: u8, text: &str) -> String {
+    fn hash(seed: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
+        bytes.into_iter().fold(seed, |value, byte| {
+            (value ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        })
+    }
+    let bytes = [family, shape].into_iter().chain(text.bytes());
+    let first = hash(0xcbf29ce484222325, bytes.clone());
+    let second = hash(0x84222325cbf29ce4, bytes.rev());
+    format!("{first:016x}{second:016x}")
+}
+
+pub const GENERIC: &str = UNCLASSIFIED_BOX_ID;
+pub const VOICE: &str = "auto-voice";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoxRecord {
+    pub id: String,
+    pub network: String,
+    pub interface: u32,
+    pub backend: u16,
+    pub created: u64,
+    pub updated: u64,
+    pub fingerprint: Fingerprint,
+}
+
+impl BoxRecord {
+    pub fn in_scope(&self, t: &Target) -> bool {
+        self.network == t.network && self.interface == t.interface && self.backend == t.backend
+    }
+
+    pub fn owns(&self, b: &Binding) -> bool {
+        self.id == b.report.box_id && self.in_scope(&b.target)
+    }
+}
+
+pub(crate) struct Catalog<'a> {
+    boxes: Vec<&'a BoxRecord>,
+}
+
+impl From<BoxSignal> for Fingerprint {
+    fn from(signal: BoxSignal) -> Self {
+        let mut fp = Self::default();
+        fp.observe(signal, None);
+        fp
+    }
+}
+
+impl Fingerprint {
+    pub(crate) fn observe(&mut self, kind: BoxSignal, reference: Option<u8>) {
+        let signal = match kind {
+            BoxSignal::Rst { ttl, tos, ipid } => Signal {
+                kind: "rst".into(),
+                ttl,
+                tos,
+                ipid,
+                ttl_delta: reference.map_or(0, |base| i32::from(ttl) - i32::from(base)),
+                ..Default::default()
+            },
+            BoxSignal::Silent => Signal {
+                kind: "silent".into(),
+                ..Default::default()
+            },
+            BoxSignal::Repeat => Signal {
+                kind: "repeat".into(),
+                ..Default::default()
+            },
+        };
+        self.merge_observed(&Self {
+            method: FINGERPRINT_METHOD,
+            signals: vec![Signal { seen: 1, ..signal }],
+        });
+    }
+}
+
+fn program(b: &Binding) -> String {
+    b.recipe.text().unwrap_or_else(|| b.recipe.description())
+}
+
+fn plan_text(canonical: &str, id: &str) -> String {
+    canonical.replace("id 00000000000000000000000000000000", &format!("id {id}"))
+}
+
+pub fn display_plan(b: &Binding, id: &str) -> String {
+    let source = plan_text(&program(b), id);
+    format!("# {id}\n{}", source.trim())
+}
+
+fn same_program(old: &Binding, row: &Binding) -> bool {
+    let t = &row.target;
+    let u = &old.target;
+    u.network == t.network
+        && u.interface == t.interface
+        && u.backend == t.backend
+        && u.transport == t.transport
+        && (t.shape == SHAPE_HTTP) == (u.shape == SHAPE_HTTP)
+        && old.recipe == row.recipe
+        && !old.report.plan_id.is_empty()
+}
+
+impl crate::Catalog {
+    // Обновление не затрагивает соседние профили, адреса, порты и формы запроса.
+    pub(crate) fn assign(&mut self, row: &mut Binding, observed: &Fingerprint) {
+        let t = &row.target;
+        let canonical = program(row);
+        let family = if t.endpoint.is_ipv6() { 6 } else { 4 };
+        let measured = (t.transport == 6 && !observed.signals.is_empty()).then_some(observed);
+        let previous = self
+            .rows
+            .iter()
+            .find(|b| b.target == *t && b.recipe == row.recipe);
+        let catalog = Catalog {
+            boxes: self.boxes.iter().filter(|b| b.in_scope(t)).collect(),
+        };
+        let compatible = |id: &str| {
+            catalog.boxes.iter().any(|b| {
+                b.id == id && measured.is_none_or(|fp| b.fingerprint.is_compatible_with(fp))
+            })
+        };
+        let preferred = previous
+            .map(|b| b.report.box_id.as_str())
+            .filter(|id| compatible(id));
+        let reusable = self.rows.iter().filter(|b| same_program(b, row)).find(|b| {
+            if measured.is_some() {
+                compatible(&b.report.box_id)
+            } else {
+                b.target.shape == t.shape && b.target.endpoint.is_ipv6() == t.endpoint.is_ipv6()
+            }
+        });
+        let mut plan_id = previous
+            .filter(|b| same_program(b, row))
+            .or(reusable)
+            .map(|b| b.report.plan_id.clone())
+            .unwrap_or_else(|| stable_plan_id(family, t.shape, &canonical));
+        let box_id = match (t.transport, t.shape) {
+            (17, SHAPE_VOICE) => VOICE.to_owned(),
+            (17, SHAPE_QUIC) => {
+                reusable.map_or_else(|| format!("auto-{plan_id}"), |b| b.report.box_id.clone())
+            }
+            _ => r2o_box_id_for(
+                &catalog,
+                &plan_text(&canonical, &plan_id),
+                measured,
+                preferred,
+            ),
+        };
+        if let Some(saved) = self
+            .rows
+            .iter()
+            .find(|b| b.report.box_id == box_id && same_program(b, row))
+        {
+            plan_id.clone_from(&saved.report.plan_id);
+        }
+        let selected = if let Some(i) = self
+            .boxes
+            .iter()
+            .position(|b| b.id == box_id && b.in_scope(t))
+        {
+            &mut self.boxes[i]
+        } else {
+            self.boxes.push(BoxRecord {
+                network: t.network.clone(),
+                interface: t.interface,
+                backend: t.backend,
+                id: box_id.clone(),
+                created: row.at,
+                ..Default::default()
+            });
+            self.boxes.last_mut().unwrap()
+        };
+        if let Some(fp) = measured {
+            if selected.fingerprint.signals.is_empty() {
+                selected.fingerprint.merge_observed(fp);
+            } else {
+                selected.fingerprint.note_confirmed(fp);
+                // В исходном bind_confirmed пакетный бюджет обновляется без удвоения seen.
+                for new in &fp.signals {
+                    if matches!(new.kind.as_str(), "rx-volume" | "rx-volume-wire")
+                        && new.packets > 0
+                    {
+                        for saved in &mut selected.fingerprint.signals {
+                            if saved.kind == new.kind && same_signal(saved, new) {
+                                saved.packets = new.packets;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let first = first_seen(row);
+        if selected.created == 0 || first > 0 && first < selected.created {
+            selected.created = first;
+        }
+        selected.updated = selected.updated.max(row.at);
+        row.report.box_id = box_id;
+        row.report.plan_id = plan_id;
+    }
+
+    pub(crate) fn discard_empty_boxes(&mut self) {
+        let members: std::collections::HashSet<_> = self
+            .rows
+            .iter()
+            .map(|b| {
+                (
+                    &b.target.network,
+                    b.target.interface,
+                    b.target.backend,
+                    &b.report.box_id,
+                )
+            })
+            .collect();
+        self.boxes
+            .retain(|b| members.contains(&(&b.network, b.interface, b.backend, &b.id)));
+    }
+
+    pub fn restore_boxes(&mut self) {
+        self.discard_empty_boxes();
+        self.boxes.retain(|b| !b.id.is_empty() && b.id.len() <= 64);
+        for b in &mut self.boxes {
+            b.fingerprint.signals.truncate(MAX_SIGNALS);
+        }
+        if self
+            .rows
+            .iter()
+            .all(|b| b.report.plan_id.len() == 32 && self.boxes.iter().any(|owner| owner.owns(b)))
+        {
+            return;
+        }
+        // Привязки старой версии восстанавливаем от самой ранней. Сохраняем исходный
+        // порядок строк, чтобы не менять очередь точных кандидатов.
+        let mut rows = std::mem::take(&mut self.rows);
+        let mut order: Vec<_> = (0..rows.len()).collect();
+        order.sort_by_key(|&i| (first_seen(&rows[i]), &rows[i].target, rows[i].recipe as u8));
+        for i in order {
+            let b = &mut rows[i];
+            if b.report.plan_id.len() != 32 || !self.boxes.iter().any(|owner| owner.owns(b)) {
+                let mut fp = Fingerprint::default();
+                if let Some(signal) = b.report.signal {
+                    fp.observe(signal, None);
+                }
+                self.assign(b, &fp);
+            }
+            self.rows.push(b.clone());
+        }
+        self.rows = rows;
+        self.discard_empty_boxes();
+    }
+}
+
+fn first_seen(b: &Binding) -> u64 {
+    if b.report.first == 0 {
+        b.at
+    } else {
+        b.report.first
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Evidence, Recipe};
+
+    fn binding(host: &str, at: u64) -> Binding {
+        Binding {
+            target: Target {
+                network: "test".into(),
+                interface: 1,
+                backend: 1,
+                endpoint: "192.0.2.1:443".parse().unwrap(),
+                host: host.into(),
+                transport: 6,
+                shape: 1,
+                profile: 1,
+                prefix: false,
+            },
+            recipe: Recipe::Middle,
+            evidence: Evidence::Protocol,
+            at,
+            ms: 1,
+            report: Default::default(),
+        }
+    }
+
+    fn rst(ttl: u8) -> Fingerprint {
+        BoxSignal::Rst {
+            ttl,
+            tos: 2,
+            ipid: 11,
+        }
+        .into()
+    }
+
+    #[test]
+    fn ambiguous_observation_keeps_its_owner_and_does_not_move_a_neighbour() {
+        let mut c = crate::Catalog::default();
+        for (i, (host, ttl)) in [("a.example", 60), ("b.example", 64), ("c.example", 62)]
+            .into_iter()
+            .enumerate()
+        {
+            c.save_observed(binding(host, i as u64 + 1), 1, &rst(ttl));
+        }
+        assert_eq!(c.boxes.len(), 3);
+        let owner = c.rows[2].report.box_id.clone();
+        let other = c.rows[1].report.box_id.clone();
+        c.save_observed(binding("a.example", 4), 1, &rst(62));
+        assert_eq!(c.rows[0].report.box_id, owner);
+        let mut sibling = binding("a.example", 5);
+        sibling.target.profile = 2;
+        c.save_observed(sibling, 1, &rst(60));
+        assert_eq!(c.rows[0].report.box_id, owner);
+        c.save_observed(binding("a.example", 6), 1, &rst(64));
+        assert_eq!(c.rows[0].report.box_id, other);
+        assert_eq!(c.rows[1].report.box_id, owner);
+        assert_eq!(c.rows[0].report.confirmations, 3);
+        c.rows.reverse();
+        c.restore_boxes();
+        assert_eq!(c.rows.last().unwrap().report.box_id, other);
+        assert_eq!(c.boxes.len(), 3);
+    }
+
+    #[test]
+    fn partial_identity_does_not_overwrite_anchor_or_cross_method() {
+        let mut anchor = rst(60);
+        let mut observed = rst(62);
+        observed.observe(BoxSignal::Repeat, None);
+        assert!(anchor.is_compatible_with(&observed));
+        anchor.note_confirmed(&observed);
+        assert_eq!(anchor.signals.len(), 1);
+        assert_eq!(anchor.signals[0].ttl, 60);
+        assert_eq!(anchor.signals[0].seen, 2);
+        assert!(!anchor.is_compatible_with(&rst(63)));
+        observed.method += 1;
+        assert!(!anchor.is_compatible_with(&observed));
+        for ttl in 1..=99 {
+            anchor.merge_observed(&rst(ttl));
+        }
+        assert_eq!(anchor.signals.len(), MAX_SIGNALS);
+    }
+
+    #[test]
+    fn volume_is_scoped_by_kind_updates_packet_budget_and_salts_conflicts() {
+        let mut c = crate::Catalog::default();
+        for (i, (kind, volume, packets)) in [
+            ("rx-volume", 16, 20),
+            ("rx-volume", 20, 34),
+            ("rx-volume", 21, 13),
+            ("rx-volume-wire", 16, 20),
+            ("volume", 16, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let fp = Fingerprint {
+                method: FINGERPRINT_METHOD,
+                signals: vec![Signal {
+                    kind: kind.into(),
+                    volume,
+                    packets,
+                    seen: 1,
+                    ..Default::default()
+                }],
+            };
+            c.save_observed(binding(&format!("host{i}.example"), i as u64 + 1), 1, &fp);
+        }
+        assert_eq!(c.boxes.len(), 4);
+        let signal = &c.boxes[0].fingerprint.signals[0];
+        assert_eq!((signal.volume, signal.packets, signal.seen), (16, 34, 2));
+        assert_ne!(c.boxes[0].id, c.boxes[1].id);
+        assert_ne!(c.boxes[2].id, c.boxes[3].id);
+    }
+
+    #[test]
+    fn migration_keeps_scope_reuses_program_and_leaves_unmeasured_targets_in_generic() {
+        let mut c = crate::Catalog::default();
+        let mut first = binding("one.example", 2);
+        first.report.signal = Some(BoxSignal::Silent);
+        let mut second = first.clone();
+        second.target.endpoint = "[2001:db8::1]:443".parse().unwrap();
+        second.target.shape = 2;
+        let mut next = first.clone();
+        next.target.interface = 2;
+        c.rows = vec![first, second, next, binding("unmeasured.example", 3)];
+        c.restore_boxes();
+        assert_eq!(c.boxes.len(), 3);
+        assert_eq!(c.rows[0].report.plan_id, c.rows[1].report.plan_id);
+        assert_eq!(c.rows[0].report.box_id, c.rows[1].report.box_id);
+        assert_eq!(c.rows[3].report.box_id, GENERIC);
+        let saved = serde_json::to_string(&c).unwrap();
+        c.restore_boxes();
+        assert_eq!(saved, serde_json::to_string(&c).unwrap());
+    }
+}
