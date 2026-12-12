@@ -145,3 +145,21 @@ jobs:
             git push origin HEAD:main && exit 0
           done
           exit 1
+
+  request-018:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == '955bab735a17bdc8e93a62d9d85450f3a623730e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Запустить штатный выпуск проверенной сборки 0.1.8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq 'length')" = 0
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f build_sha=f0f3ffd5608a0bc59d7aa9c2a864522a2aa4650e -f validate_only=false
