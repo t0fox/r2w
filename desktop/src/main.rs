@@ -161,7 +161,7 @@ fn check_update(app: &AppHandle) {
     });
 }
 #[tauri::command]
-async fn control(op: Command) -> Result<serde_json::Value, String> {
+async fn control(app: AppHandle, op: Command) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move||{
         static METER:std::sync::LazyLock<Mutex<Meter>>=std::sync::LazyLock::new(Default::default);
         let (s,connection) = match ipc(op) {
@@ -177,6 +177,10 @@ async fn control(op: Command) -> Result<serde_json::Value, String> {
             }
             Err(e)=>return Err(e.to_string())
         };
+        if PORTABLE && op == Command::Stop {
+            // До завершения окна движок уже сохранил каталог и освободил сеанс.
+            app.exit(0);
+        }
         static RESOURCES:std::sync::LazyLock<Mutex<resources::Resources>>=std::sync::LazyLock::new(Default::default);
         let resources=RESOURCES.lock().unwrap().read(s.process_times);
         let catalog=if matches!(op,Command::Overview|Command::Monitor) {serde_json::Value::Null} else {catalog::view(&s.catalog)};
