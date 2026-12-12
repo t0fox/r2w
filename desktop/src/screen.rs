@@ -181,6 +181,7 @@ fn stage(s: &str) -> &str {
         "closed" => "Соединение закрыто",
         "cancelled" => "Клиент прервал запрос",
         "invalid" => "Неверный ответ",
+        "incomplete" => "Не удалось собрать ответ целиком",
         "http_error" => "HTTP вне 200–399",
         "reset" => "Сброс TCP",
         "alert" => "Отказ TLS",

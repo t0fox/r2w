@@ -1580,6 +1580,118 @@ fn repeated_hello_and_silence_survive_reload_as_one_fingerprint() {
 }
 
 #[test]
+fn http_retransmit_preserves_parser_deadline_and_unique_response_bytes() {
+    let request = b"GET /index HTTP/1.1\r\nHost: example.org\r\n\r\n";
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nabcdefghijkl";
+    for v6 in [false, true] {
+        let tcp = if v6 { 40 } else { 20 };
+        for origin in [44u32, u32::MAX - 15] {
+            let mut start = frame(v6, true, 80, false, request);
+            start[tcp + 8..tcp + 12].copy_from_slice(&origin.to_be_bytes());
+            let segment = |offset: usize, end: usize, fin: bool| {
+                let mut p = frame(v6, false, 80, false, &reply[offset..end]);
+                p[tcp + 4..tcp + 8]
+                    .copy_from_slice(&origin.wrapping_add(offset as u32).to_be_bytes());
+                p[tcp + 13] |= u8::from(fin);
+                p
+            };
+            for reorder in [false, true] {
+                let mut e = init();
+                let mut sink = Capture::default();
+                e.process(&start, true, 1, &mut sink);
+                let id = e.latest()[0].id;
+                let head = segment(0, 20, false);
+                e.process(&head, false, 1, &mut sink);
+                e.process(&start, true, 1, &mut sink);
+                assert_eq!(e.latest()[0].id, id);
+                assert_eq!(e.stats.retries, 1);
+                e.process(&head, false, 1, &mut sink);
+                let middle = segment(18, 45, false);
+                let end = segment(44, reply.len(), true);
+                let (one, two) = if reorder {
+                    (end, middle)
+                } else {
+                    (middle, end)
+                };
+                e.process(&one, false, 1, &mut sink);
+                e.process(&one, false, 1, &mut sink);
+                assert_eq!(e.stats.application, 0);
+                e.process(&two, false, 1, &mut sink);
+                assert_eq!(e.stats.application, 1);
+                assert_eq!(e.stats.ack, 1);
+                assert_eq!(e.outcomes[0].id, id);
+                assert_eq!(e.config.catalog.rows[0].report.confirmations, 1);
+                assert_eq!(e.config.catalog.boxes[0].plans[0].successes, 1);
+                assert_eq!(
+                    sink.0,
+                    [
+                        start.clone(),
+                        head.clone(),
+                        start.clone(),
+                        head,
+                        one.clone(),
+                        one,
+                        two
+                    ]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn http_missing_or_conflicting_bytes_cannot_become_a_volume_signal() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let request = frame(
+        false,
+        true,
+        80,
+        false,
+        b"GET /index HTTP/1.1\r\nHost: example.org\r\n\r\n",
+    );
+    let mut partial = b"HTTP/1.1 200 OK\r\nContent-Length: 32768\r\n\r\n".to_vec();
+    partial.resize(partial.len() + 16 * 1024, 17);
+    let start = frame(false, false, 80, false, &partial);
+    let later = |offset: usize, byte: u8| {
+        let mut p = frame(false, false, 80, false, &[byte; 2]);
+        let seq = 44 + (partial.len() + offset) as u32;
+        p[24..28].copy_from_slice(&seq.to_be_bytes());
+        p
+    };
+    for mode in [0, 0, 1, 2, 3] {
+        e.process(&request, true, 1, &mut sink);
+        e.process(&start, false, 1, &mut sink);
+        e.process(&later(4, 18), false, 1, &mut sink);
+        match mode {
+            0 => e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6)),
+            1 => e.process(&later(4, 19), false, 1, &mut sink),
+            2 => e.process(&later(8192, 18), false, 1, &mut sink),
+            _ => {
+                for i in 1..=8 {
+                    e.process(&later(4 + i * 2, 18), false, 1, &mut sink);
+                }
+            }
+        }
+        assert_eq!(e.outcomes[0].stage, "incomplete");
+        assert_eq!(e.live_stats().active, 0);
+        assert_eq!(e.stats.timeouts, 0);
+        assert!(e.config.catalog.rows.is_empty());
+    }
+    let control = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\nOK";
+    e.process(&request, true, 1, &mut sink);
+    e.process(
+        &frame(false, false, 80, false, control),
+        false,
+        1,
+        &mut sink,
+    );
+    assert_eq!(e.stats.application, 1);
+    assert_eq!(e.config.catalog.rows[0].report.box_id, boxes::GENERIC);
+    assert!(e.config.catalog.boxes[0].fingerprint.signals.is_empty());
+}
+
+#[test]
 fn volume_requires_two_matching_cuts_then_complete_control_for_same_resource() {
     for (second_path, kb, control, expected) in [
         ("a", 16, "gzip", true),

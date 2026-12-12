@@ -3,7 +3,6 @@
 use crate::*;
 use r2o_core::{
     control::*,
-    http_response::HttpResponseParser,
     httpup,
     packet::{PacketView, client_tcp_profile},
     plan::PacketInput,
@@ -48,7 +47,6 @@ struct Trial {
 }
 struct Flow {
     resource: Option<u64>,
-    response_packets: u32,
     reference_ttl: Option<u8>,
     repeated: bool,
     received_payload: bool,
@@ -67,7 +65,7 @@ struct Flow {
     first_seq: u32,
     end: u32,
     next: u32,
-    http: Option<Box<HttpResponseParser>>,
+    http: Option<Box<http::Exchange>>,
     quic: Option<(u32, Vec<u8>)>,
     generation: u64,
 }
@@ -92,6 +90,7 @@ impl Flow {
 mod client_tls;
 pub use client_tls::ClientDiagnostics;
 mod followup;
+mod http;
 mod volume;
 pub use followup::{Check, public as public_endpoint};
 mod voice;
@@ -314,6 +313,10 @@ impl Engine {
             .map(|(_, f)| f)
             .collect();
         for mut f in lost {
+            if f.http.as_ref().is_some_and(|response| response.gap()) {
+                self.observe(&f, at, "incomplete");
+                continue;
+            }
             self.stats
                 .client_tls
                 .promote(&mut f, ClientTlsLevel::Recheck, "recheck-only");
@@ -545,10 +548,23 @@ impl Engine {
                 }
                 if t.flags & 0x12 != 0x10
                     || (t.acknowledgment.wrapping_sub(f.end) as i32) < 0
-                    || t.sequence != f.next
+                    || f.http.is_none() && t.sequence != f.next
                 {
                     return None;
                 }
+                let closed = if let Some(http) = &mut f.http {
+                    match http.feed(&mut f.next, t.sequence, data, t.flags & 1 != 0) {
+                        Ok(Some(fin)) => fin,
+                        Ok(None) => return None,
+                        Err(()) => {
+                            let f = self.flows.remove(&k)?;
+                            self.observe(&f, at, "incomplete");
+                            return None;
+                        }
+                    }
+                } else {
+                    false
+                };
                 f.received_payload |= !data.is_empty();
                 if !f.acked {
                     f.acked = true;
@@ -565,21 +581,13 @@ impl Engine {
                     self.client_alert(k, f, at);
                     return None;
                 }
-                if let Some(http) = &mut f.http {
-                    f.response_packets += u32::from(!data.is_empty());
-                    http.feed(data, false);
-                    if t.flags & 1 != 0
-                        && !http.is_complete()
-                        && http.fixed_body_remaining().is_none()
-                    {
-                        http.feed(&[], true);
-                    }
-                    f.next = f.next.wrapping_add(data.len() as u32);
+                if let Some(response) = &f.http {
+                    let http = &response.parser;
                     let stage = if http.is_invalid() || http.is_halted() {
                         "invalid"
                     } else if http.is_complete() && !(200..400).contains(&http.status()) {
                         "http_error"
-                    } else if !http.is_complete() && t.flags & 1 != 0 {
+                    } else if !http.is_complete() && closed {
                         "closed"
                     } else if !http.is_complete() {
                         return None;
@@ -709,8 +717,20 @@ impl Engine {
                 {
                     return None;
                 }
-                http = Some(Box::new(HttpResponseParser::new(
+                let request_id = self.samples.request_id(data);
+                if let Some(prev) = self.flows.get(&k)
+                    && let Some(reply) = &prev.http
+                    && prev.first_seq == input.seq
+                    && reply.request == request_id
+                    && (reply.origin == next || prev.next == next)
+                {
+                    self.stats.retries += 1;
+                    return None;
+                }
+                http = Some(Box::new(http::Exchange::new(
                     data.starts_with(b"HEAD "),
+                    request_id,
+                    next,
                 )));
                 Target::new(
                     &self.network,
@@ -954,7 +974,6 @@ impl Engine {
             } else {
                 None
             },
-            response_packets: 0,
             reference_ttl,
             repeated: false,
             received_payload: false,

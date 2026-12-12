@@ -18,6 +18,9 @@ struct Pair {
 const RETAIN: Duration = Duration::from_secs(90);
 
 impl Samples {
+    pub(super) fn request_id(&self, data: &[u8]) -> u64 {
+        self.salt.hash_one(data)
+    }
     // Сравниваем только один и тот же GET. Не смешиваем разные диапазоны,
     // сеансы и условия запроса. Для контроля может меняться Accept-Encoding.
     pub(super) fn resource(&self, request: &[u8]) -> Option<u64> {
@@ -95,7 +98,11 @@ impl Samples {
 }
 
 fn observation(f: &Flow) -> Option<R2oVolumeObservation> {
-    let http = f.http.as_ref()?;
+    let response = f.http.as_ref()?;
+    if response.gap() {
+        return None;
+    }
+    let http = &response.parser;
     if !http.headers_complete()
         || http.is_invalid()
         || http.is_halted()
@@ -110,7 +117,7 @@ fn observation(f: &Flow) -> Option<R2oVolumeObservation> {
         body_complete: http.is_complete(),
         body_bytes: http.body_bytes(),
         body_framing_valid: true,
-        data_packets: f.response_packets,
+        data_packets: response.packets,
         ..Default::default()
     };
     let mut encoding = false;

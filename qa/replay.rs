@@ -110,6 +110,54 @@ fn parity_http_completion() {
 }
 
 #[test]
+fn parity_http_retransmit_and_order() {
+    use r2o_core::http_response::HttpResponseParser;
+    let mut cases = 0;
+    for text in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\n\r\n",
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\nshort",
+        "HTTP/1.0 200 OK\r\n\r\nhello",
+    ] {
+        let data = text.as_bytes();
+        let mut reference = HttpResponseParser::new(false);
+        reference.feed(data, true);
+        let success = reference.is_complete()
+            && !reference.is_invalid()
+            && (200..400).contains(&reference.status());
+        for split in 1..data.len() {
+            for v6 in [false, true] {
+                let offset = if v6 { 40 } else { 20 };
+                let req = frame(v6, true, 80, false, b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n");
+                let left = frame(v6, false, 80, false, &data[..split]);
+                let mut right = frame(v6, false, 80, false, &data[split..]);
+                right[offset + 4..offset + 8].copy_from_slice(&(44 + split as u32).to_be_bytes());
+                right[offset + 13] |= 1;
+                for (first, last) in [(&left, &right), (&right, &left)] {
+                    let mut e = init();
+                    let mut sink = Capture::default();
+                    e.process(&req, true, 1, &mut sink);
+                    e.process(first, false, 1, &mut sink);
+                    e.process(&req, true, 1, &mut sink);
+                    e.process(first, false, 1, &mut sink);
+                    e.process(last, false, 1, &mut sink);
+                    assert_eq!(e.stats.application, u64::from(success), "{split} {text}");
+                    assert_eq!(e.config.catalog.rows.len(), usize::from(success));
+                    assert_eq!(e.stats.ack, 1);
+                    assert_eq!(e.live_stats().active, 0);
+                    assert_eq!(e.stats.retries, 1);
+                    assert_eq!(sink.0.len(), 5);
+                    cases += 1;
+                }
+            }
+        }
+    }
+    println!("HTTP с повтором запроса и перестановкой сегментов: {cases}");
+}
+
+#[test]
 fn parity_meta_products() {
     use r2o_core::meta;
     let mut cases = 0;
