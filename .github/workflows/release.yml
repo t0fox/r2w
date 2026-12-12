@@ -232,7 +232,7 @@ jobs:
 
   preview-desktop:
     needs: [package, compare-sources, linguist]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 't0fox/r2w' && !github.event.repository.private && github.event.before == '2340ff9aa4becd04d87c10a32fc01546513c776c'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 't0fox/r2w' && !github.event.repository.private && github.event.before == '716fd6a8e7424b976fe890da7e7160087ca5547d'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -278,13 +278,13 @@ jobs:
           files = [*hashes, 'SHA256SUMS']
           r.confirm_head(plan['head'])
           r.command('gh','release','create',tag,'--repo',r.REPO,'--draft','--prerelease','--latest=false',
-                    '--target',sha,'--title','R2W Desktop 0.1.21 · Тестовая версия для Windows 11 x64',
+                    '--target',plan['head'],'--title','R2W Desktop 0.1.21 · Тестовая версия для Windows 11 x64',
                     '--notes-file','docs/release-0.1.21.md',*(str(r.OUT/name) for name in files))
           drafts = [row for page in r.pages('releases') for row in page if row['tag_name']==tag and row['draft']]
           r.require(len(drafts)==1, 'Missing draft')
           rid = drafts[0]['id']
           def check(item):
-              r.require(item['prerelease'] and item['tag_name']==tag and item['target_commitish']==sha, 'Wrong release')
+              r.require(item['prerelease'] and item['tag_name']==tag and item['target_commitish']==plan['head'], 'Wrong release')
               r.require({a['name'] for a in item['assets']}==set(files), 'Unexpected assets')
               with tempfile.TemporaryDirectory() as work:
                   folder = Path(work)
