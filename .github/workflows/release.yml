@@ -65,6 +65,7 @@ jobs:
         run: |
           sha256sum --check SHA256SUMS
           echo "Сборка Windows · $(jq -er .sha r2w.json)" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
