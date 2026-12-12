@@ -116,7 +116,7 @@ jobs:
       (needs.publish.result == 'success' || inputs.mirror_only)
     uses: ./.github/workflows/pages.yml
     permissions:
-      contents: read
+      contents: write
       actions: read
       pages: write
       id-token: write

@@ -133,10 +133,35 @@ def build(root):
         "portable_size": (dest / r.PORTABLE).stat().st_size,
         "portable_sha256": pin["sha256"][r.PORTABLE]
     })
+    return item["id"]
+
+
+def mark_latest(release_id):
+    # GitHub не назначает Latest выпускам с флагом prerelease. Канал
+    # автообновлений определяется подписанным каталогом, а не этой меткой.
+    r.confirm_head(os.environ["GITHUB_SHA"])
+    releases, stable = r.latest()
+    if stable:
+        return
+    pin, item = preview(releases)
+    r.require(item and str(item["id"]) == release_id, "Published preview changed")
+    r.require(len(item["assets"]) == len(NAMES), "Unexpected preview files")
+    if item["prerelease"] or r.api("releases/latest")["id"] != item["id"]:
+        r.api(f'releases/{item["id"]}', "--method", "PATCH",
+              "-F", "prerelease=false", "-f", "make_latest=true")
+    current = r.api("releases/latest")
+    r.require(current["id"] == item["id"] and current["tag_name"] == pin["tag"]
+              and not current["prerelease"], "GitHub latest mismatch")
+    print("GitHub Latest", current["tag_name"])
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["prepare"]:
         prepare()
+    elif sys.argv[1:] == ["mark-latest"]:
+        mark_latest(os.environ["VERIFIED_RELEASE_ID"])
     else:
-        build(ROOT)
+        release_id = build(ROOT)
+        if release_id and "GITHUB_OUTPUT" in os.environ:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print(f"manual_release={release_id}", file=out)

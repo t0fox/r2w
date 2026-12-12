@@ -59,6 +59,8 @@ jobs:
 
   publish:
     needs: sign-download
+    outputs:
+      manual_release: ${{ steps.verified.outputs.manual_release }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -90,7 +92,8 @@ jobs:
           node build.mjs --pages
           node test.mjs
           python3 -B ../scripts/test-pages.py
-      - name: Включить загрузку только для подписанного выпуска
+      - id: verified
+        name: Включить загрузку только для подписанного выпуска
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/pages.py
@@ -143,3 +146,22 @@ jobs:
               sleep 5
             done
           done
+
+  latest:
+    needs: publish
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 't0fox/r2w' &&
+      !github.event.repository.private && needs.publish.outputs.manual_release != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Обновить Latest после проверки файлов на сайте
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RELEASE_ID: ${{ needs.publish.outputs.manual_release }}
+        run: python3 -B scripts/pages.py mark-latest
