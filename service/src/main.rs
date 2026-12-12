@@ -204,7 +204,7 @@ impl Service {
                     *result.lock().unwrap() = message;
                 });
             }
-        } else if cmd != Command::Status {
+        } else if !matches!(cmd, Command::Status | Command::Overview | Command::Monitor) {
             {
                 let mut e = self.engine.lock().unwrap();
                 match cmd {
@@ -231,8 +231,16 @@ impl Service {
                 self.engine.lock().unwrap().record("Обработка отключена")
             }
         }
+        let brief = cmd == Command::Overview;
+        let process_times = engine::win::process_times();
         let e = self.engine.lock().unwrap();
         Snapshot {
+            process_times,
+            catalog_revision: format!(
+                "{}:{}",
+                process_times.map_or(0, |t| t.0),
+                e.catalog_revision
+            ),
             version: VERSION.into(),
             running: !self.exit,
             enabled: self.backend.is_some(),
@@ -247,11 +255,24 @@ impl Service {
             cpu: self.metrics.0,
             memory: self.metrics.1,
             stats: e.live_stats(),
-            activity: e.activity(),
+            activity: if brief { e.latest() } else { e.activity() },
             capacity: engine::MAX_FLOWS,
-            outcomes: e.outcomes.iter().cloned().collect(),
-            catalog: e.config.catalog.rows.clone(),
-            log: e.log.iter().cloned().collect(),
+            outcomes: e
+                .outcomes
+                .iter()
+                .take(if brief { 1 } else { 80 })
+                .cloned()
+                .collect(),
+            catalog: if brief || cmd == Command::Monitor {
+                Vec::new()
+            } else {
+                e.config.catalog.rows.clone()
+            },
+            log: if brief {
+                Vec::new()
+            } else {
+                e.log.iter().cloned().collect()
+            },
             dns: e.config.dns,
             telegram: e.config.telegram,
             use_warp: e.config.use_warp,

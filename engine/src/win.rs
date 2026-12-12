@@ -306,6 +306,13 @@ fn replace(a: &Path, b: &Path) -> io::Result<()> {
         ))
     }
 }
+/// Process creation time and cumulative CPU time, both in 100 ns units.
+pub fn process_times() -> Option<(u64, u64)> {
+    let [mut start, mut end, mut k, mut u] = [FILETIME::default(); 4];
+    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    (unsafe { GetProcessTimes(GetCurrentProcess(), &mut start, &mut end, &mut k, &mut u) } != 0)
+        .then(|| (ticks(start), ticks(k) + ticks(u)))
+}
 #[derive(Default)]
 pub struct Meter(Option<(Instant, u64)>);
 impl Meter {

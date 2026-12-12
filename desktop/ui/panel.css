@@ -261,7 +261,7 @@ body:before {
 .wave .tracer {
   stroke-width: 1.5;
   stroke-dasharray: 13 570;
-  animation: travel 8s linear infinite;
+  animation: travel 3s var(--ease) both;
   opacity: 0.67;
 }
 .running .tracer {
@@ -608,7 +608,7 @@ body:before {
   border-radius: 6px;
   background: var(--line);
   transform-origin: left;
-  animation: stage 0.42s var(--ease) both;
+  transition: background-color 200ms var(--ease);
 }
 .progress-track span:nth-child(2)::before {
   animation-delay: 0.06s;
@@ -624,7 +624,7 @@ body:before {
 }
 .progress-track .waiting::before {
   background: linear-gradient(100deg, var(--line), var(--amber), var(--line)) 0 0/200% 100%;
-  animation: waiting 1.4s linear infinite;
+  animation: none;
 }
 .progress-track .lost::before {
   background: var(--bad);
@@ -1266,4 +1266,125 @@ dialog::backdrop {
   .rail {
     gap: 6px;
   }
+}
+/* Only user interaction should restart illustration motion. */
+.brand-flow {
+  animation: none;
+}
+.brand:hover .brand-flow {
+  animation: loop-flow 2.8s linear;
+}
+.mast {
+  backdrop-filter: none;
+}
+#boxes-body .box-card {
+  scroll-margin-block-start: 160px;
+}
+#boxes-body .bindings .t small {
+  font-size: 0.73rem;
+}
+#boxes-body .bindings .target-plan {
+  color: var(--acc);
+}
+#boxes-body .box-aside {
+  min-width: 0;
+}
+#boxes-body .box-columns {
+  gap: 16px;
+  padding: 16px;
+}
+#boxes-body .bindings .c-wins::before {
+  content: none;
+}
+@media (max-width: 1180px) {
+  #boxes-body .box-columns {
+    grid-template-columns: minmax(245px, 0.87fr) minmax(0, 1.13fr);
+  }
+  #boxes-body .bindings,
+  #boxes-body .bindings tbody {
+    display: block;
+  }
+  #boxes-body .bindings thead,
+  #boxes-body .bindings colgroup {
+    display: none;
+  }
+  #boxes-body .bindings tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+    align-items: center;
+  }
+  #boxes-body .bindings tr:first-child {
+    border-top: 0;
+  }
+  #boxes-body .bindings td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    width: auto;
+    border: 0;
+    text-align: left;
+  }
+  #boxes-body .bindings .t {
+    grid-column: 1;
+    grid-row: 1/3;
+  }
+  #boxes-body .bindings :is(.c-level, .c-proto, .c-when) {
+    text-align: right;
+  }
+  #boxes-body .bindings .c-wins::before {
+    content: 'Отклик · ';
+  }
+  #boxes-body .bindings .c-when::before {
+    content: none;
+  }
+  #boxes-body .bindings .c-proto::after {
+    content: none;
+  }
+}
+@media (max-width: 830px) {
+  #boxes-body .box-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+#recipes-summary {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 6px 0 12px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+#boxes-body .plan .plan-note {
+  display: none;
+}
+#boxes-body .plan .plan-gist {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.plan-diagnostic-body small {
+  white-space: pre-line;
+}
+#searches {
+  min-height: 84px;
+}
+#searches .live-title strong,
+#searches .live-item small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+#searches .live-title {
+  flex-wrap: nowrap;
+}
+#searches .live-title span {
+  flex-shrink: 0;
+}
+#now .mast,
+.mast {
+  background: var(--bg);
 }

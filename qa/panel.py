@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 root = Path(__file__).resolve().parents[1]
 output = Path(os.environ.get("PANEL_CAPTURE", root / "build" / "panel"))
 output.mkdir(parents=True, exist_ok=True)
-mock = """
+mock = r"""
 window.test = {enabled:false,connection:'ready',actions:[],dns:true,telegram:true};
 const sample = [
   ['www.example.org','192.0.2.14:443','Middle',6,1,118],
@@ -14,15 +14,15 @@ const sample = [
   ['static.example.net','[2001:db8::2]:443','QuicSplit',17,3,68],
   ['test.example.net','192.0.2.5:80','Direct',6,7,47]
 ];
-const plans=['Direct','Header','Middle','Reverse','QuicSplit'].map(name=>({name,body:name}));
+const plans=['Direct','Header','Middle','Reverse','QuicSplit'].map(name=>({name,body:({Middle:"tcp tls\nsplit sni_middle +0\norder forward",Reverse:"tcp tls\nsplit sni_start +1\norder reverse",QuicSplit:"udp quic\nquicsplit 1"})[name]||name}));
 const boxes={'W-283a12bd738348ea':{Middle:[0],Reverse:[1]},'W-66c35d918b3613ec':{QuicSplit:[2]},'W-c940f33fa28325fc':{Direct:[3]}};
 const catalog=sample.map(([host,endpoint,recipe,transport,shape,ms],i)=>({
- target:{host,endpoint,transport,shape,network:i===3?'wifi':'ethernet',profile:1,backend:1,interface:7},ms,recipe,at:1774000000-i,evidence:i===3?'Application':'Protocol'
+ target:{host,endpoint,transport,shape,network:i===3?'wifi':'ethernet',profile:1,backend:1,interface:7},ms,recipe,at:Math.floor(Date.now()/1000)-i*13,evidence:i===3?'Application':'Protocol'
 }));
 const samples=catalog.map((r,i)=>({...r,...r.target,id:i+1,attempt:1,acked:i===0,stage:['ACK','protocol','timeout','application'][i]}));
 window.__TAURI__={core:{invoke:async(key,args)=>{
  const op=args?.op;
- if(op!=='status')test.actions.push(op||key);
+ const brief=op==="overview"||op==="monitor"; if(!brief&&op!=='status')test.actions.push(op||key);
  if(op==='enable')test.enabled=true;
  if(op==='disable')test.enabled=false;
  if(op==='stop'){test.enabled=false;test.connection='stopped'}
@@ -34,9 +34,9 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  const stats={packets:4823,applied:86,cached:34,active:1,connected:112,ack:95,protocol:73,application:14,last_ms:52,cold_ms:118,warm_ms:52,dns:122,dns_v4:91,dns_v6:35,meta:6,voice:2,dns_blocked:0,local_errors:0,timeouts:3};
  if(!enabled)for(const k in stats)stats[k]=k.endsWith('_ms')?null:0;
  return {version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,connection:test.connection,
- resources:{system:8.1,web:{memory:96300000,cpu:1.2,count:5,read:5}},catalog:{boxes:filled?boxes:{},plans},
+ resources:{system:88.1,svc:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans},
  service:{enabled,running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
- catalog:filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
+ catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
  log:['1773999890  Обработка отключена'],memory:18700000,cpu:.2,dns:test.dns,telegram:test.telegram,
  telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',use_warp:!!test.warp,warp_available:true,warp:'Локальный прокси доступен',
  error:test.connection==='denied'?'Отказано в доступе. (os error 5)':''}};
@@ -73,7 +73,23 @@ with sync_playwright() as pw:
     page.wait_for_timeout(950)
     snap("active")
     print("errors",errors)
-    assert page.inner_text("#now-title")=="Идёт подбор"
+    assert page.inner_text("#now-title")=="Обработка включена"
+    assert page.inner_text("#discovery-cpu-value")=="1.7 %"
+    assert page.evaluate("""async () => {
+      const row=document.querySelector('#searches .live-item');
+      const original=registry;
+      for(let i=0;i<80;i++){
+        const d=await window.__TAURI__.core.invoke('control',{op:'overview'});
+        d.service.stats.active=i%2;
+        d.service.activity[0]={...d.service.activity[0],host:'test'+i+'.invalid'};
+        d.service.stats.last_ms=i;
+        render(d);
+      }
+      return original===registry && row===document.querySelector('#searches .live-item') &&
+        document.querySelector('#now-title').textContent==='Обработка включена' &&
+        document.querySelector('#shortcuts a:last-child b').textContent==='4';
+    }""")
+    page.evaluate("request()")
     click("#workload-meta")
     assert page.locator("#active-flows .flow-detail").count()==1
     click("#active-flows summary")
@@ -87,16 +103,33 @@ with sync_playwright() as pw:
     assert page.locator("#boxes-body>.box-card").count()==3
     click("#boxes-body summary")
     page.wait_for_timeout(350)
-    assert page.locator("#boxes-body .box-content .box-card").count()==2
-    click("#boxes-body .box-content summary")
+    assert page.locator("#boxes-body .box-body .plan").count()==2
+    click("#boxes-body .plan summary")
     page.wait_for_timeout(410)
+    page.evaluate("document.querySelector('#boxes-body .box-card').scrollIntoView({block:'start'})")
+    page.wait_for_timeout(450)
     snap("box")
+    assert page.locator('#boxes-body .bindings tbody tr').count()==2
+    assert page.locator('#boxes-body .plan[open] .plan-explanation').count()==1
+    assert page.evaluate("""async () => {
+      const plan=document.querySelector('#boxes-body .plan[open]');
+      const data=await window.__TAURI__.core.invoke('control',{op:'overview'});
+      data.service.catalog_revision='2';
+      render(data);
+      return document.querySelector('#boxes-body .plan[open]')===plan && document.querySelector('#reload-catalog').textContent.includes('•');
+    }""")
+    page.evaluate("document.querySelector('#recipes-heading').scrollIntoView({block:'start'})")
+    page.wait_for_timeout(500)
+    snap('plans')
+    click("#experience-panel-plans .experience-plan-link")
+    page.wait_for_timeout(520)
+    assert page.locator('#boxes-body .plan[open] summary:focus').count()==1
     click("#experience-tab-bindings")
-    assert page.locator("#experience-panel-bindings .binding").count()==4
+    assert page.locator("#experience-panel-bindings tbody tr").count()==4
     page.select_option("#scope","here")
-    assert page.locator("#experience-panel-bindings .binding").count()==3
+    assert page.locator("#experience-panel-bindings tbody tr").count()==3
     page.fill("#filter","video")
-    assert page.locator("#experience-panel-bindings .binding").count()==1
+    assert page.locator("#experience-panel-bindings tbody tr").count()==1
     click("#filter-clear")
     page.keyboard.press("Control+k")
     page.fill("#command-input","static.example")
@@ -111,9 +144,35 @@ with sync_playwright() as pw:
             go(name)
             page.wait_for_timeout(670 if width==1080 else 240)
             if width==1080 or name=="now":snap(f"{name}-{width}")
-            over=page.evaluate("""[...document.querySelectorAll('.sheet:not([hidden]),.sheet:not([hidden]) *, .mast, .rail')].filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+4 && !n.closest('svg') && !n.matches('input,canvas,select,.wave,.decode-ink,.visually-hidden')).slice(0,7).map(n=>[n.id||n.className,n.scrollWidth-n.clientWidth])""")
+            over=page.evaluate("""[...document.querySelectorAll('.sheet:not([hidden]),.sheet:not([hidden]) *, .mast, .rail')].filter(n=>n.clientWidth>1 && n.scrollWidth>n.clientWidth+4 && !n.closest('svg') && !n.matches('input,canvas,select,.wave,.decode-ink,.visually-hidden')).slice(0,7).map(n=>[n.id||n.className||n.tagName,n.scrollWidth-n.clientWidth])""")
             if over:errors.append(("overflow",width,name,over))
             assert page.locator('.sheet:visible').count()==1
+    # Match the reported workload. Polling should not re-create result trees.
+    page.evaluate("""async () => {
+        const d=await window.__TAURI__.core.invoke('control',{op:'status'});
+        d.service.catalog=Array.from({length:306},(_,i)=>({...d.service.catalog[0],target:{...d.service.catalog[0].target,host:'host'+i+'.example.org'}}));
+        d.catalog.boxes={};
+        d.service.catalog.forEach((r,i)=>{
+          const box=d.catalog.boxes['W-'+String(i%27).padStart(16,'0')]??={Middle:[]};
+          box.Middle.push(i);
+        });
+        d.service.catalog_revision='batch';
+        render(d);
+        if(registry.length!==306) throw Error('missing bindings');
+        const hero=document.querySelector('#now-title'), card=document.querySelector('#searches .live-item');
+        const original=registry;
+        const baseline=document.getElementsByTagName('*').length;
+        for(let i=0;i<100;i++){
+          const snapshot=await window.__TAURI__.core.invoke('control',{op:'overview'});
+          snapshot.service.stats.active=i%9;
+          snapshot.service.stats.last_ms=i;
+          snapshot.service.activity[0]={...snapshot.service.activity[0],id:i,host:'load'+i+'.invalid'};
+          render(snapshot);
+        }
+        if(original!==registry||hero!==document.querySelector('#now-title')||card!==document.querySelector('#searches .live-item')||baseline!==document.getElementsByTagName('*').length)throw Error('poll rebuilt dashboard');
+        await request();
+    }""")
+    print('306 bindings, 100 ticks, stable overview')
     click("#theme")
     page.wait_for_timeout(510)
     snap("light")

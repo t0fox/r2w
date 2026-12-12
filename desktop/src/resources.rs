@@ -54,31 +54,30 @@ fn renderers() -> Vec<u32> {
 }
 #[derive(Default)]
 pub struct Resources {
-    system: Option<(u64, u64)>,
+    capacity: Option<u64>,
+    service: Option<(u64, u64)>,
+    gui: Option<(u64, u64)>,
     previous: HashMap<(u32, u64), u64>,
 }
 impl Resources {
-    pub fn read(&mut self) -> Value {
+    pub fn read(&mut self, service: Option<(u64, u64)>) -> Value {
         let mut memory = 0u64;
         let mut busy = 0u64;
         let mut samples = 0;
         let mut next = HashMap::new();
         let ids = renderers();
         let mut total = 0;
-        let mut system = None;
+        let mut counted = 0;
         unsafe {
             let [mut idle, mut k, mut u] = [FILETIME::default(); 3];
             if GetSystemTimes(&mut idle, &mut k, &mut u) != 0 {
-                let (now, free) = (ticks(k) + ticks(u), ticks(idle));
-                if let Some((then, old)) = self.system.replace((now, free)) {
+                // Includes idle time. This is the denominator across logical processors.
+                let now = ticks(k) + ticks(u);
+                if let Some(then) = self.capacity.replace(now) {
                     total = now.saturating_sub(then);
-                    if total > 0 {
-                        system = Some(
-                            100. * total.saturating_sub(free.saturating_sub(old)) as f64
-                                / total as f64,
-                        )
-                    }
                 }
+            } else {
+                self.capacity = None;
             }
             for &id in &ids {
                 let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, id);
@@ -95,6 +94,7 @@ impl Resources {
                     let key = (id, ticks(creation));
                     let value = ticks(kernel) + ticks(user);
                     if let Some(prev) = self.previous.get(&key) {
+                        counted += 1;
                         busy += value.saturating_sub(*prev)
                     }
                     next.insert(key, value);
@@ -102,9 +102,32 @@ impl Resources {
                 CloseHandle(h);
             }
         }
-        let cpu = (total > 0 && !next.is_empty() && !self.previous.is_empty())
-            .then(|| 100. * busy as f64 / total as f64);
+        let cpu = (total > 0 && counted > 0).then(|| percent(busy, total));
+        let svc_cpu = sample(&mut self.service, service, total);
+        let gui_cpu = sample(&mut self.gui, engine::win::process_times(), total);
         self.previous = next;
-        json!({"system":system,"web":{"memory":memory,"count":ids.len(),"read":samples,"cpu":cpu}})
+        json!({"svc":svc_cpu,"gui":gui_cpu,"web":{"memory":memory,"count":ids.len(),"read":samples,"counted":counted,"cpu":cpu}})
+    }
+}
+fn percent(busy: u64, total: u64) -> f64 {
+    100. * busy.min(total) as f64 / total as f64
+}
+fn sample(prev: &mut Option<(u64, u64)>, current: Option<(u64, u64)>, total: u64) -> Option<f64> {
+    let old = std::mem::replace(prev, current);
+    let (birth, value) = current?;
+    let (prior, start) = old?;
+    (birth == prior && total != 0).then(|| percent(value.saturating_sub(start), total))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_interval_and_no_spike_on_restart() {
+        let mut last = None;
+        assert_eq!(sample(&mut last, Some((1, 90)), 0), None);
+        // One fully occupied core on a four-core machine.
+        assert_eq!(sample(&mut last, Some((1, 190)), 400), Some(25.0));
+        assert_eq!(sample(&mut last, Some((2, 500)), 400), None);
+        assert_eq!(sample(&mut last, Some((2, 500)), 400), Some(0.0));
     }
 }

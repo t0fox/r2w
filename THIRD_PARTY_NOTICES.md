@@ -38,7 +38,7 @@ on 2026-12-12. Windows version stamping, artifact format and download site
 integration are maintained here.
 
 The Windows panel reuses markup, SVG sprites, meta-marks.png, styles and
-panel-motion.js from crates/r2o-panel/assets at 8f26f4749e622b2385fca4b9c66fca4da0abee76
+adapted panel-motion.js and panel.js catalog views (desktop/ui/catalog.js) from crates/r2o-panel/assets at 8f26f4749e622b2385fca4b9c66fca4da0abee76
 (unchanged in upstream main 4929866f923755d27ae96102df176c0378e4ecf9),
 GNU AGPL-3.0-only. Windows IPC, responsive layout and views maintained here.
 IBM Plex Mono is included under SIL OFL, see OFL-plexmono.txt.

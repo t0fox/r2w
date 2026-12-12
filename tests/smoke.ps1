@@ -84,7 +84,32 @@ try {
         Start-Sleep 5
         $measure.serviceEnabledIdlePercent = 100*((Get-Process r2w-service).CPU-$idleTime)/($t.Elapsed.TotalSeconds*[Environment]::ProcessorCount)
         $measure | ConvertTo-Json -Depth 4 | Set-Content build/measurements.json
+        # Bring the existing tray process back. Measure this GUI tree while real
+        # requests are processed, excluding unrelated browsers on the same host.
+        Start-Process $gui
+        Start-Sleep 8
+        $p.Refresh()
+        if ($p.MainWindowTitle -ne 'R2W Desktop') {throw 'Could not reopen panel from tray'}
+        $tree = @(Get-CimInstance Win32_Process)
+        $ids = @($p.Id)
+        foreach ($n in 1..5) {
+            $ids += @($tree | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId)
+        }
+        $ids += (Get-Process r2w-service).Id
+        $startCpu = @{}
+        foreach ($proc in Get-Process -Id $ids -ErrorAction SilentlyContinue) { $startCpu[$proc.Id]=$proc.CPU }
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
         & ./tests/measure.ps1
+        Start-Sleep 3
+        $end = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
+        $duration = $elapsed.Elapsed.TotalSeconds
+        $measure.activeSeconds = $duration
+        $measure.active = @($end | ForEach-Object {
+            [ordered]@{name=$_.ProcessName;workingSet=$_.WorkingSet64;percent=100*($_.CPU-$startCpu[$_.Id])/$duration/[Environment]::ProcessorCount}
+        })
+        $measure | ConvertTo-Json -Depth 5 | Set-Content build/measurements.json
+        if (!$p.CloseMainWindow()) {throw 'Could not close the reopened panel'}
+        Start-Sleep 3
         $after = Read-ServiceSnapshot
         if ($after.capacity -le 0 -or $after.activity.Count -gt 24 -or $after.outcomes.Count -gt 80) {throw 'Invalid Discovery snapshot'}
         if ($after.stats.protocol -and !$after.outcomes.Count) {throw 'Missing Discovery outcomes'}
@@ -132,13 +157,23 @@ try {
     $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
     & $compiler /V2 /DR2W_ROLLBACK_TEST packaging/setup.nsi
     if ($LASTEXITCODE) {throw 'Could not compile rollback test'}
-    $failure = Start-Process (Resolve-Path 'build/failed-update.exe') -ArgumentList "/S /D=$original" -PassThru
+    # Windows can keep a mapped driver in a retired directory until reboot.
+    # Verify why an existing location was refused, without deleting its contents.
+    if (Test-Path $original) {
+        Get-ChildItem -Force -Recurse $original | Select-Object Name,Length
+        $probe = Start-Process $helper -ArgumentList "check `"$original`" `"$dest`"" -Wait -PassThru
+        Write-Host "Previous directory check $($probe.ExitCode)"
+    }
+    $failedPath = "$dest rollback"
+    if (Test-Path $failedPath) {throw 'Rollback path occupied'}
+    $failure = Start-Process (Resolve-Path 'build/failed-update.exe') -ArgumentList "/S /D=$failedPath" -PassThru
     if (!$failure.WaitForExit(90000) -or $failure.ExitCode -ne 81) {throw "Rollback test exit $($failure.ExitCode)"}
     & $svc --health
     if ($LASTEXITCODE -or (Get-FileHash "$base\app\state.json").Hash -ne $state) {throw 'Rollback failed'}
     if ((Get-ItemProperty $unkey).InstallLocation -ne $dest) {throw 'Rollback changed location'}
     Write-Host 'Rollback restored service and state'
-    if ((Test-Path $original) -and !(Get-ChildItem -Force $original)) { [IO.Directory]::Delete($original) }
+    if (Test-Path "$failedPath\app\r2w-service.exe") {throw 'Rollback left a new service executable'}
+    if ((Test-Path $failedPath) -and !(Get-ChildItem -Force $failedPath)) { [IO.Directory]::Delete($failedPath) }
     & $svc --stop | Out-Null
     (Get-Service R2WDesktop).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))
 } finally {

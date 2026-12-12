@@ -79,14 +79,31 @@ fn show(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    if let Err(e) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("R2W Desktop")
         .inner_size(1080., 720.)
         .min_inner_size(720., 520.)
         .center()
         .build()
     {
-        *MESSAGE.lock().unwrap() = format!("WebView2 · {e}");
+        Err(e) => *MESSAGE.lock().unwrap() = format!("WebView2 · {e}"),
+        Ok(window) => {
+            // Advisory only. Older Evergreen runtimes can lack ICoreWebView2_19.
+            let _ = window.with_webview(|wv| unsafe {
+                use webview2_com::Microsoft::Web::WebView2::Win32::{
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, ICoreWebView2_19,
+                };
+                use windows_core::Interface;
+                if let Ok(core) = wv
+                    .controller()
+                    .CoreWebView2()
+                    .and_then(|v| v.cast::<ICoreWebView2_19>())
+                {
+                    let _ =
+                        core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                }
+            });
+        }
     }
 }
 fn check_update(app: &AppHandle) {
@@ -119,7 +136,7 @@ async fn control(op: Command) -> Result<serde_json::Value, String> {
         static METER:std::sync::LazyLock<Mutex<Meter>>=std::sync::LazyLock::new(Default::default);
         let (s,connection) = match ipc(op) {
             Ok(s) => (s,"ready"),
-            Err(e) if op==Command::Status => {
+            Err(e) if matches!(op,Command::Status|Command::Overview|Command::Monitor) => {
                 let reason = match e.kind() {
                     io::ErrorKind::NotConnected => "stopped",
                     io::ErrorKind::PermissionDenied => "denied",
@@ -131,9 +148,10 @@ async fn control(op: Command) -> Result<serde_json::Value, String> {
             Err(e)=>return Err(e.to_string())
         };
         static RESOURCES:std::sync::LazyLock<Mutex<resources::Resources>>=std::sync::LazyLock::new(Default::default);
-        let resources=RESOURCES.lock().unwrap().read();
+        let resources=RESOURCES.lock().unwrap().read(s.process_times);
+        let catalog=if matches!(op,Command::Overview|Command::Monitor) {serde_json::Value::Null} else {catalog::view(&s.catalog)};
         let (cpu,mem)=METER.lock().unwrap().read();
-        Ok(serde_json::json!({"catalog":catalog::view(&s.catalog),"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
+        Ok(serde_json::json!({"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
             "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
             "update":MESSAGE.lock().unwrap().clone()}))
     }).await.map_err(|e|e.to_string())?

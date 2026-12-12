@@ -74,6 +74,7 @@ pub struct Engine {
     pub stats: Stats,
     pub network: String,
     pub dirty: bool,
+    pub catalog_revision: u64,
     flows: HashMap<Key, Flow>,
     next_id: u64,
     failed: HashMap<Target, (usize, Instant)>,
@@ -90,6 +91,14 @@ impl Engine {
             active: self.flows.len(),
             ..self.stats.clone()
         }
+    }
+    pub fn latest(&self) -> Vec<Observation> {
+        self.flows
+            .values()
+            .max_by_key(|flow| flow.id)
+            .map(|f| f.observation(Instant::now(), if f.acked { "ACK" } else { "pending" }))
+            .into_iter()
+            .collect()
     }
     pub fn activity(&self) -> Vec<Observation> {
         let at = Instant::now();
@@ -121,6 +130,7 @@ impl Engine {
     }
     pub fn clear(&mut self) {
         self.reset(self.network.clone());
+        self.catalog_revision += 1;
         self.config.catalog.rows.clear();
         self.dirty = true;
         self.record("Каталог очищен");
@@ -191,6 +201,7 @@ impl Engine {
         {
             return;
         }
+        self.catalog_revision += 1;
         self.config.catalog.save(Binding {
             target: f.target,
             recipe: f.recipe,

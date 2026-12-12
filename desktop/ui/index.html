@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="panel.css" />
     <script defer src="gsap.js"></script>
     <script defer src="panel-motion.js"></script>
+    <script defer src="catalog.js"></script>
     <script defer src="panel.js"></script>
   </head>
   <body>
@@ -322,7 +323,7 @@
                   </figure>
                   <p class="discovery-capacity-note" id="discovery-limit-note" hidden></p>
                   <div class="discovery-cpu" id="discovery-cpu">
-                    <span id="discovery-cpu-label">Общая нагрузка CPU</span>
+                    <span id="discovery-cpu-label">CPU R2W</span>
                     <span class="discovery-gauge" aria-hidden="true"
                       ><span id="discovery-cpu-fill"></span
                     ></span>
@@ -330,7 +331,7 @@
                   </div>
                   <dl class="discovery-cpu-details">
                     <div>
-                      <dt>CPU процессов R2W</dt>
+                      <dt>Служба</dt>
                       <dd id="discovery-cpu-core" class="discovery-cpu-value">—</dd>
                     </div>
                     <div>
@@ -513,6 +514,7 @@
                 <option>QUIC</option>
                 <option>HTTP</option>
               </select>
+              <button id="reload-catalog" class="btn">Обновить</button>
               <button id="clear" class="btn" data-variant="danger" disabled>Очистить подобранное…</button>
             </div>
             <div class="context-bar" id="context-bar">

@@ -312,23 +312,9 @@
     return { width: width, height: height, ratio: ratio };
   }
 
-  function makePainter(force2d) {
+  function makePainter() {
     var colors = win.getComputedStyle(doc.documentElement);
     var teal = colors.getPropertyValue("--acc").trim(), bronze = colors.getPropertyValue("--amber").trim();
-    var gl;
-    if (!force2d) {
-      try { gl = canvas.getContext("webgl2", { antialias: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true }); }
-      catch (error) { gl = null; }
-    }
-    if (gl) {
-      var draw = pointShader(gl, teal, bronze);
-      if (draw) {
-        canvas.dataset.renderer = "webgl2";
-        canvas.addEventListener("webglcontextlost", fallbackPainter, { once: true });
-        return { draw: draw };
-      }
-      return fallbackPainter();
-    }
     var context = canvas.getContext("2d");
     if (!context) return { draw: function () {} };
     canvas.dataset.renderer = "canvas2d";
@@ -346,75 +332,6 @@
         context.fillRect(pixel.x - 3, pixel.y - 3, 6, 6);
       });
     } };
-  }
-
-  function fallbackPainter() {
-    var replacement = canvas.cloneNode(false);
-    canvas.replaceWith(replacement);
-    canvas = replacement;
-    painter = makePainter(true);
-    return painter;
-  }
-
-  function pointShader(gl, teal, bronze) {
-    var compile = function (type, source) {
-      var shader = gl.createShader(type);
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      return shader;
-    };
-    var program = gl.createProgram();
-    var vertex = compile(gl.VERTEX_SHADER, `#version 300 es
-      in vec4 pixel;
-      uniform float side;
-      out vec2 tone;
-      void main() {
-        gl_Position = vec4(pixel.xy, 0.0, 1.0);
-        gl_PointSize = side;
-        tone = pixel.zw;
-      }`);
-    var fragment = compile(gl.FRAGMENT_SHADER, `#version 300 es
-      precision mediump float;
-      uniform vec3 teal, bronze;
-      in vec2 tone;
-      out vec4 light;
-      void main() {
-        vec2 p = abs(gl_PointCoord - 0.5);
-        float fade = smoothstep(0.21, 0.48, max(p.x, p.y));
-        float alpha = tone.x * mix(0.28, 0.0, fade);
-        light = vec4(mix(teal, bronze, tone.y), alpha);
-      }`);
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); return null; }
-    gl.useProgram(program);
-    var buffer = gl.createBuffer(), location = gl.getAttribLocation(program, "pixel");
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, 4, gl.FLOAT, false, 0, 0);
-    gl.enable(gl.BLEND);
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    var array = new Float32Array(trailLimit * 4), side = gl.getUniformLocation(program, "side");
-    function rgb(hex) { return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16) / 255; }); }
-    gl.uniform3fv(gl.getUniformLocation(program, "teal"), rgb(teal));
-    gl.uniform3fv(gl.getUniformLocation(program, "bronze"), rgb(bronze));
-    return function (pixels, now) {
-      var size = sizeTrail();
-      if (!size || gl.isContextLost()) return;
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      if (!pixels.length) return;
-      gl.uniform1f(side, 13 * size.ratio);
-      pixels.forEach(function (pixel, i) {
-        array.set([2 * pixel.x / size.width - 1, 1 - 2 * pixel.y / size.height,
-          Math.max(0, 1 - (now - pixel.at) / trailLife), Number(pixel.bronze)], i * 4);
-      });
-      gl.bufferData(gl.ARRAY_BUFFER, array, gl.DYNAMIC_DRAW);
-      gl.drawArrays(gl.POINTS, 0, pixels.length);
-    };
   }
 
   function update(now) {

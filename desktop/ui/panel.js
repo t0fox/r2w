@@ -36,11 +36,13 @@ function row(title, value) {
 }
 function rows(id, values) {
   const node = typeof id === 'string' ? $(id) : id;
-  const key = JSON.stringify(values);
-  if (node._key !== key) {
-    node._key = key;
-    node.replaceChildren(...values.map((a) => row(...a)));
-  }
+  if (node.childElementCount !== values.length) node.replaceChildren(...values.map((a) => row(...a)));
+  else
+    values.forEach(([title, value], i) => {
+      const pair = node.children[i];
+      put(pair.firstElementChild, title);
+      put(pair.lastElementChild, value);
+    });
 }
 const fmt = new Intl.NumberFormat('ru-RU');
 const num = (n) => (n == null ? '—' : fmt.format(Math.round(n)));
@@ -163,6 +165,8 @@ function show(id, first = false) {
   put('screen-title', next.dataset.title);
   window.scrollTo(0, 0);
   if (state) renderPage();
+  if (!first && ['live', 'logs', 'diagnostics', 'boxes'].includes(id) && old !== item)
+    request(id === 'boxes' ? 'status' : 'monitor');
   if (!motion() || (!first && old === item)) return;
   fx.enter(next);
   const dest = item.getBoundingClientRect();
@@ -238,8 +242,7 @@ function detailsMotion(e) {
 }
 document.addEventListener('toggle', detailsMotion, true);
 function count(node, n, format = num) {
-  if (!node.firstChild) node.append('—');
-  fx.countTo(node, n ?? null, format, !motion());
+  put(node, format(n));
 }
 const categories = [
   ['families-title', 'families', 'Семейства'],
@@ -348,20 +351,33 @@ function setup() {
 setup();
 function resources() {
   const web = state.resources?.web || {};
-  const data = [ready ? service : {}, state, web];
+  const data = [
+    ready ? { ...service, cpu: state.resources?.svc } : {},
+    { ...state, cpu: state.resources?.gui },
+    web,
+  ];
   const memory = data.reduce((sum, p) => sum + (p.memory || 0), 0);
-  const cpu = data.some((p) => p.cpu != null) ? data.reduce((sum, p) => sum + (p.cpu || 0), 0) : null;
-  return { data, memory, cpu, partial: web.read !== web.count || !web.memory };
+  const cpuPartial =
+    (ready && data[0].cpu == null) || data[1].cpu == null || web.cpu == null || web.counted !== web.count;
+  const cpu = data.some((p) => p.cpu != null)
+    ? Math.min(
+        100,
+        data.reduce((sum, p) => sum + (p.cpu || 0), 0),
+      )
+    : null;
+  return { data, memory, cpu, cpuPartial, partial: web.read !== web.count || !web.memory };
 }
 function memoryPanel() {
-  const { data, memory, cpu, partial } = resources();
+  const { data, memory, cpu, cpuPartial, partial } = resources();
   let offset = 0;
   count($('memory-total-value'), memory, mb);
   put('memory-note', partial ? 'Доступные рабочие наборы' : 'С учётом WebView2');
-  put('discovery-cpu-core', (partial ? '≥ ' : '') + pct(cpu));
-  const system = state.resources?.system;
-  put('discovery-cpu-value', pct(system));
-  $('discovery-cpu-fill').style.transform = 'scaleX(' + (system || 0) / 100 + ')';
+  put('discovery-cpu-core', pct(data[0].cpu));
+  put('discovery-cpu-value', (cpuPartial && cpu != null ? '≥ ' : '') + pct(cpu));
+  $('discovery-cpu').title =
+    'Служба, интерфейс и дочерние процессы WebView2 за один интервал' +
+    (cpuPartial ? ' · неполный замер' : '');
+  $('discovery-cpu-fill').style.transform = 'scaleX(' + (cpu || 0) / 100 + ')';
   data.forEach((v, i) => {
     const li = $('memory-components').children[i],
       bar = $('memory-stack').children[i];
@@ -390,83 +406,63 @@ const resultNote = (r) =>
   [protocol(r), r.recipe, r.warm ? 'Из каталога' : 'Первый замер', ms(r.ms)].join(' · ');
 function flowCard(r) {
   const node = el('div', 'live-item');
-  node.dataset.stage = r.stage;
   const title = el('div', 'live-title');
-  title.append(el('strong', '', r.host), el('span', '', stages[r.stage]));
+  title.append(el('strong'), el('span'));
   const steps = el('div', 'progress-track');
+  for (let i = 0; i < 4; i++) steps.append(el('span'));
+  node.append(title, el('small'), steps);
+  updateFlow(node, r);
+  return node;
+}
+function updateFlow(node, r) {
+  if (node.dataset.stage !== r.stage) node.dataset.stage = r.stage;
+  put(node.firstElementChild.firstElementChild, r.host);
+  put(node.firstElementChild.lastElementChild, stages[r.stage]);
+  put(node.children[1], r.endpoint + ' · ' + (r.warm ? 'Из каталога' : 'Новый замер'));
   const labels = [
     protocol(r),
     r.recipe,
     r.transport === 17 ? 'QUIC' : r.stage === 'ACK' ? 'ACK' : 'Ответ',
     ms(r.ms),
   ];
-  labels.forEach((label, i) => {
-    const step = el('span', '', label);
-    if (i < 2 || ['application', 'protocol'].includes(r.stage) || (i === 2 && r.acked))
-      step.className = 'done';
-    else if (['timeout', 'reset'].includes(r.stage)) step.className = 'lost';
-    else if (i === 2 || r.stage === 'ACK') step.className = 'waiting';
-    steps.append(step);
+  labels.forEach((value, i) => {
+    const step = node.lastElementChild.children[i];
+    let cls = '';
+    if (i < 2 || ['application', 'protocol'].includes(r.stage) || (i === 2 && r.acked)) cls = 'done';
+    else if (['timeout', 'reset'].includes(r.stage)) cls = 'lost';
+    else if (i === 2 || r.stage === 'ACK') cls = 'waiting';
+    if (step.className !== cls) step.className = cls;
+    put(step, value);
   });
-  node.append(title, el('small', '', r.endpoint + ' · ' + (r.warm ? 'Из каталога' : 'Новый замер')), steps);
-  return node;
 }
 function searches() {
-  const live = service.activity || [],
-    recent = service.outcomes || [];
-  const items = (live.length ? live : recent).slice(0, 1);
   const root = $('searches'),
-    key = JSON.stringify(items) + ready + service.enabled;
+    current = service.activity?.[0],
+    recent = service.outcomes?.[0];
+  const r = ready && service.enabled && (current || recent);
   put(
     'workload-meta',
-    !ready
-      ? '—'
-      : live.length
-        ? num(stats.active) + ' в работе'
-        : recent.length
-          ? 'Все результаты'
-          : 'Все поиски',
+    !ready ? '—' : current ? num(stats.active) + ' в работе' : r ? 'Все результаты' : 'Все поиски',
   );
-  if (root._key === key) return;
-  root._key = key;
-  const old = new Map([...root.children].map((c) => [c._key, c]));
-  const nodes = items.map((r) => {
-    const key = [r.id, r.host, r.endpoint, r.recipe, r.stage].join('/');
-    const found = old.get(key);
-    if (found) {
-      old.delete(key);
-      put(found.querySelector('.progress-track span:last-child'), ms(r.ms));
-      return found;
+  let node = root.firstElementChild;
+  if (r) {
+    if (!node?.classList.contains('live-item')) root.replaceChildren(flowCard(r));
+    else updateFlow(node, r);
+  } else {
+    if (!node?.classList.contains('waiting-search')) {
+      node = el('div', 'waiting-search');
+      node.append(icon('search'), el('span'));
+      root.replaceChildren(node);
     }
-    const n = flowCard(r);
-    n._key = key;
-    return n;
-  });
-  const fresh = nodes.filter((n) => !n.isConnected);
-  if (fresh.length || old.size) root.replaceChildren(...nodes);
-  if (!items.length) {
-    const empty = el('div', 'waiting-search');
-    empty.append(
-      icon('search'),
-      el(
-        'span',
-        '',
-        !ready
-          ? 'Нет данных службы'
-          : service.enabled
-            ? 'Ожидаем подключения приложений'
-            : 'После включения здесь появятся активные замеры.',
-      ),
+    put(
+      node.lastElementChild,
+      !ready
+        ? 'Нет данных службы'
+        : service.enabled
+          ? 'Ожидаем подключения приложений'
+          : 'После включения здесь появятся активные замеры.',
     );
-    root.append(empty);
-  } else if (motion() && fresh.length)
-    gsap.from(fresh.slice(0, 4), {
-      x: -7,
-      opacity: 0.2,
-      duration: 0.35,
-      stagger: 0.04,
-      clearProps: 'transform,opacity',
-    });
+  }
 }
 let frozen = null;
 function livePage() {
@@ -494,12 +490,13 @@ function livePage() {
     const nodes = records.map((r) => {
       const id = String(r.id),
         prior = before.get(id);
-      if (prior && prior.dataset.stage === r.stage) {
-        put(prior.querySelector('.progress-track span:last-child'), ms(r.ms));
+      if (prior && prior.dataset.stage === r.stage && prior.dataset.host === r.host) {
+        updateFlow(prior.firstElementChild.firstElementChild, r);
         return prior;
       }
       const node = el('details', 'flow-detail');
       node.dataset.id = id;
+      node.dataset.host = r.host;
       node.dataset.stage = r.stage;
       const title = el('summary');
       title.append(flowCard(r));
@@ -521,8 +518,6 @@ function livePage() {
       nodes.forEach((node, i) => {
         if (parent.children[i] !== node) {
           parent.insertBefore(node, parent.children[i] || null);
-          if (motion() && i < 6)
-            gsap.from(node, { y: -6, opacity: 0.2, duration: 0.32, clearProps: 'transform,opacity' });
         }
       });
     }
@@ -557,13 +552,8 @@ function overview() {
           : 'Выключено'
         : !s.network
           ? 'Ожидание сети'
-          : active
-            ? 'Идёт подбор'
-            : 'Обработка включена';
-  if ($('now-title').textContent !== title) {
-    put('now-title', title);
-    fx.reveal($('now-title'), true);
-  }
+          : 'Обработка включена';
+  put('now-title', title);
   put(
     'now-lede',
     blocked
@@ -576,9 +566,7 @@ function overview() {
             : 'Трафик проходит без обработки R2W.'
           : !s.network
             ? 'Подбор продолжится после подключения.'
-            : active
-              ? 'Проверяем соединения приложений.'
-              : 'Ожидаем новые подключения.',
+            : 'Discovery следит за подключениями.',
   );
   $('status-panel').dataset.tone = blocked || (s.error && ready) ? 'bad' : s.enabled ? 'ok' : 'idle';
   const total = s.capacity || 0;
@@ -592,12 +580,7 @@ function overview() {
   put('discovery-cpu-reserve', ms(m.cold_ms) + ' / ' + ms(m.warm_ms));
   for (const [key] of metrics) count($('metric-' + key), ready ? m[key] : null, key === 'last_ms' ? ms : num);
   memoryPanel();
-  const values = [
-    grouped(registry, (r) => family(r.target)).size,
-    grouped(registry, (r) => r.box).size,
-    grouped(registry, planKey).size,
-    registry.length,
-  ];
+  const values = totals.values;
   [...$('shortcuts').children].forEach((a, i) => count(a.querySelector('b'), ready ? values[i] : null));
   const tg = s.telegram_status?.startsWith('SOCKS5 ·');
   const names = [
@@ -612,13 +595,12 @@ function overview() {
   });
   searches();
   rows('overview-catalog', [
-    ['Доменов', ready ? num(grouped(registry, (r) => r.target.host).size) : '—'],
-    ['Текущая сеть', ready ? num(registry.filter((r) => r.target.network === s.network).length) : '—'],
+    ['Доменов', ready ? num(totals.domains) : '—'],
+    ['Текущая сеть', ready ? num(totals.here) : '—'],
     ['Отклик', ms(m.last_ms)],
   ]);
-  const ips = new Set(registry.map((r) => r.target.endpoint.replace(/:\d+$/, '')));
-  put('ip-count', ready ? num(ips.size) : '—');
-  put('ips', [...ips].join(' · '));
+  put('ip-count', ready ? num(totals.ips.size) : '—');
+  put('ips', totals.labels);
   put('dns-summary', ready ? names[2] : '—');
   rows('dns-mini', dnsRows());
 }
@@ -648,7 +630,7 @@ function fold(key, title, subtitle, meta, glyph, body) {
 }
 let openKeys = new Set(),
   lastCatalog = '',
-  lastResults = '';
+  experience = null;
 const tabs = ['plans', 'history', 'bindings'];
 function selectTab(name) {
   if (!tabs.includes(name)) return;
@@ -660,6 +642,7 @@ function selectTab(name) {
     b.tabIndex = is ? 0 : -1;
     $('experience-panel-' + key).hidden = !is;
   }
+  renderExperience();
   const panel = $('experience-panel-' + name);
   if (motion())
     gsap.fromTo(
@@ -708,25 +691,13 @@ function planSpec(recipe) {
   const node = el('pre', 'spec', data?.body || recipe);
   return node;
 }
-function planCard(rows, key) {
-  const r = rows[0],
-    hosts = new Set(rows.map((r) => r.target.host));
-  return fold(
-    key,
-    r.recipe + ' · ' + desc[r.recipe],
-    r.box + ' · ' + protocol(r.target) + ' · ' + ip(r.target),
-    'Целей · ' + rows.length,
-    'controller',
-    (block) => {
-      block.append(
-        planSpec(r.recipe),
-        row('Имен', num(hosts.size)),
-        row('Полный обмен', num(rows.filter((r) => r.evidence === 'Application').length)),
-        row('Последний ответ', ms(r.ms)),
-        ...rows.map(binding),
-      );
-    },
-  );
+function renderExperience() {
+  if (!experience) return;
+  const id = 'experience-panel-' + selected;
+  if ($(id).childElementCount) return;
+  if (selected === 'history')
+    list(id, experience.history.map(flowCard), 'Здесь появятся последние 80 исходов подбора для этой сети.');
+  else list(id, experience.count ? [experience.view[selected]()] : [], experience.empty);
 }
 function list(id, nodes, label = 'Ожидаем первое подтверждение клиента.') {
   $(id).replaceChildren(
@@ -737,24 +708,14 @@ function catalog() {
   const q = $('filter').value.toLowerCase().trim(),
     scope = $('scope').value,
     transport = $('transport').value;
-  const history = service.outcomes || [];
+  const history = catalogHistory;
   const inScope = (t) =>
     (!scope || !t.network || t.network === service.network) && (!transport || protocol(t) === transport);
   const matches = (t, recipe, box = '') =>
     inScope(t) &&
     [t.host, t.endpoint, recipe, desc[recipe], box, protocol(t), ip(t)].join(' ').toLowerCase().includes(q);
-  const key = JSON.stringify([q, scope, transport, registry, service.network, ready, state.catalog?.plans]);
-  const historyKey = JSON.stringify([q, scope, transport, history, ready]);
-  if (historyKey !== lastResults) {
-    lastResults = historyKey;
-    const entries = history.filter((r) => matches(r, r.recipe));
-    put('experience-count-history', ready ? entries.length : '—');
-    list(
-      'experience-panel-history',
-      entries.map(flowCard),
-      'Здесь появятся последние 80 исходов подбора для этой сети.',
-    );
-  }
+  const key = JSON.stringify([q, scope, transport, snapshotNumber, service.network, ready]);
+  put('reload-catalog', ready && service.catalog_revision !== revision ? 'Обновить •' : 'Обновить');
   if (key === lastCatalog) return;
   lastCatalog = key;
   openKeys = new Set(all('#boxes details[open][data-key]').map((n) => n.dataset.key));
@@ -786,37 +747,13 @@ function catalog() {
     ),
     empty,
   );
-  list(
-    'boxes-body',
-    [...boxes].map(([id, items]) => {
-      const t = items[0].target,
-        p = grouped(items, (r) => r.recipe);
-      return fold(
-        id,
-        id,
-        [
-          ip(t),
-          protocol(t),
-          'Профиль ' + t.profile,
-          t.network === service.network ? 'Текущая сеть' : 'Другая сеть',
-        ].join(' · '),
-        'Планы ' + p.size + ' · Цели ' + items.length,
-        'boxes',
-        (body) => {
-          body.append(
-            row(
-              'Контекст',
-              t.network.slice(0, 12) + ' · Интерфейс ' + t.interface + ' · WinDivert ' + t.backend,
-            ),
-            row('Форма запроса', t.shape + (t.prefix ? ' · префикс' : '')),
-            row('Подтверждения', [...new Set(items.map(evidence))].join(' · ')),
-            ...[...p.values()].map((v) => planCard(v, 'in' + planKey(v[0]))),
-          );
-        },
-      );
-    }),
-    empty,
-  );
+  const view = window.R2WCatalog(boxes, state.catalog?.plans || [], desc, service.network, openKeys);
+  list('boxes-body', view.boxes, empty);
+  const entries = history.filter((r) => matches(r, r.recipe));
+  put('experience-count-history', ready ? entries.length : '—');
+  experience = { view, history: entries, empty, count: rows.length };
+  for (const key of tabs) $('experience-panel-' + key).replaceChildren();
+  renderExperience();
   put('experience-count-plans', ready ? plans.size : '—');
   put('experience-count-bindings', ready ? rows.length : '—');
   $('recipes-list').hidden = false;
@@ -826,12 +763,6 @@ function catalog() {
       ? 'Подтверждённые планы, исходы текущего сеанса и точные привязки к целям.'
       : 'Нет данных от службы.',
   );
-  list(
-    'experience-panel-plans',
-    [...plans].map(([id, v]) => planCard(v, 'plan' + id)),
-    empty,
-  );
-  list('experience-panel-bindings', rows.map(binding), empty);
   const supported = state.catalog?.plans || [];
   list(
     'library',
@@ -842,6 +773,7 @@ function catalog() {
     ),
   );
 }
+$('reload-catalog').onclick = () => request();
 for (const id of ['scope', 'transport', 'filter']) $(id).oninput = catalog;
 $('filter-clear').onclick = () => {
   $('filter').value = '';
@@ -1225,14 +1157,18 @@ const help = {
   denied: 'Windows отклонила запрос. Обновите службу и панель одним установщиком.',
   unavailable: 'Повторите подключение к службе.',
 };
-function render(data) {
-  const first = !state,
-    prev = state?.update;
-  state = data;
-  service = data.service;
-  blocked = !['ready', 'stopped'].includes(data.connection);
-  ready = !blocked && service.running;
-  stats = ready ? service.stats : {};
+// Only materialise groups on a full snapshot. Leave the inspected catalog
+// stable while the engine is collecting new results in the background.
+let revision,
+  totals,
+  catalogHistory = [],
+  snapshotNumber = 0,
+  lastFull = 0;
+function indexCatalog(data) {
+  revision = service.catalog_revision;
+  catalogHistory = service.outcomes || [];
+  lastFull = Date.now();
+  snapshotNumber++;
   registry = [];
   if (ready)
     for (const [box, plans] of Object.entries(data.catalog.boxes)) {
@@ -1240,6 +1176,31 @@ function render(data) {
         for (const index of indices) registry.push({ ...service.catalog[index], box });
     }
   registry.sort((a, b) => b.at - a.at);
+  const ips = new Set(registry.map((r) => r.target.endpoint.replace(/:\d+$/, '')));
+  totals = {
+    values: [
+      grouped(registry, (r) => family(r.target)).size,
+      grouped(registry, (r) => r.box).size,
+      grouped(registry, planKey).size,
+      registry.length,
+    ],
+    domains: grouped(registry, (r) => r.target.host).size,
+    here: registry.filter((r) => r.target.network === service.network).length,
+    ips,
+    labels: [...ips].join(' · '),
+  };
+}
+function render(data) {
+  const first = !state,
+    prev = state?.update;
+  const full = !!data.catalog;
+  if (!full) data.catalog = state?.catalog;
+  state = data;
+  service = data.service;
+  blocked = !['ready', 'stopped'].includes(data.connection);
+  ready = !blocked && service.running;
+  stats = ready ? service.stats : {};
+  if (full || first || (!ready && revision !== undefined)) indexCatalog(data);
   if (data.update && prev !== data.update && !data.update.startsWith('Проверка')) {
     const checks = read('checks', []);
     if (!first || checks[0]?.[1] !== data.update)
@@ -1247,7 +1208,7 @@ function render(data) {
   }
   root.classList.toggle('running', !!service.enabled);
   root.classList.toggle('connected', ready);
-  root.classList.toggle('hunting', !!stats.active);
+
   put('rail-version', 'R2W   v' + data.version);
   put('nav-boxes', ready && registry.length ? registry.length : '');
   put('nav-live', stats.active || '');
@@ -1270,23 +1231,40 @@ function render(data) {
   if (first) show('now', true);
   else renderPage();
 }
+function poll() {
+  if (document.hidden) return;
+  const changed = revision !== service.catalog_revision;
+  if (
+    !ready ||
+    !state.catalog ||
+    revision == null ||
+    (screen !== 'boxes' && (service.network !== lastNetwork || (changed && Date.now() - lastFull >= 12000)))
+  )
+    return request();
+  return request(['live', 'logs', 'diagnostics'].includes(screen) ? 'monitor' : 'overview');
+}
+let lastNetwork,
+  refreshAfter = false;
 async function request(op = 'status') {
   if (busy) {
-    if (op !== 'status' && !root.classList.contains('sending')) setTimeout(() => request(op), 80);
+    if (['status', 'monitor'].includes(op)) refreshAfter = true;
+    else if (op !== 'overview' && !root.classList.contains('sending')) setTimeout(() => request(op), 80);
     return;
   }
   busy = true;
-  const pending = op !== 'status';
+  const pending = !['status', 'monitor', 'overview'].includes(op);
   clearTimeout(pollTimer);
   if (pending) {
     $('toggle').disabled = true;
     root.classList.add('sending');
   }
   try {
-    render(await invoke('control', { op }));
+    const data = await invoke('control', { op });
+    if (data.catalog) lastNetwork = data.service.network;
+    render(data);
     if (op === 'clear') toast('Каталог очищен');
   } catch (e) {
-    if (op === 'status')
+    if (!pending)
       render({
         connection: 'unavailable',
         version: state?.version || '—',
@@ -1301,11 +1279,13 @@ async function request(op = 'status') {
     busy = false;
     root.classList.remove('sending');
     $('toggle').disabled = !state;
-    if (!document.hidden)
-      pollTimer = setTimeout(
-        () => request(),
-        service.enabled && ['now', 'live', 'logs'].includes(screen) ? (stats.active ? 500 : 1000) : 2200,
-      );
+    if (!document.hidden) {
+      if (refreshAfter) {
+        refreshAfter = false;
+        pollTimer = setTimeout(() => request(), 0);
+      } else
+        pollTimer = setTimeout(poll, screen === 'live' && !frozen ? 1250 : service.enabled ? 2500 : 5000);
+    }
   }
 }
 $('toggle').onclick = () => request(blocked ? 'status' : service.desired ? 'disable' : 'enable');

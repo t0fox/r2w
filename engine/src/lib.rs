@@ -33,6 +33,8 @@ pub trait Ipc {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Status,
+    Overview,
+    Monitor,
     Enable,
     Disable,
     Stop,
@@ -80,6 +82,10 @@ pub struct Stats {
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub catalog_revision: String,
+    #[serde(default)]
+    pub process_times: Option<(u64, u64)>,
     pub version: String,
     pub running: bool,
     pub enabled: bool,

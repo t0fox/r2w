@@ -14,6 +14,8 @@ serde_json.workspace = true
 sha2.workspace = true
 winreg = "0.56"
 windows-sys.workspace = true
+webview2-com = "0.39"
+windows-core = "0.62"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 ed25519-dalek = { version = "2", features = ["pem"] }
 semver = "1"

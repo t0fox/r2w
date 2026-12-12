@@ -3186,8 +3186,20 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "ureq",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
  "winreg",
+]
+
+[[package]]
+name = "r2w-engine"
+version = "0.1.0"
+dependencies = [
+ "r2o-core",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3202,16 +3214,6 @@ dependencies = [
  "tg-ws-proxy-rs",
  "tokio",
  "windows-service",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "r2w-engine"
-version = "0.1.0"
-dependencies = [
- "r2o-core",
- "serde",
- "serde_json",
  "windows-sys 0.61.2",
 ]
 
