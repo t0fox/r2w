@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tg_ws_proxy_rs::{
-    config::{self, Config},
+    config::Config,
     crypto::{AesCtr256, ProtoTag},
     router::{
         BridgeEnd, InterceptedRoute, RouteRequest, RouterPolicy, RouterUpstream, TcpObserver,
@@ -538,7 +538,9 @@ impl Policy {
         let dial = timeout(limit, async {
             if edge.path == Transport::Worker {
                 // Проверяем TLS и используем тот же публичный адрес, который проверили после DNS.
-                let Some(dst) = config::default_dc_ip(edge.dc) else {
+                let Some(dst) = crate::tg_check::dc_address(edge.dc, edge.media)
+                    .or_else(|| crate::tg_check::dc_address(edge.dc, false))
+                else {
                     return WsConnectResult::Failed("Неизвестный DC".into());
                 };
                 let options = ws_client::CfDialOpts {
@@ -548,7 +550,7 @@ impl Policy {
                 };
                 ws_client::connect_cf_worker_ws_for_dc_with_outbound_opts(
                     &edge.name,
-                    dst,
+                    &dst.to_string(),
                     edge.dc,
                     edge.media,
                     false,

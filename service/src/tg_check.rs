@@ -246,6 +246,18 @@ mod tests {
         assert_eq!(ok, 12, "Проверка всех ответов CFProxy");
     }
     #[test]
+    fn socks_and_worker_use_distinct_media_addresses() {
+        for dc in 1..=5 {
+            let chat = dc_address(dc, false).unwrap();
+            let media = dc_address(dc, true).unwrap();
+            assert_ne!(chat, media);
+            let path = tg_ws_proxy_rs::ws_client::cf_worker_path(&media.to_string(), dc, true);
+            assert_eq!(path, format!("/apiws?dst={media}&dc={dc}&media=1"));
+        }
+        assert!(dc_address(203, true).is_none());
+    }
+
+    #[test]
     fn only_a_matching_complete_res_pq_counts() {
         let mut d = vec![0; 76];
         d[8] = 5;

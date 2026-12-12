@@ -60,6 +60,7 @@ try {
         if (($routes.dc -join ',') -ne '1,2,3,4,5,203') {throw 'Wrong DC map'}
         if ($routes | Where-Object { $_.stage -notin @('ok','timeout','invalid','unavailable') }) {throw 'Invalid stage'}
         if ($routes | Where-Object { $_.stage -eq 'ok' -and $_.via -notin @('CFProxy','HTTP/2','Прямой TCP') }) {throw 'Неожиданный маршрут Telegram'}
+        if ($routes | Where-Object { $_.via -eq 'HTTP/2' -and (-not $media -or $_.dc -eq 203) }) {throw 'HTTP/2 выбран вне медиа DC1–DC5'}
         Write-Host "Telegram DC1-5,203 via=$($routes.via -join ',') media=$media states=$($routes.stage -join ',') ms=$($routes.ms -join ',')"
     }
     & $svc --telegram-off | Out-Null
