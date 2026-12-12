@@ -1,81 +1,1358 @@
 'use strict';
-const $=id=>document.getElementById(id);
-const invoke=(name,args)=>window.__TAURI__.core.invoke(name,args);
-const put=(id,v)=>{const s=String(v);if($(id).textContent!==s)$(id).textContent=s};
-let page='home',state,lock=false,toastTimer,rowsKey='';
-function toast(s){put('toast',s);$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,4600)}
-function theme(light){document.documentElement.classList.toggle('light',light);$('theme').lastElementChild.textContent=light?'Тёмная тема':'Светлая тема';localStorage.setItem('light',light?'1':'0')}
-theme(localStorage.getItem('light')==='1');
-$('theme').onclick=()=>theme(!document.documentElement.classList.contains('light'));
-for(const button of document.querySelectorAll('nav button')){
- button.onclick=()=>{
-  $(page).hidden=true;page=button.dataset.page;$(page).hidden=false;
-  document.querySelector('nav [aria-current]').removeAttribute('aria-current');button.setAttribute('aria-current','page');
-  document.querySelector('h1').textContent=button.childNodes[1].textContent.trim();
-  document.querySelector('main').scrollTop=0;rowsKey='';if(state)render(state);request();
- }
+// Windows bridge for the R2O panel. Keep UI navigation independent of IPC.
+const $ = (id) => document.getElementById(id);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const root = document.documentElement;
+const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
+const put = (id, text) => {
+  const node = typeof id === 'string' ? $(id) : id;
+  if (node.textContent !== String(text)) node.textContent = text;
+};
+function el(tag, cls = '', text) {
+  const n = document.createElement(tag);
+  n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
 }
-function item(a,b,cls='entry'){
- const row=document.createElement('div');row.className=cls;
- for(const [text,tag] of [[a,cls==='row'?'span':'b'],[b,cls==='row'?'b':'span']]){
- const el=document.createElement(tag);el.textContent=text;row.append(el)}
- return row;
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'nav-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
 }
-function entries(){
- const q=$('search').value.toLowerCase().trim(),s=state.service;
- const key=JSON.stringify([q,s.catalog]);if(rowsKey===key)return;rowsKey=key;
- const nodes=s.catalog.filter(({target:t})=>(t.host+t.endpoint).toLowerCase().includes(q)).map(({target:t,recipe,evidence,ms})=>
- item(t.host+'   ·   '+t.endpoint,[(t.transport===17?'QUIC':t.shape===7?'HTTP':'TLS'),recipe,evidence==='Application'?'Полный обмен':'Ответ протокола',ms+' мс',t.network===s.network?'Текущая сеть':'Другая сеть'].join('   ·   ')));
- $('entries').replaceChildren(...nodes);if(!nodes.length)put('entries',q?'Совпадений нет':'Здесь появятся подтверждённые решения.');
- $('clear').disabled=!s.catalog.length;
+function link(target, cls, text) {
+  const a = el('a', cls, text);
+  a.href = '#' + target;
+  return a;
 }
-$('search').oninput=entries;
-$('use_warp').onchange=()=>request($('use_warp').checked?'warp_on':'warp_off');
-const ms=n=>n==null?'—':n+' мс';
-function render(data){
- const s=data.service,m=s.stats;
- put('version','v'+data.version);put('count',s.catalog.length||'');
- if(data.connection&& !['ready','stopped'].includes(data.connection)){put('version','v'+data.version);put('service','Нет связи со службой');put('title','Статус недоступен');put('subtitle',data.connection==='denied'?'Нет доступа к службе R2W':'Не удалось получить данные');put('error',s.error);$('error').hidden=false;$('toggle').lastElementChild.textContent='Повторить';return}
- put('service',s.running?'Служба запущена':'Служба остановлена');$('service').classList.toggle('running',s.running);
- $('error').hidden=!s.error||(s.error==='Служба остановлена'&&!s.running);put('error',s.error);
- document.body.classList.toggle('on',s.enabled);
- put('title',s.enabled?(s.network?'Включено':'Ожидание сети'):s.desired?'Ошибка запуска':'Выключено');
- put('subtitle',s.enabled?(s.network?'R2W обрабатывает трафик компьютера':'Подбор продолжится после подключения'):'Трафик проходит без обработки R2W');
- $('toggle').lastElementChild.textContent=s.desired?'Выключить':'Включить';
- put('phase',!s.enabled?'Остановлен':m.active?'Проверяется потоков · '+m.active:'Ожидание подключений');
- put('applied',m.applied);put('cached','Из каталога · '+m.cached);
- put('protocol',m.protocol);put('application','Полный HTTP · '+m.application);put('last',ms(m.last_ms));
- put('times','Первый '+ms(m.cold_ms)+' / повтор '+ms(m.warm_ms));
- for(const [prefix,x,index] of [['svc',s,1],['ui',data,2]]){
-  put(prefix+'CPU',x.memory?x.cpu.toFixed(1)+' %':'—');put(prefix+'Ram',x.memory?(x.memory/1048576).toFixed(1)+' МиБ':'—');$('meter'+index).value=x.cpu;
- }
- if(page==='catalog')entries();
- if(page==='logs'){
-  $('details').replaceChildren(...[['TCP · получен SYN-ACK',m.connected],['TCP · подтверждено данных (ACK)',m.ack],['Протокол / полный HTTP',m.protocol+' / '+m.application],['Двусторонний RTP',m.voice],['DNS / Meta / заглушки',m.dns+' / '+m.meta+' / '+m.dns_blocked],['Тайм-ауты / ошибки возврата',m.timeouts+' / '+m.local_errors]].map(x=>item(...x,'row')));
-  $('events').replaceChildren(...s.log.map(x=>item(new Date(Number(x.split(' ')[0])*1000).toLocaleTimeString('ru-RU'),x.slice(x.indexOf(' ')))));
-  put('result',s.probe);$('probe').disabled=!s.enabled||s.probe==='Проверка…';$('export').disabled=!s.running;
- }
- if(page==='settings'){
-  for(const key of ['updates','autostart'])$(key).checked=data[key];
-  for(const key of ['dns','telegram']){$(key).checked=s[key];$(key).disabled=!s.running}
-  put('telegram_status',s.telegram_status||(s.telegram?'Запустится вместе с обработкой':'Для Telegram Desktop · 127.0.0.1, порт 11443'));
-  $('use_warp').checked=!!s.use_warp;$('use_warp').disabled=!s.running||(!s.use_warp&&!s.warp_available);
-  put('warp',s.warp||'Нет данных');put('update',data.update||'Ежедневно при работающем интерфейсе');
-  $('stop').disabled=!s.running;
- }
+function row(title, value) {
+  const r = el('div', 'pair');
+  r.append(el('span', '', title), el('strong', '', value));
+  return r;
 }
-async function request(op='status'){
- if(lock){if(op!=='status')setTimeout(()=>request(op),100);return}
- lock=true;if(op!=='status')$('toggle').disabled=true;
- try{state=await invoke('control',{op});render(state)}catch(e){toast(e)}
- finally{lock=false;$('toggle').disabled=!state}
+function rows(id, values) {
+  const node = typeof id === 'string' ? $(id) : id;
+  const key = JSON.stringify(values);
+  if (node._key !== key) {
+    node._key = key;
+    node.replaceChildren(...values.map((a) => row(...a)));
+  }
 }
-$('toggle').onclick=()=>request(state.connection&& !['ready','stopped'].includes(state.connection)?'status':state.service.desired?'disable':'enable');
-for(const key of ['stop','probe'])$(key).onclick=()=>request(key);
-for(const key of ['dns','telegram'])$(key).onchange=()=>request(key+($(key).checked?'_on':'_off'));
-for(const key of ['autostart','updates'])$(key).onchange=async()=>{try{await invoke('preference',{name:key,on:$(key).checked})}catch(e){toast(e)}request()};
-$('clear').onclick=()=>$('dialog').showModal();
-$('dialog').onclose=()=>{if($('dialog').returnValue==='yes')request('clear');$('dialog').returnValue=''};
-$('export').onclick=async()=>{try{toast('Сохранено в '+await invoke('export'))}catch(e){toast(e)}};
-$('upgrade').onclick=async()=>{try{await invoke('upgrade');request()}catch(e){toast(e)}};
-request();setInterval(()=>{if(!document.hidden)request()},1800);
+const fmt = new Intl.NumberFormat('ru-RU');
+const num = (n) => (n == null ? '—' : fmt.format(Math.round(n)));
+const ms = (n) => (n == null ? '—' : num(n) + ' мс');
+const pct = (n) => (n == null ? '—' : n.toFixed(1) + ' %');
+const mb = (n) => (!n ? '—' : (n / 1048576).toFixed(1) + ' МиБ');
+const time = (t) => new Date(t * 1000).toLocaleTimeString('ru-RU');
+const protocol = (t) => (t.transport === 17 ? 'QUIC' : t.shape === 7 ? 'HTTP' : 'TLS');
+const ip = (t) => (t.endpoint.startsWith('[') ? 'IPv6' : 'IPv4');
+const family = (t) => t.host.replace(/\.$/, '').split('.').slice(-2).join('.');
+const evidence = (r) => (r.evidence === 'Application' ? 'Полный HTTP' : 'Ответ протокола');
+const stages = {
+  reset: 'Сброс TCP',
+  pending: 'Ожидание ответа',
+  ACK: 'Получен ACK',
+  protocol: 'Ответ протокола',
+  application: 'Полный HTTP',
+  timeout: 'Тайм-аут',
+};
+const desc = {
+  Direct: 'Прямое соединение',
+  Middle: 'Разделение по середине SNI',
+  Reverse: 'Обратный порядок',
+  Header: 'Разделение заголовка',
+  QuicSplit: 'Разделение QUIC',
+};
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+const motion = () => !reduce.matches && !root.classList.contains('still') && !document.hidden;
+const fx = window.R2oPanelMotion;
+const saves = (key, val) => localStorage.setItem(key, JSON.stringify(val));
+function read(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+let state,
+  service = {},
+  stats = {},
+  ready = false,
+  blocked = true,
+  screen = 'now',
+  registry = [],
+  selected = 'plans';
+let busy = false,
+  toastTimer,
+  navTween,
+  screenTween,
+  pollTimer;
+function toast(text) {
+  put('toast', text);
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 4300);
+}
+function ask(title, note, yes, accept) {
+  const dlg = $('ask');
+  put('question', title);
+  put('warning', note);
+  put('yes', yes);
+  dlg.returnValue = '';
+  dlg.onclose = () => {
+    if (dlg.returnValue === 'yes') accept();
+  };
+  dlg.showModal();
+}
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Скопировано');
+  } catch {
+    toast(text);
+  }
+}
+function settings() {
+  const light = !!read('light', false),
+    compact = read('compact', false);
+  root.classList.toggle('light', light);
+  root.classList.toggle('compact', compact);
+  root.classList.toggle('still', !read('motion', true));
+  $('light').checked = light;
+  $('motion').checked = read('motion', true);
+  $('compact').checked = compact;
+  put($('theme').lastElementChild, light ? 'Тёмная тема' : 'Светлая тема');
+  $('fold').setAttribute('aria-label', compact ? 'Развернуть меню' : 'Свернуть меню');
+  if (!motion()) {
+    fx.reset();
+    navTween?.progress(1);
+    screenTween?.progress(1);
+  }
+}
+function setMode(key, val) {
+  saves(key, val);
+  if (key === 'light' && motion() && document.startViewTransition) document.startViewTransition(settings);
+  else settings();
+}
+settings();
+$('fold').onclick = () => setMode('compact', !$('compact').checked);
+$('theme').onclick = () => setMode('light', !$('light').checked);
+for (const k of ['light', 'compact', 'motion']) $(k).onchange = () => setMode(k, $(k).checked);
+reduce.addEventListener('change', settings);
+const nav = all('.index a[data-nav]'),
+  screens = all('[data-screen]');
+// Adapted from R2O showScreen / animateScreen. The rail capsule moves in place.
+function show(id, first = false) {
+  const next = $(id),
+    item = nav.find((a) => a.dataset.nav === id);
+  if (!item || !next) return;
+  navTween?.progress(1);
+  screenTween?.progress(1);
+  const old = nav.find((a) => a.hasAttribute('aria-current'));
+  const box = old.getBoundingClientRect();
+  if (screen === 'live' && id !== 'live') frozen = null;
+  screen = id;
+  screens.forEach((n) => (n.hidden = n !== next));
+  old.removeAttribute('aria-current');
+  item.setAttribute('aria-current', 'page');
+  put('screen-kicker', next.dataset.kicker);
+  put('screen-title', next.dataset.title);
+  window.scrollTo(0, 0);
+  if (state) renderPage();
+  if (!motion() || (!first && old === item)) return;
+  fx.enter(next);
+  const dest = item.getBoundingClientRect();
+  item.setAttribute('data-nav-motion', '');
+  navTween = gsap.fromTo(
+    item,
+    { '--motion-y': box.top - dest.top + 'px' },
+    {
+      '--motion-y': '0px',
+      duration: 0.4,
+      ease: 'power3.out',
+      onComplete: () => item.removeAttribute('data-nav-motion'),
+    },
+  );
+  const parts = [
+    ...next.querySelectorAll(
+      ':scope > .screen-head,:scope > .card,:scope > .status-panel,.shortcuts > a,.quick > a,.overview-grid > .card,.release-hero,.release-card,.auto-card,.context-bar',
+    ),
+  ];
+  screenTween = gsap
+    .timeline({ defaults: { ease: 'power3.out', clearProps: 'transform,opacity,visibility' } })
+    .fromTo(next, { opacity: 0.55, y: 4 }, { opacity: 1, y: 0, duration: 0.23 }, 0);
+  if (parts.length)
+    screenTween.fromTo(
+      parts,
+      { opacity: 0, y: 13 },
+      { opacity: 1, y: 0, duration: 0.43, stagger: { amount: 0.17 } },
+      0,
+    );
+}
+function jump(id) {
+  if (id.startsWith('experience-')) {
+    selectTab(id.slice(11));
+    id = 'recipes-heading';
+  }
+  if (id === 'recipes-heading') $('discovery-recipes').open = true;
+  const node = $(id);
+  if (!node) return;
+  node.scrollIntoView({ block: 'start', behavior: motion() ? 'smooth' : 'instant' });
+  if (motion()) gsap.fromTo(node, { opacity: 0.35 }, { opacity: 1, duration: 0.5, clearProps: 'opacity' });
+}
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#"]');
+  if (!a) return;
+  const id = a.hash.slice(1);
+  if (id === 'app') return;
+  e.preventDefault();
+  if (a.dataset.memoryProcess != null) $('process').value = a.dataset.memoryProcess || 'total';
+  if ($(id)?.dataset.screen) show(id);
+  else {
+    if (screen !== 'boxes') show('boxes');
+    jump(id);
+  }
+  if (a.dataset.memoryProcess != null) $('chart').closest('section').scrollIntoView({ block: 'center' });
+});
+function detailsMotion(e) {
+  const node = e.target;
+  if (!node.open || node.tagName !== 'DETAILS' || !motion()) return;
+  const parts = [...node.children].slice(1, 9);
+  if (parts.length)
+    gsap.fromTo(
+      parts,
+      { y: -6, opacity: 0 },
+      {
+        y: 0,
+        opacity: 1,
+        stagger: 0.018,
+        duration: 0.29,
+        ease: 'power2.out',
+        clearProps: 'opacity,transform',
+      },
+    );
+}
+document.addEventListener('toggle', detailsMotion, true);
+function count(node, n, format = num) {
+  if (!node.firstChild) node.append('—');
+  fx.countTo(node, n ?? null, format, !motion());
+}
+const categories = [
+  ['families-title', 'families', 'Семейства'],
+  ['boxes-list-title', 'boxes', 'Коробки'],
+  ['experience-plans', 'controller', 'Планы'],
+  ['experience-bindings', 'datapath', 'Привязки'],
+];
+const components = [
+  ['svc', 'Служба', 'datapath'],
+  ['ui', 'Интерфейс', 'panel'],
+  ['web', 'WebView2', 'controller'],
+];
+const metrics = [
+  ['packets', 'Пакеты'],
+  ['applied', 'Применено'],
+  ['cached', 'Из каталога'],
+  ['protocol', 'Ответы'],
+  ['application', 'Полный HTTP'],
+  ['last_ms', 'Отклик'],
+];
+const services = [
+  ['telegram', 'telegram', 'Telegram'],
+  ['warp', 'warp', 'WARP'],
+  ['dns-page', 'dns', 'DNS и Meta'],
+];
+function setup() {
+  for (const [id, glyph, label] of categories) {
+    const a = link(id, 'shortcut');
+    a.append(icon(glyph), el('span', '', label), el('b', '', '—'), icon('arrow'));
+    $('shortcuts').append(a);
+  }
+  for (const [id, glyph, label] of services) {
+    const a = link(id, 'service-card');
+    const copy = el('div');
+    copy.append(el('strong', '', label), el('small'));
+    a.append(icon(glyph), copy, el('span', 'lamp'));
+    $('overview-services').append(a);
+  }
+  for (const [key, label] of metrics) {
+    const a = link(key === 'cached' ? 'boxes' : 'diagnostics', 'metric-card');
+    const v = el('strong', 'metric-value', '—');
+    v.id = 'metric-' + key;
+    a.append(el('span', 'metric-label', label), v);
+    $('overview-metrics').append(a);
+  }
+  for (let i = 0; i < 24; i++) {
+    const slot = el('span', 'discovery-slot');
+    slot.append(el('span', 'discovery-slot-fill'));
+    $('discovery-slots').append(slot);
+  }
+  for (const [key, label, glyph] of components) {
+    const li = el('li', 'memory-component'),
+      a = link('diagnostics', 'memory-component-link');
+    a.dataset.memoryProcess = key;
+    li.dataset.memory = glyph;
+    const mark = el('span', 'memory-component-icon');
+    mark.append(icon(glyph));
+    const track = el('span', 'memory-track');
+    track.append(el('span', 'memory-fill'));
+    a.append(
+      mark,
+      el('span', 'memory-component-name', label),
+      el('small', 'mem-cpu'),
+      el('span', 'memory-component-value'),
+      track,
+    );
+    li.append(a);
+    $('memory-components').append(li);
+    const segment = el('span', 'memory-segment');
+    segment.dataset.memory = glyph;
+    $('memory-stack').append(segment);
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 420 140');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  for (let i = 0; i < 19; i++) {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute(
+      'd',
+      'M-10 ' +
+        (85 + i * 3) +
+        ' C115 ' +
+        (200 - i * 3) +
+        ' 155 ' +
+        (20 + i * 8) +
+        ' 232 ' +
+        (87 + i * 1.6) +
+        ' S325 ' +
+        (5 + i * 6) +
+        ' 440 ' +
+        (55 + i * 5),
+    );
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', i < 10 ? 'var(--acc)' : 'var(--amber)');
+    path.setAttribute('opacity', 0.15 + (i % 3) * 0.065);
+    svg.append(path);
+    if (i % 5 === 1) {
+      const trail = path.cloneNode();
+      trail.setAttribute('class', 'tracer');
+      trail.style.animationDelay = -i * 0.59 + 's';
+      svg.append(trail);
+    }
+  }
+  document.querySelector('.wave').append(svg);
+}
+setup();
+function resources() {
+  const web = state.resources?.web || {};
+  const data = [ready ? service : {}, state, web];
+  const memory = data.reduce((sum, p) => sum + (p.memory || 0), 0);
+  const cpu = data.some((p) => p.cpu != null) ? data.reduce((sum, p) => sum + (p.cpu || 0), 0) : null;
+  return { data, memory, cpu, partial: web.read !== web.count || !web.memory };
+}
+function memoryPanel() {
+  const { data, memory, cpu, partial } = resources();
+  let offset = 0;
+  count($('memory-total-value'), memory, mb);
+  put('memory-note', partial ? 'Доступные рабочие наборы' : 'С учётом WebView2');
+  put('discovery-cpu-core', (partial ? '≥ ' : '') + pct(cpu));
+  const system = state.resources?.system;
+  put('discovery-cpu-value', pct(system));
+  $('discovery-cpu-fill').style.transform = 'scaleX(' + (system || 0) / 100 + ')';
+  data.forEach((v, i) => {
+    const li = $('memory-components').children[i],
+      bar = $('memory-stack').children[i];
+    const share = memory ? (v.memory || 0) / memory : 0;
+    li.dataset.state = v.memory ? 'running' : 'unknown';
+    put(li.querySelector('.mem-cpu'), 'CPU ' + pct(v.cpu));
+    count(li.querySelector('.memory-component-value'), v.memory, mb);
+    li.style.setProperty('--memory-share', share);
+    bar.style.setProperty('--memory-share', share);
+    bar.style.setProperty('--memory-offset', offset * 100 + '%');
+    offset += share;
+    if (i === 2) li.title = 'Измерено процессов WebView2 · ' + num(v.read) + ' / ' + num(v.count);
+  });
+}
+function grouped(rows, fn) {
+  const map = new Map();
+  for (const r of rows) {
+    const key = fn(r);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(r);
+  }
+  return map;
+}
+const planKey = (r) => r.box + ' · ' + r.recipe;
+const resultNote = (r) =>
+  [protocol(r), r.recipe, r.warm ? 'Из каталога' : 'Первый замер', ms(r.ms)].join(' · ');
+function flowCard(r) {
+  const node = el('div', 'live-item');
+  node.dataset.stage = r.stage;
+  const title = el('div', 'live-title');
+  title.append(el('strong', '', r.host), el('span', '', stages[r.stage]));
+  const steps = el('div', 'progress-track');
+  const labels = [
+    protocol(r),
+    r.recipe,
+    r.transport === 17 ? 'QUIC' : r.stage === 'ACK' ? 'ACK' : 'Ответ',
+    ms(r.ms),
+  ];
+  labels.forEach((label, i) => {
+    const step = el('span', '', label);
+    if (i < 2 || ['application', 'protocol'].includes(r.stage) || (i === 2 && r.acked))
+      step.className = 'done';
+    else if (['timeout', 'reset'].includes(r.stage)) step.className = 'lost';
+    else if (i === 2 || r.stage === 'ACK') step.className = 'waiting';
+    steps.append(step);
+  });
+  node.append(title, el('small', '', r.endpoint + ' · ' + (r.warm ? 'Из каталога' : 'Новый замер')), steps);
+  return node;
+}
+function searches() {
+  const live = service.activity || [],
+    recent = service.outcomes || [];
+  const items = (live.length ? live : recent).slice(0, 1);
+  const root = $('searches'),
+    key = JSON.stringify(items) + ready + service.enabled;
+  put(
+    'workload-meta',
+    !ready
+      ? '—'
+      : live.length
+        ? num(stats.active) + ' в работе'
+        : recent.length
+          ? 'Все результаты'
+          : 'Все поиски',
+  );
+  if (root._key === key) return;
+  root._key = key;
+  const old = new Map([...root.children].map((c) => [c._key, c]));
+  const nodes = items.map((r) => {
+    const key = [r.id, r.host, r.endpoint, r.recipe, r.stage].join('/');
+    const found = old.get(key);
+    if (found) {
+      old.delete(key);
+      put(found.querySelector('.progress-track span:last-child'), ms(r.ms));
+      return found;
+    }
+    const n = flowCard(r);
+    n._key = key;
+    return n;
+  });
+  const fresh = nodes.filter((n) => !n.isConnected);
+  if (fresh.length || old.size) root.replaceChildren(...nodes);
+  if (!items.length) {
+    const empty = el('div', 'waiting-search');
+    empty.append(
+      icon('search'),
+      el(
+        'span',
+        '',
+        !ready
+          ? 'Нет данных службы'
+          : service.enabled
+            ? 'Ожидаем подключения приложений'
+            : 'После включения здесь появятся активные замеры.',
+      ),
+    );
+    root.append(empty);
+  } else if (motion() && fresh.length)
+    gsap.from(fresh.slice(0, 4), {
+      x: -7,
+      opacity: 0.2,
+      duration: 0.35,
+      stagger: 0.04,
+      clearProps: 'transform,opacity',
+    });
+}
+let frozen = null;
+function livePage() {
+  if (!ready || !service.enabled || frozen?.network !== service.network) frozen = null;
+  const data = frozen || service;
+  $('freeze').disabled = !service.enabled;
+  $('freeze').setAttribute('aria-pressed', !!frozen);
+  put('freeze', frozen ? 'Продолжить показ' : 'Пауза отображения');
+  const q = $('search-live').value.toLowerCase().trim(),
+    mode = $('search-type').value;
+  const match = (r) =>
+    (!mode || r.warm === (mode === 'warm')) &&
+    [r.host, r.endpoint, r.recipe, stages[r.stage]].join(' ').toLowerCase().includes(q);
+  const items = (data.activity || []).filter(match);
+  put(
+    'live-total',
+    ready ? 'Показано ' + items.length + ' из ' + num(data.stats.active) + (frozen ? ' · Пауза' : '') : '—',
+  );
+  const draw = (id, records, note) => {
+    const parent = $(id),
+      key = JSON.stringify(records) + note + ready;
+    if (parent._key === key) return;
+    parent._key = key;
+    const before = new Map([...parent.children].map((n) => [n.dataset.id, n]));
+    const nodes = records.map((r) => {
+      const id = String(r.id),
+        prior = before.get(id);
+      if (prior && prior.dataset.stage === r.stage) {
+        put(prior.querySelector('.progress-track span:last-child'), ms(r.ms));
+        return prior;
+      }
+      const node = el('details', 'flow-detail');
+      node.dataset.id = id;
+      node.dataset.stage = r.stage;
+      const title = el('summary');
+      title.append(flowCard(r));
+      node.append(title);
+      node.append(
+        row('Замер', '#' + id + ' · ' + time(r.at)),
+        row('Попытка', num(r.attempt)),
+        row('Данные подтверждены ACK', r.transport === 17 ? 'Не применяется' : r.acked ? 'Да' : 'Нет'),
+        row('План', desc[r.recipe]),
+        planSpec(r.recipe),
+      );
+      return node;
+    });
+    if (!nodes.length) list(id, [], note);
+    else {
+      [...parent.children].forEach((n) => {
+        if (!nodes.includes(n)) n.remove();
+      });
+      nodes.forEach((node, i) => {
+        if (parent.children[i] !== node) {
+          parent.insertBefore(node, parent.children[i] || null);
+          if (motion() && i < 6)
+            gsap.from(node, { y: -6, opacity: 0.2, duration: 0.32, clearProps: 'transform,opacity' });
+        }
+      });
+    }
+  };
+  draw(
+    'active-flows',
+    items,
+    service.enabled
+      ? q || mode
+        ? 'Нет совпадений'
+        : 'Ожидание нового подключения'
+      : 'Включите обработку трафика.',
+  );
+  draw('completed-flows', (data.outcomes || []).filter(match), 'Завершённых замеров нет.');
+}
+$('search-live').oninput = $('search-type').onchange = livePage;
+$('freeze').onclick = () => {
+  frozen = frozen ? null : service;
+  livePage();
+};
+function overview() {
+  const s = service,
+    m = stats;
+  const active = ready ? m.active : null;
+  const title = blocked
+    ? 'Нет связи со службой'
+    : !s.running
+      ? 'Служба остановлена'
+      : !s.enabled
+        ? s.desired
+          ? 'Ошибка запуска'
+          : 'Выключено'
+        : !s.network
+          ? 'Ожидание сети'
+          : active
+            ? 'Идёт подбор'
+            : 'Обработка включена';
+  if ($('now-title').textContent !== title) {
+    put('now-title', title);
+    fx.reveal($('now-title'), true);
+  }
+  put(
+    'now-lede',
+    blocked
+      ? help[state.connection] || help.unavailable
+      : !s.running
+        ? 'Нажмите «Включить» для запуска службы.'
+        : !s.enabled
+          ? s.desired
+            ? 'Подробности в диагностике.'
+            : 'Трафик проходит без обработки R2W.'
+          : !s.network
+            ? 'Подбор продолжится после подключения.'
+            : active
+              ? 'Проверяем соединения приложений.'
+              : 'Ожидаем новые подключения.',
+  );
+  $('status-panel').dataset.tone = blocked || (s.error && ready) ? 'bad' : s.enabled ? 'ok' : 'idle';
+  const total = s.capacity || 0;
+  const slotText = num(active) + (total ? ' / ' + num(total) : '');
+  put('discovery-capacity-status', slotText);
+  $('discovery-slots').setAttribute('aria-label', 'Активные замеры · ' + slotText);
+  const occupied = active > 0 && total ? Math.ceil((24 * active) / total) : 0;
+  [...$('discovery-slots').children].forEach((e, i) =>
+    e.style.setProperty('--slot-fill', i < occupied ? 1 : 0),
+  );
+  put('discovery-cpu-reserve', ms(m.cold_ms) + ' / ' + ms(m.warm_ms));
+  for (const [key] of metrics) count($('metric-' + key), ready ? m[key] : null, key === 'last_ms' ? ms : num);
+  memoryPanel();
+  const values = [
+    grouped(registry, (r) => family(r.target)).size,
+    grouped(registry, (r) => r.box).size,
+    grouped(registry, planKey).size,
+    registry.length,
+  ];
+  [...$('shortcuts').children].forEach((a, i) => count(a.querySelector('b'), ready ? values[i] : null));
+  const tg = s.telegram_status?.startsWith('SOCKS5 ·');
+  const names = [
+    tg ? 'Порт 11443' : s.telegram ? 'Ожидание' : 'Выключен',
+    s.use_warp && s.warp_available ? 'Для Telegram' : s.warp_available ? 'Доступен' : 'Недоступен',
+    s.dns && s.enabled ? 'Наблюдение' : s.dns ? 'Ожидание' : 'Выключено',
+  ];
+  [...$('overview-services').children].forEach((a, i) => {
+    put(a.querySelector('small'), ready ? names[i] : 'Нет данных');
+    a.querySelector('.lamp').dataset.tone =
+      ready && [tg, s.warp_available, s.enabled && s.dns][i] ? 'ok' : 'idle';
+  });
+  searches();
+  rows('overview-catalog', [
+    ['Доменов', ready ? num(grouped(registry, (r) => r.target.host).size) : '—'],
+    ['Текущая сеть', ready ? num(registry.filter((r) => r.target.network === s.network).length) : '—'],
+    ['Отклик', ms(m.last_ms)],
+  ]);
+  const ips = new Set(registry.map((r) => r.target.endpoint.replace(/:\d+$/, '')));
+  put('ip-count', ready ? num(ips.size) : '—');
+  put('ips', [...ips].join(' · '));
+  put('dns-summary', ready ? names[2] : '—');
+  rows('dns-mini', dnsRows());
+}
+
+// Expand the currently inspected branch only. Preserve open cards across IPC polls.
+function fold(key, title, subtitle, meta, glyph, body) {
+  const n = el('details', 'box-card disclosure');
+  n.dataset.key = key;
+  const summary = el('summary', 'box-head'),
+    copy = el('div');
+  copy.append(el('strong', '', title), el('small', '', subtitle));
+  summary.append(icon(glyph), copy, el('span', 'mono', meta), icon('chevron'));
+  n.append(summary);
+  const fill = () => {
+    if (n.open && n.children.length === 1) {
+      const block = el('div', 'box-content');
+      body(block);
+      n.append(block);
+    }
+  };
+  n.addEventListener('toggle', fill);
+  if (openKeys.has(key)) {
+    n.open = true;
+    fill();
+  }
+  return n;
+}
+let openKeys = new Set(),
+  lastCatalog = '',
+  lastResults = '';
+const tabs = ['plans', 'history', 'bindings'];
+function selectTab(name) {
+  if (!tabs.includes(name)) return;
+  selected = name;
+  for (const key of tabs) {
+    const is = key === name,
+      b = $('experience-tab-' + key);
+    b.setAttribute('aria-selected', is);
+    b.tabIndex = is ? 0 : -1;
+    $('experience-panel-' + key).hidden = !is;
+  }
+  const panel = $('experience-panel-' + name);
+  if (motion())
+    gsap.fromTo(
+      panel,
+      { opacity: 0, y: 6 },
+      { opacity: 1, y: 0, duration: 0.32, clearProps: 'opacity,transform' },
+    );
+}
+tabs.forEach((key, i) => {
+  const b = $('experience-tab-' + key);
+  b.onclick = () => selectTab(key);
+  b.onkeydown = (e) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    selectTab(tabs[(i + (e.key === 'ArrowRight' ? 1 : 2)) % 3]);
+    $('experience-tab-' + selected).focus();
+  };
+});
+function binding(r) {
+  const t = r.target,
+    node = el('div', 'binding');
+  const top = el('div', 'live-title');
+  top.append(el('strong', '', t.host), el('span', '', evidence(r)));
+  const endpoint = el('code', '', t.endpoint + ' · ' + protocol(t) + ' · ' + ms(r.ms));
+  node.append(
+    top,
+    endpoint,
+    el(
+      'small',
+      '',
+      [
+        t.network === service.network ? 'Текущая сеть' : 'Другая сеть',
+        'Интерфейс ' + t.interface,
+        ip(t),
+        'Профиль ' + t.profile,
+        t.prefix ? 'Префикс' : 'Целиком',
+        r.recipe,
+        new Date(r.at * 1000).toLocaleString('ru-RU'),
+      ].join(' · '),
+    ),
+  );
+  return node;
+}
+function planSpec(recipe) {
+  const data = state.catalog?.plans?.find((x) => x.name === recipe);
+  const node = el('pre', 'spec', data?.body || recipe);
+  return node;
+}
+function planCard(rows, key) {
+  const r = rows[0],
+    hosts = new Set(rows.map((r) => r.target.host));
+  return fold(
+    key,
+    r.recipe + ' · ' + desc[r.recipe],
+    r.box + ' · ' + protocol(r.target) + ' · ' + ip(r.target),
+    'Целей · ' + rows.length,
+    'controller',
+    (block) => {
+      block.append(
+        planSpec(r.recipe),
+        row('Имен', num(hosts.size)),
+        row('Полный обмен', num(rows.filter((r) => r.evidence === 'Application').length)),
+        row('Последний ответ', ms(r.ms)),
+        ...rows.map(binding),
+      );
+    },
+  );
+}
+function list(id, nodes, label = 'Ожидаем первое подтверждение клиента.') {
+  $(id).replaceChildren(
+    ...(nodes.length ? nodes : [el('p', 'empty', ready ? label : 'Данные службы недоступны.')]),
+  );
+}
+function catalog() {
+  const q = $('filter').value.toLowerCase().trim(),
+    scope = $('scope').value,
+    transport = $('transport').value;
+  const history = service.outcomes || [];
+  const inScope = (t) =>
+    (!scope || !t.network || t.network === service.network) && (!transport || protocol(t) === transport);
+  const matches = (t, recipe, box = '') =>
+    inScope(t) &&
+    [t.host, t.endpoint, recipe, desc[recipe], box, protocol(t), ip(t)].join(' ').toLowerCase().includes(q);
+  const key = JSON.stringify([q, scope, transport, registry, service.network, ready, state.catalog?.plans]);
+  const historyKey = JSON.stringify([q, scope, transport, history, ready]);
+  if (historyKey !== lastResults) {
+    lastResults = historyKey;
+    const entries = history.filter((r) => matches(r, r.recipe));
+    put('experience-count-history', ready ? entries.length : '—');
+    list(
+      'experience-panel-history',
+      entries.map(flowCard),
+      'Здесь появятся последние 80 исходов подбора для этой сети.',
+    );
+  }
+  if (key === lastCatalog) return;
+  lastCatalog = key;
+  openKeys = new Set(all('#boxes details[open][data-key]').map((n) => n.dataset.key));
+  const rows = registry.filter((r) => matches(r.target, r.recipe, r.box));
+  const groups = grouped(rows, (r) => family(r.target)),
+    boxes = grouped(rows, (r) => r.box),
+    plans = grouped(rows, planKey);
+  const counts = { family: groups.size, box: boxes.size, plan: plans.size, binding: rows.length };
+  for (const [k, v] of Object.entries(counts)) put('catalog-' + k + '-count', ready ? num(v) : '—');
+  put('catalog-status', ready ? 'WinDivert · до 7 суток' : 'Нет данных');
+  put('filter-count', ready ? rows.length + ' из ' + registry.length : '—');
+  put('families-meta', ready ? num(groups.size) : '—');
+  $('filter-clear').hidden = !q;
+  $('clear').disabled = !ready || !registry.length;
+  const empty = registry.length
+    ? 'По заданным условиям ничего нет.'
+    : 'Подтверждённые цели появятся после первых подключений.';
+  list(
+    'families-body',
+    [...groups].map(([host, items]) =>
+      fold(
+        'family' + host,
+        host,
+        [...new Set(items.map((r) => protocol(r.target)))].join(' · '),
+        'Целей · ' + items.length,
+        'families',
+        (body) => body.append(...items.map(binding)),
+      ),
+    ),
+    empty,
+  );
+  list(
+    'boxes-body',
+    [...boxes].map(([id, items]) => {
+      const t = items[0].target,
+        p = grouped(items, (r) => r.recipe);
+      return fold(
+        id,
+        id,
+        [
+          ip(t),
+          protocol(t),
+          'Профиль ' + t.profile,
+          t.network === service.network ? 'Текущая сеть' : 'Другая сеть',
+        ].join(' · '),
+        'Планы ' + p.size + ' · Цели ' + items.length,
+        'boxes',
+        (body) => {
+          body.append(
+            row(
+              'Контекст',
+              t.network.slice(0, 12) + ' · Интерфейс ' + t.interface + ' · WinDivert ' + t.backend,
+            ),
+            row('Форма запроса', t.shape + (t.prefix ? ' · префикс' : '')),
+            row('Подтверждения', [...new Set(items.map(evidence))].join(' · ')),
+            ...[...p.values()].map((v) => planCard(v, 'in' + planKey(v[0]))),
+          );
+        },
+      );
+    }),
+    empty,
+  );
+  put('experience-count-plans', ready ? plans.size : '—');
+  put('experience-count-bindings', ready ? rows.length : '—');
+  $('recipes-list').hidden = false;
+  put(
+    'recipes-summary',
+    ready
+      ? 'Подтверждённые планы, исходы текущего сеанса и точные привязки к целям.'
+      : 'Нет данных от службы.',
+  );
+  list(
+    'experience-panel-plans',
+    [...plans].map(([id, v]) => planCard(v, 'plan' + id)),
+    empty,
+  );
+  list('experience-panel-bindings', rows.map(binding), empty);
+  const supported = state.catalog?.plans || [];
+  list(
+    'library',
+    supported.map((p) =>
+      fold('spec' + p.name, p.name, desc[p.name], 'WinDivert', 'controller', (b) =>
+        b.append(planSpec(p.name)),
+      ),
+    ),
+  );
+}
+for (const id of ['scope', 'transport', 'filter']) $(id).oninput = catalog;
+$('filter-clear').onclick = () => {
+  $('filter').value = '';
+  catalog();
+  $('filter').focus();
+};
+$('clear').onclick = () =>
+  ask(
+    'Очистить подобранное?',
+    'Будут удалены привязки всех сетей, предыдущие результаты и счётчики. Подбор начнётся заново.',
+    'Очистить',
+    () => request('clear'),
+  );
+
+const palette = $('command'),
+  search = $('command-input');
+let cursor = 0,
+  options = [];
+function highlight(i) {
+  if (!options.length) return;
+  cursor = (i + options.length) % options.length;
+  [...$('command-list').children].forEach((n, j) => n.setAttribute('aria-selected', j === cursor));
+  $('command-list').children[cursor]?.scrollIntoView({ block: 'nearest' });
+  search.setAttribute('aria-activedescendant', 'option-' + cursor);
+}
+function commandList() {
+  const q = search.value.toLowerCase().trim(),
+    seen = new Set();
+  options = [
+    ...nav.map((a) => [a.dataset.nav, $(a.dataset.nav).dataset.title, $(a.dataset.nav).dataset.kicker]),
+    ...categories.map(([id, , name]) => [id, name, 'Каталог']),
+    ['experience-history', 'История', 'Подбор'],
+    ...registry.map((r) => [
+      'boxes',
+      r.target.host,
+      [r.target.endpoint, r.box, r.recipe].join(' · '),
+      r.target.host,
+    ]),
+  ];
+  options = options
+    .filter(([, a, b]) => {
+      const id = a + b;
+      if (seen.has(id) || !id.toLowerCase().includes(q)) return false;
+      seen.add(id);
+      return true;
+    })
+    .slice(0, 60);
+  $('command-empty').hidden = !!options.length;
+  $('command-list').replaceChildren(
+    ...options.map(([, title, desc], i) => {
+      const li = el('li', 'command-item');
+      li.id = 'option-' + i;
+      li.setAttribute('role', 'option');
+      const copy = el('span', 'command-item-copy');
+      copy.append(el('strong', '', title), el('small', '', desc));
+      li.append(icon('search'), copy, icon('arrow'));
+      li.onclick = () => choose(i);
+      li.onmouseenter = () => highlight(i);
+      return li;
+    }),
+  );
+  highlight(0);
+}
+function choose(i) {
+  if (!options[i]) return;
+  palette.close();
+  const [id, , , host] = options[i];
+  if (host) {
+    $('filter').value = host;
+    $('transport').value = '';
+    $('scope').value = '';
+  }
+  if ($(id)?.dataset.screen) show(id);
+  else {
+    show('boxes');
+    jump(id);
+  }
+  if (host) {
+    const group = $('families-body').querySelector('details');
+    if (group) group.open = true;
+  }
+}
+function openSearch() {
+  if (document.querySelector('dialog[open]')) return;
+  palette.showModal();
+  search.value = '';
+  commandList();
+  search.focus();
+}
+$('command-open').onclick = openSearch;
+document.querySelector('.brand').onclick = openSearch;
+search.oninput = commandList;
+search.onkeydown = (e) => {
+  if (e.key === 'Enter') choose(cursor);
+  if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    highlight(cursor + (e.key === 'ArrowDown' ? 1 : -1));
+  }
+};
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.code === 'KeyK') {
+    e.preventDefault();
+    openSearch();
+  }
+  if (
+    e.code === 'Slash' &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !document.querySelector('dialog[open]') &&
+    !e.target.matches('input,select,textarea')
+  ) {
+    e.preventDefault();
+    if (screen === 'boxes') $('filter').focus();
+    else openSearch();
+  }
+});
+function dnsRows() {
+  return [
+    ['Ответы DNS', num(stats.dns)],
+    ['IPv4 / IPv6', num(stats.dns_v4) + ' / ' + num(stats.dns_v6)],
+    ['Локальные и нулевые адреса', num(stats.dns_blocked)],
+  ];
+}
+function route(id, names, active) {
+  const box = $(id);
+  box.classList.toggle('flowing', active);
+  const key = names.join('/');
+  if (box._key === key) return;
+  box._key = key;
+  box.replaceChildren(
+    ...names.map(([glyph, label]) => {
+      const node = el('div', 'hop');
+      node.append(icon(glyph), el('span', '', label));
+      return node;
+    }),
+  );
+  if (motion() && box.getClientRects().length)
+    gsap.from(box.children, {
+      scale: 0.89,
+      opacity: 0.2,
+      stagger: 0.09,
+      duration: 0.42,
+      clearProps: 'transform,opacity',
+    });
+}
+const tgReady = () => !!service.telegram_status?.startsWith('SOCKS5 ·');
+function adapters() {
+  const s = service;
+  for (const k of ['dns', 'telegram-on', 'use_warp']) {
+    $(k).checked = !!s[k === 'telegram-on' ? 'telegram' : k];
+    $(k).disabled = !ready || (k === 'use_warp' && !s.use_warp && !s.warp_available);
+  }
+  const tg = tgReady();
+  put(
+    'telegram-status',
+    !ready
+      ? 'Нет данных службы'
+      : s.telegram_status || (s.telegram ? 'Ожидание запуска обработки' : 'Прокси выключен'),
+  );
+  $('copy-tg').disabled = !tg;
+  route(
+    'tg-flow',
+    [
+      ['panel', 'Telegram'],
+      ['telegram', 'SOCKS5'],
+      ...(s.use_warp ? [['warp', 'WARP']] : []),
+      ['datapath', 'Сеть'],
+    ],
+    tg,
+  );
+  route(
+    'warp-flow',
+    [
+      ['telegram', 'Прокси R2W'],
+      ['warp', 'WARP'],
+      ['datapath', 'Сеть'],
+    ],
+    tg && s.use_warp && s.warp_available,
+  );
+  rows('telegram-details', [
+    ['Локальный порт', tg ? 'Открыт' : '—'],
+    ['Маршрут', !ready ? '—' : s.use_warp ? 'WARP' : 'Напрямую'],
+    ['Обмен сообщениями', 'Нет измерений'],
+  ]);
+  rows('warp-details', [
+    ['Состояние клиента', s.warp || 'Нет данных'],
+    ['Маршрут Telegram', !ready ? '—' : s.use_warp ? (tg ? 'Через WARP' : 'Ожидание') : 'Напрямую'],
+  ]);
+  rows('dns-details', dnsRows());
+  rows('meta-details', [
+    ['Ответы Meta', num(stats.meta)],
+    ['Наблюдение', !ready ? '—' : s.dns && s.enabled ? 'Активно' : s.dns ? 'Ожидание' : 'Выключено'],
+  ]);
+}
+function updates() {
+  const status = state.update || 'Обновления ещё не проверялись';
+  put('update-state', status);
+  put('update-current', state.version);
+  $('update-auto').checked = state.updates;
+  const checking = status.startsWith('Проверка');
+  $('update-check').disabled = checking;
+  $('updates-body').dataset.mode = checking ? 'loading' : 'idle';
+  $('update-lamp').dataset.tone = checking ? 'live' : status.includes('недоступно') ? 'warn' : 'idle';
+  rows('release-details', [
+    ['Панель', state.version],
+    ['Служба', service.version || '—'],
+    ['Подпись', 'Ed25519'],
+    ['Источник', 't0fox.github.io/r2w'],
+  ]);
+  const checks = read('checks', []);
+  rows('checks', checks.length ? checks : [['Проверок пока нет', '—']]);
+}
+function events(id, limit = 160) {
+  const q = id === 'events' ? $('query').value.toLowerCase() : '',
+    kind = id === 'events' ? $('kind').value : '';
+  const lines = [
+    ...(service.log || []).map((t) => [Number(t.split(' ')[0]), 'system', t.slice(t.indexOf(' ')).trim()]),
+    ...(service.outcomes || []).map((r) => [
+      r.at,
+      r.stage,
+      [r.host, stages[r.stage], resultNote(r)].join(' · '),
+    ]),
+  ];
+  const visible = lines
+    .filter(([, k, text]) => (!kind || k === kind) && text.toLowerCase().includes(q))
+    .sort((a, b) => b[0] - a[0])
+    .slice(0, limit);
+  rows(
+    id,
+    visible.length
+      ? visible.map(([t, , v]) => [time(t), v])
+      : [[ready ? 'Нет событий' : 'Нет данных службы', '—']],
+  );
+}
+$('query').oninput = $('kind').onchange = () => events('events');
+
+// A rolling, opt-in history. It contains only times, byte counts and CPU readings.
+let historyRows = read('memoryHistory', []),
+  pin = null;
+$('collect').checked = read('collect', false);
+$('collect').onchange = () => saves('collect', $('collect').checked);
+function recordMemory() {
+  const now = Date.now();
+  if (!$('collect').checked || now - (historyRows.at(-1)?.[0] || 0) < 15000) return;
+  const { data, memory, cpu } = resources();
+  historyRows = historyRows.filter((r) => r[0] >= now - 86400000).slice(-5759);
+  historyRows.push([now, ...[{ memory, cpu }, ...data].flatMap((p) => [p.memory || null, p.cpu ?? null])]);
+  saves('memoryHistory', historyRows);
+}
+function graph() {
+  const points = historyRows.filter((r) => r[0] >= Date.now() - Number($('range').value) * 3600000);
+  const cpu = $('series').value === 'cpu',
+    format = cpu ? pct : mb;
+  const column = 1 + 2 * $('process').selectedIndex + Number(cpu);
+  const chart = $('chart'),
+    input = $('cursor');
+  $('purge').disabled = !historyRows.length;
+  input.hidden = !points.length;
+  if (!points.length) {
+    put(chart, 'История за этот период пока пуста.');
+    put('caption', '');
+    return;
+  }
+  const index =
+    pin === null
+      ? points.length - 1
+      : Math.max(
+          0,
+          points.findIndex((p) => p[0] === pin),
+        );
+  input.max = points.length - 1;
+  input.value = index;
+  input.oninput = () => {
+    pin = Number(input.value) === points.length - 1 ? null : points[input.value][0];
+    graph();
+  };
+  const max = Math.max(1, ...points.map((r) => r[column] || 0));
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 640 116');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  const start = points[0][0],
+    span = points.at(-1)[0] - start;
+  const x = (i) => (span ? 4 + ((points[i][0] - start) * 632) / span : 320);
+  const y = (i) => 108 - (99 * (points[i][column] || 0)) / max;
+  const line = document.createElementNS(svg.namespaceURI, 'path');
+  line.setAttribute(
+    'd',
+    points
+      .map((p, i) =>
+        p[column] == null
+          ? ''
+          : (!i || points[i - 1][column] == null || p[0] - points[i - 1][0] > 60000 ? 'M' : 'L') +
+            x(i).toFixed(2) +
+            ' ' +
+            y(i).toFixed(2),
+      )
+      .join(' '),
+  );
+  line.setAttribute('vector-effect', 'non-scaling-stroke');
+  svg.append(line);
+  if (points[index][column] != null) {
+    const dot = document.createElementNS(svg.namespaceURI, 'circle');
+    dot.setAttribute('cx', x(index));
+    dot.setAttribute('cy', y(index));
+    dot.setAttribute('r', '4');
+    svg.append(dot);
+  }
+  chart.replaceChildren(svg);
+  put(
+    'caption',
+    time(points[index][0] / 1000) + ' · ' + format(points[index][column]) + ' · Замеров ' + points.length,
+  );
+}
+for (const k of ['series', 'process', 'range'])
+  $(k).onchange = () => {
+    pin = null;
+    graph();
+  };
+$('purge').onclick = () =>
+  ask(
+    'Очистить историю памяти?',
+    'Удалить локальные замеры за сутки? Каталог сохранится.',
+    'Очистить',
+    () => {
+      historyRows = [];
+      pin = null;
+      localStorage.removeItem('memoryHistory');
+      graph();
+    },
+  );
+function diagnostics() {
+  const m = stats;
+  $('probe').disabled = !service.enabled || service.probe === 'Проверка…';
+  $('export').disabled = !ready;
+  put('result', service.probe || 'Собственная проба не засчитывается как успех клиента.');
+  rows('stages', [
+    ['Служба Windows', document.querySelector('.mast-state-text').textContent],
+    ['WinDivert', ready ? (service.enabled ? 'Подключён' : 'Отключён') : '—'],
+    ['TCP · SYN-ACK', num(m.connected)],
+    ['TCP · подтверждение данных ACK', num(m.ack)],
+    ['Планы применены', num(m.applied)],
+    ['Ответы протокола', num(m.protocol)],
+    ['Полный прикладной обмен HTTP', num(m.application)],
+    ['Двусторонний RTP', num(m.voice)],
+  ]);
+  rows('workers', [
+    ['Текущие замеры', num(m.active)],
+    ['Пакеты', num(m.packets)],
+    ['Тайм-ауты', num(m.timeouts)],
+    ['Ошибки возврата', num(m.local_errors)],
+    ['Сеть', service.network?.slice(0, 16) || '—'],
+    ['Первый / повтор', ms(m.cold_ms) + ' / ' + ms(m.warm_ms)],
+  ]);
+  const { data } = resources();
+  rows(
+    'processes',
+    data.map((d, i) => [components[i][1], mb(d.memory) + ' · CPU ' + pct(d.cpu)]),
+  );
+  graph();
+  events('last-events', 5);
+}
+function renderPage() {
+  if (screen === 'now') overview();
+  else if (screen === 'live') livePage();
+  else if (screen === 'boxes') catalog();
+  else if (screen === 'logs') events('events');
+  else if (screen === 'diagnostics') diagnostics();
+  else if (screen === 'updates') updates();
+  else if (screen === 'settings') {
+    $('autostart').checked = state.autostart;
+    $('stop').disabled = !ready;
+    rows('build', [
+      ['Панель', state.version],
+      ['Служба', service.version || '—'],
+      ['Канал управления', ready ? 'Подключён' : 'Недоступен'],
+    ]);
+  } else adapters();
+}
+const help = {
+  missing: 'Установите службу с помощью установщика R2W.',
+  denied: 'Windows отклонила запрос. Обновите службу и панель одним установщиком.',
+  unavailable: 'Повторите подключение к службе.',
+};
+function render(data) {
+  const first = !state,
+    prev = state?.update;
+  state = data;
+  service = data.service;
+  blocked = !['ready', 'stopped'].includes(data.connection);
+  ready = !blocked && service.running;
+  stats = ready ? service.stats : {};
+  registry = [];
+  if (ready)
+    for (const [box, plans] of Object.entries(data.catalog.boxes)) {
+      for (const indices of Object.values(plans))
+        for (const index of indices) registry.push({ ...service.catalog[index], box });
+    }
+  registry.sort((a, b) => b.at - a.at);
+  if (data.update && prev !== data.update && !data.update.startsWith('Проверка')) {
+    const checks = read('checks', []);
+    if (!first || checks[0]?.[1] !== data.update)
+      saves('checks', [[new Date().toLocaleString('ru-RU'), data.update], ...checks.slice(0, 19)]);
+  }
+  root.classList.toggle('running', !!service.enabled);
+  root.classList.toggle('connected', ready);
+  root.classList.toggle('hunting', !!stats.active);
+  put('rail-version', 'R2W   v' + data.version);
+  put('nav-boxes', ready && registry.length ? registry.length : '');
+  put('nav-live', stats.active || '');
+  put('nav-telegram', tgReady() ? 'ON' : '');
+  put(
+    document.querySelector('.mast-state-text'),
+    blocked ? 'Нет связи со службой' : ready ? 'Служба запущена' : 'Служба остановлена',
+  );
+  document.querySelector('#engine-state .lamp').dataset.tone = blocked ? 'bad' : ready ? 'ok' : 'idle';
+  put($('toggle').lastElementChild, blocked ? 'Повторить' : service.desired ? 'Выключить' : 'Включить');
+  $('toggle').dataset.variant = service.desired ? 'ghost' : 'primary';
+  const notice = blocked
+    ? [help[data.connection] || help.unavailable, service.error].join(' ')
+    : ready
+      ? service.error
+      : '';
+  $('notice').hidden = !notice;
+  put('notice', notice);
+  recordMemory();
+  if (first) show('now', true);
+  else renderPage();
+}
+async function request(op = 'status') {
+  if (busy) {
+    if (op !== 'status' && !root.classList.contains('sending')) setTimeout(() => request(op), 80);
+    return;
+  }
+  busy = true;
+  const pending = op !== 'status';
+  clearTimeout(pollTimer);
+  if (pending) {
+    $('toggle').disabled = true;
+    root.classList.add('sending');
+  }
+  try {
+    render(await invoke('control', { op }));
+    if (op === 'clear') toast('Каталог очищен');
+  } catch (e) {
+    if (op === 'status')
+      render({
+        connection: 'unavailable',
+        version: state?.version || '—',
+        resources: state?.resources,
+        service: { error: String(e) },
+      });
+    else {
+      toast(String(e));
+      if (state) renderPage();
+    }
+  } finally {
+    busy = false;
+    root.classList.remove('sending');
+    $('toggle').disabled = !state;
+    if (!document.hidden)
+      pollTimer = setTimeout(
+        () => request(),
+        service.enabled && ['now', 'live', 'logs'].includes(screen) ? (stats.active ? 500 : 1000) : 2200,
+      );
+  }
+}
+$('toggle').onclick = () => request(blocked ? 'status' : service.desired ? 'disable' : 'enable');
+$('stop').onclick = () =>
+  ask(
+    'Остановить службу?',
+    'Обработка трафика и прокси Telegram будут отключены. Запустить службу можно кнопкой «Включить».',
+    'Остановить',
+    () => request('stop'),
+  );
+$('probe').onclick = () => request('probe');
+$('refresh').onclick = () => request();
+for (const k of ['telegram-on', 'dns', 'use_warp'])
+  $(k).onchange = () =>
+    request(
+      (k === 'use_warp' ? 'warp' : k === 'telegram-on' ? 'telegram' : k) + ($(k).checked ? '_on' : '_off'),
+    );
+for (const k of ['autostart', 'update-auto'])
+  $(k).onchange = async () => {
+    try {
+      await invoke('preference', { name: k === 'update-auto' ? 'updates' : k, on: $(k).checked });
+    } catch (e) {
+      toast(String(e));
+      $(k).checked = !$(k).checked;
+    }
+    request();
+  };
+$('export').onclick = async () => {
+  try {
+    toast('Сохранено в ' + (await invoke('export')));
+  } catch (e) {
+    toast(String(e));
+  }
+};
+$('update-check').onclick = async () => {
+  try {
+    await invoke('upgrade');
+    request();
+  } catch (e) {
+    toast(String(e));
+  }
+};
+$('copy-tg').onclick = () => copy('tg://socks?server=127.0.0.1&port=11443');
+$('source').onclick = () => copy('https://github.com/t0fox/r2w');
+document.addEventListener('visibilitychange', () => {
+  root.classList.toggle('background', document.hidden);
+  if (document.hidden) clearTimeout(pollTimer);
+  else request();
+});
+request();

@@ -1,0 +1,146 @@
+"""Exercise the packaged Tauri frontend in Chromium with deterministic IPC data."""
+import os
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+output = Path(os.environ.get("PANEL_CAPTURE", root / "build" / "panel"))
+output.mkdir(parents=True, exist_ok=True)
+mock = """
+window.test = {enabled:false,connection:'ready',actions:[],dns:true,telegram:true};
+const sample = [
+  ['www.example.org','192.0.2.14:443','Middle',6,1,118],
+  ['video.example.org','192.0.2.28:443','Reverse',6,1,52],
+  ['static.example.net','[2001:db8::2]:443','QuicSplit',17,3,68],
+  ['test.example.net','192.0.2.5:80','Direct',6,7,47]
+];
+const plans=['Direct','Header','Middle','Reverse','QuicSplit'].map(name=>({name,body:name}));
+const boxes={'W-283a12bd738348ea':{Middle:[0],Reverse:[1]},'W-66c35d918b3613ec':{QuicSplit:[2]},'W-c940f33fa28325fc':{Direct:[3]}};
+const catalog=sample.map(([host,endpoint,recipe,transport,shape,ms],i)=>({
+ target:{host,endpoint,transport,shape,network:i===3?'wifi':'ethernet',profile:1,backend:1,interface:7},ms,recipe,at:1774000000-i,evidence:i===3?'Application':'Protocol'
+}));
+const samples=catalog.map((r,i)=>({...r,...r.target,id:i+1,attempt:1,acked:i===0,stage:['ACK','protocol','timeout','application'][i]}));
+window.__TAURI__={core:{invoke:async(key,args)=>{
+ const op=args?.op;
+ if(op!=='status')test.actions.push(op||key);
+ if(op==='enable')test.enabled=true;
+ if(op==='disable')test.enabled=false;
+ if(op==='stop'){test.enabled=false;test.connection='stopped'}
+ if(op==='clear')test.empty=true;
+ for(const k of ['dns','telegram','warp'])if(op===k+'_on'||op===k+'_off')test[k]=op===k+'_on';
+ if(key==='export')return 'report.json';
+ if(key==='preference'){test[args.name]=args.on;return args.on}
+ const running=test.connection==='ready',enabled=running&&test.enabled,filled=enabled&&!test.empty;
+ const stats={packets:4823,applied:86,cached:34,active:1,connected:112,ack:95,protocol:73,application:14,last_ms:52,cold_ms:118,warm_ms:52,dns:122,dns_v4:91,dns_v6:35,meta:6,voice:2,dns_blocked:0,local_errors:0,timeouts:3};
+ if(!enabled)for(const k in stats)stats[k]=k.endsWith('_ms')?null:0;
+ return {version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,connection:test.connection,
+ resources:{system:8.1,web:{memory:96300000,cpu:1.2,count:5,read:5}},catalog:{boxes:filled?boxes:{},plans},
+ service:{enabled,running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
+ catalog:filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
+ log:['1773999890  Обработка отключена'],memory:18700000,cpu:.2,dns:test.dns,telegram:test.telegram,
+ telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',use_warp:!!test.warp,warp_available:true,warp:'Локальный прокси доступен',
+ error:test.connection==='denied'?'Отказано в доступе. (os error 5)':''}};
+}}};
+"""
+errors = []
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv("PANEL_BROWSER"))
+    page = browser.new_page(viewport={"width":1080,"height":720})
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: print("console",m.text[:135]) if m.type=="error" else None)
+    page.add_init_script(mock)
+    page.set_default_timeout(2800)
+    ui = root / "desktop/ui"
+    def serve(route):
+        path = (ui / route.request.url.split(".invalid/")[1]).resolve()
+        if path.is_relative_to(ui) and path.is_file():
+            route.fulfill(path=path)
+        else:
+            route.abort()
+    page.route("https://panel.invalid/**", serve)
+    page.goto("https://panel.invalid/index.html")
+    assert page.evaluate("new Set([...document.querySelectorAll('[id]')].map(n=>n.id)).size===document.querySelectorAll('[id]').length")
+    page.wait_for_timeout(810)
+    def snap(name):
+        page.screenshot(path=output / f"{name}.png")
+    def click(css):
+        page.locator(css).first.click()
+    def go(name):
+        click('[data-nav="'+name+'"]')
+    print("screens",page.locator(".sheet").evaluate_all("ns=>ns.map(n=>[n.id,n.parentNode.id])"),errors)
+    snap("off")
+    click("#toggle")
+    page.wait_for_timeout(950)
+    snap("active")
+    print("errors",errors)
+    assert page.inner_text("#now-title")=="Идёт подбор"
+    click("#workload-meta")
+    assert page.locator("#active-flows .flow-detail").count()==1
+    click("#active-flows summary")
+    click("#freeze")
+    page.wait_for_timeout(450)
+    snap("searches")
+    click("#freeze")
+    go("now")
+    click("#shortcuts a[href='#boxes-list-title']")
+    page.wait_for_timeout(600)
+    assert page.locator("#boxes-body>.box-card").count()==3
+    click("#boxes-body summary")
+    page.wait_for_timeout(350)
+    assert page.locator("#boxes-body .box-content .box-card").count()==2
+    click("#boxes-body .box-content summary")
+    page.wait_for_timeout(410)
+    snap("box")
+    click("#experience-tab-bindings")
+    assert page.locator("#experience-panel-bindings .binding").count()==4
+    page.select_option("#scope","here")
+    assert page.locator("#experience-panel-bindings .binding").count()==3
+    page.fill("#filter","video")
+    assert page.locator("#experience-panel-bindings .binding").count()==1
+    click("#filter-clear")
+    page.keyboard.press("Control+k")
+    page.fill("#command-input","static.example")
+    page.keyboard.press("Enter")
+    assert page.input_value("#filter")=="static.example.net"
+    click("#clear")
+    page.keyboard.press("Escape")
+    assert "clear" not in page.evaluate("test.actions")
+    for width,height in [(1080,720),(915,618),(720,520)]:
+        page.set_viewport_size(dict(width=width,height=height))
+        for name in ['live','telegram','warp','dns-page','updates','diagnostics','logs','settings','boxes','now']:
+            go(name)
+            page.wait_for_timeout(670 if width==1080 else 240)
+            if width==1080 or name=="now":snap(f"{name}-{width}")
+            over=page.evaluate("""[...document.querySelectorAll('.sheet:not([hidden]),.sheet:not([hidden]) *, .mast, .rail')].filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+4 && !n.closest('svg') && !n.matches('input,canvas,select,.wave,.decode-ink,.visually-hidden')).slice(0,7).map(n=>[n.id||n.className,n.scrollWidth-n.clientWidth])""")
+            if over:errors.append(("overflow",width,name,over))
+            assert page.locator('.sheet:visible').count()==1
+    click("#theme")
+    page.wait_for_timeout(510)
+    snap("light")
+    go("settings")
+    click("#autostart")
+    go("diagnostics")
+    click("#collect")
+    click("#refresh")
+    click("#export")
+    go("telegram")
+    click("#telegram-on")
+    go("warp")
+    click("#use_warp")
+    go("dns-page")
+    click("#dns")
+    go("boxes")
+    click("#clear")
+    click("#yes")
+    go("now")
+    click("#toggle")
+    page.evaluate("test.connection='denied';request()")
+    page.wait_for_timeout(700)
+    snap("denied")
+    assert 'Нет связи' in page.inner_text("#now-title")
+    assert page.inner_text("#metric-packets")=="—"
+    assert page.inner_text("#toggle")=="Повторить"
+    assert set(['export','clear','enable','disable','preference','telegram_off','dns_off','warp_on']).issubset(page.evaluate('test.actions'))
+    print("actions",page.evaluate('test.actions'),"errors",errors)
+    assert not errors
+    browser.close()

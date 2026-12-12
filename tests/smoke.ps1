@@ -69,6 +69,9 @@ try {
         $measure | ConvertTo-Json -Depth 4 | Set-Content build/measurements.json
         & ./tests/measure.ps1
         $after = Read-ServiceSnapshot
+        if ($after.capacity -le 0 -or $after.activity.Count -gt 24 -or $after.outcomes.Count -gt 80) {throw 'Invalid Discovery snapshot'}
+        if ($after.stats.protocol -and !$after.outcomes.Count) {throw 'Missing Discovery outcomes'}
+        Write-Host "Client results for panel $($after.outcomes.Count), saved bindings $($after.catalog.Count)"
         if ($after.stats.local_errors -or !$after.stats.packets) {throw 'Packet path failed'}
 
         & $svc --telegram-on | Out-Null

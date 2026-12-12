@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_FLOWS: usize = 2048;
+pub const MAX_FLOWS: usize = 2048;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
     local: SocketAddr,
@@ -25,6 +25,8 @@ struct Key {
     interface: u32,
 }
 struct Flow {
+    id: u64,
+    attempt: usize,
     target: Target,
     recipe: Recipe,
     warm: bool,
@@ -35,6 +37,24 @@ struct Flow {
     http: Option<Box<HttpResponseParser>>,
     quic: Option<(u32, Vec<u8>)>,
     generation: u64,
+}
+impl Flow {
+    fn observation(&self, at: Instant, stage: &str) -> Observation {
+        Observation {
+            id: self.id,
+            attempt: self.attempt,
+            acked: self.acked,
+            at: now(),
+            host: self.target.host.clone(),
+            endpoint: self.target.endpoint,
+            transport: self.target.transport,
+            shape: self.target.shape,
+            recipe: self.recipe,
+            warm: self.warm,
+            ms: at.saturating_duration_since(self.start).as_millis() as u64,
+            stage: stage.into(),
+        }
+    }
 }
 struct Question {
     at: Instant,
@@ -55,14 +75,36 @@ pub struct Engine {
     pub network: String,
     pub dirty: bool,
     flows: HashMap<Key, Flow>,
+    next_id: u64,
     failed: HashMap<Target, (usize, Instant)>,
     generation: u64,
     questions: HashMap<(Key, u16), Question>,
     media: HashMap<Key, Media>,
     own: HashMap<(u16, SocketAddr), Instant>,
+    pub outcomes: std::collections::VecDeque<Observation>,
     pub log: std::collections::VecDeque<String>,
 }
 impl Engine {
+    pub fn live_stats(&self) -> Stats {
+        Stats {
+            active: self.flows.len(),
+            ..self.stats.clone()
+        }
+    }
+    pub fn activity(&self) -> Vec<Observation> {
+        let at = Instant::now();
+        let mut active: Vec<_> = self.flows.values().collect();
+        active.sort_unstable_by_key(|f| std::cmp::Reverse(f.id));
+        active
+            .into_iter()
+            .take(24)
+            .map(|f| f.observation(at, if f.acked { "ACK" } else { "pending" }))
+            .collect()
+    }
+    fn observe(&mut self, f: &Flow, at: Instant, stage: &str) {
+        self.outcomes.push_front(f.observation(at, stage));
+        self.outcomes.truncate(80);
+    }
     pub fn record(&mut self, s: impl AsRef<str>) {
         self.log.push_front(format!("{}  {}", now(), s.as_ref()));
         self.log.truncate(80);
@@ -70,6 +112,7 @@ impl Engine {
     pub fn reset(&mut self, context: String) {
         self.network = context;
         self.flows.clear();
+        self.outcomes.clear();
         self.questions.clear();
         self.media.clear();
         self.failed.clear();
@@ -110,6 +153,7 @@ impl Engine {
             .map(|(_, f)| f)
             .collect();
         for f in lost {
+            self.observe(&f, at, "timeout");
             self.stats.timeouts += 1;
             self.reject(f, at)
         }
@@ -119,6 +163,15 @@ impl Engine {
         if f.generation != self.generation || f.target.network != self.network {
             return;
         }
+        self.observe(
+            &f,
+            at,
+            if evidence == Evidence::Application {
+                "application"
+            } else {
+                "protocol"
+            },
+        );
         self.stats.protocol += 1;
         if evidence == Evidence::Application {
             self.stats.application += 1
@@ -207,6 +260,7 @@ impl Engine {
                 if t.flags & 4 != 0 {
                     if t.sequence == f.next {
                         let f = self.flows.remove(&k)?;
+                        self.observe(&f, at, "reset");
                         self.reject(f, at);
                     }
                     return None;
@@ -377,9 +431,12 @@ impl Engine {
         if warm {
             self.stats.cached += 1
         }
+        self.next_id = self.next_id.wrapping_add(1);
         self.flows.insert(
             k,
             Flow {
+                id: self.next_id,
+                attempt: step.saturating_add(1),
                 target,
                 recipe: chosen,
                 warm,
@@ -413,6 +470,12 @@ impl Engine {
                 && let Ok(a) = dns::parse_address_reply(data, &q.query, &q.host)
             {
                 self.stats.dns += 1;
+                if a.iter().any(|ip| ip.is_ipv4()) {
+                    self.stats.dns_v4 += 1
+                }
+                if a.iter().any(|ip| ip.is_ipv6()) {
+                    self.stats.dns_v6 += 1
+                }
                 if meta::product(&q.host).is_some() {
                     self.stats.meta += 1
                 }

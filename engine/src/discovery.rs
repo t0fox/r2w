@@ -66,6 +66,25 @@ pub enum Recipe {
     QuicSplit,
 }
 impl Recipe {
+    pub fn available() -> impl Iterator<Item = Self> {
+        [
+            Self::Middle,
+            Self::Reverse,
+            Self::Header,
+            Self::QuicSplit,
+            Self::Direct,
+        ]
+        .into_iter()
+        .filter(|r| *r == Self::Direct || r.plan().is_some())
+    }
+    pub fn description(self) -> String {
+        self.text()
+            .and_then(|text| {
+                text.split_once("\nproto ")
+                    .map(|(_, body)| body.trim().to_owned())
+            })
+            .unwrap_or_else(|| "Direct".into())
+    }
     fn text(self) -> Option<String> {
         let body = match self {
             Self::Middle => "tcp tls\nsplit sni_middle +0\norder forward",

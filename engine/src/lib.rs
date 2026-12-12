@@ -71,6 +71,8 @@ pub struct Stats {
     pub dns: u64,
     pub dns_blocked: u64,
     pub meta: u64,
+    pub dns_v4: u64,
+    pub dns_v6: u64,
     pub voice: u64,
     pub last_ms: Option<u64>,
     pub warm_ms: Option<u64>,
@@ -90,6 +92,12 @@ pub struct Snapshot {
     pub stats: Stats,
     pub catalog: Vec<Binding>,
     pub log: Vec<String>,
+    #[serde(default)]
+    pub activity: Vec<Observation>,
+    #[serde(default)]
+    pub outcomes: Vec<Observation>,
+    #[serde(default)]
+    pub capacity: usize,
     pub dns: bool,
     pub telegram: bool,
     pub use_warp: bool,
@@ -102,4 +110,21 @@ pub fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Local-only, bounded presentation of Discovery. Never saved in Config.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Observation {
+    pub id: u64,
+    pub attempt: usize,
+    pub acked: bool,
+    pub at: u64,
+    pub host: String,
+    pub endpoint: std::net::SocketAddr,
+    pub transport: u8,
+    pub shape: u8,
+    pub recipe: Recipe,
+    pub warm: bool,
+    pub ms: u64,
+    pub stage: String,
 }

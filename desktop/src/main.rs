@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+mod catalog;
+mod resources;
 mod update;
 use engine::{
     Command, Ipc, ServiceControl, Snapshot,
@@ -79,7 +81,7 @@ fn show(app: &AppHandle) {
     }
     if let Err(e) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("R2W Desktop")
-        .inner_size(915., 618.)
+        .inner_size(1080., 720.)
         .min_inner_size(720., 520.)
         .center()
         .build()
@@ -128,8 +130,10 @@ async fn control(op: Command) -> Result<serde_json::Value, String> {
             }
             Err(e)=>return Err(e.to_string())
         };
+        static RESOURCES:std::sync::LazyLock<Mutex<resources::Resources>>=std::sync::LazyLock::new(Default::default);
+        let resources=RESOURCES.lock().unwrap().read();
         let (cpu,mem)=METER.lock().unwrap().read();
-        Ok(serde_json::json!({"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
+        Ok(serde_json::json!({"catalog":catalog::view(&s.catalog),"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
             "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
             "update":MESSAGE.lock().unwrap().clone()}))
     }).await.map_err(|e|e.to_string())?
@@ -159,6 +163,8 @@ async fn export(app: AppHandle) -> Result<String, String> {
             row.target.network.clear()
         }
         s.network.clear();
+        s.activity.clear();
+        s.outcomes.clear();
         let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
         let f = std::fs::File::create_new(&path)?;
         serde_json::to_writer_pretty(f, &s)?;

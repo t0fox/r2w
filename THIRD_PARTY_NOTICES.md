@@ -36,3 +36,11 @@ associated tests adapted from t0fox/r2o, GNU AGPL v3 only, as of
 https://github.com/t0fox/r2o/tree/0306f634862ad758a7191d7a0c95fc40a501a5ea
 on 2026-12-12. Windows version stamping, artifact format and download site
 integration are maintained here.
+
+The Windows panel reuses markup, SVG sprites, meta-marks.png, styles and
+panel-motion.js from crates/r2o-panel/assets at 8f26f4749e622b2385fca4b9c66fca4da0abee76
+(unchanged in upstream main 4929866f923755d27ae96102df176c0378e4ecf9),
+GNU AGPL-3.0-only. Windows IPC, responsive layout and views maintained here.
+IBM Plex Mono is included under SIL OFL, see OFL-plexmono.txt.
+gsap.js is unmodified GreenSock GSAP 3.15.0, copyright GreenSock, Inc.,
+with the original notice and standard license https://gsap.com/standard-license.

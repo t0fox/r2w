@@ -89,17 +89,26 @@ fn tcp_v4_v6_stream_ack_catalog_and_switch() {
         let mut sink = Capture::default();
         e.process(&frame(v6, false, 443, false, &[]), false, 5, &mut sink);
         assert_eq!(e.stats.ack, 1);
+        assert_eq!(e.live_stats().active, 1);
+        let active = e.activity();
+        assert_eq!(active[0].stage, "ACK");
+        assert!(active[0].acked);
         let reply = frame(v6, false, 443, false, &server());
         e.process(&reply, false, 1, &mut sink);
         assert!(e.config.catalog.rows.is_empty());
         e.process(&reply, false, 5, &mut sink);
         assert_eq!(e.stats.protocol, 1);
+        assert!(e.activity().is_empty());
+        assert_eq!(e.outcomes[0].id, active[0].id);
+        assert_eq!(e.outcomes[0].stage, "protocol");
         assert_eq!(e.stats.application, 0);
         let saved = serde_json::to_string(&e.config).unwrap();
         let mut e = init();
         e.config = serde_json::from_str(&saved).unwrap();
         e.process(&p, true, 5, &mut sink);
         assert_eq!(e.stats.cached, 1);
+        assert!(e.activity()[0].warm);
+        assert!(e.outcomes.is_empty());
         e.reset("B".into());
         e.process(&reply, false, 5, &mut sink);
         assert_eq!(e.stats.protocol, 0);
@@ -289,4 +298,22 @@ fn local_failure_never_commits_a_recipe() {
         &mut tx,
     );
     assert!(e.config.catalog.rows.is_empty());
+}
+
+#[test]
+fn discovery_window_is_bounded_and_cleared_on_network_change() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    let mut sink = Capture::default();
+    let p = frame(false, true, 443, false, HELLO);
+    for _ in 0..87 {
+        e.process(&p, true, 5, &mut sink);
+        e.tick(Instant::now() + Duration::from_secs(6));
+    }
+    assert_eq!(e.outcomes.len(), 80);
+    assert_eq!(e.outcomes[0].stage, "timeout");
+    assert_eq!(e.outcomes[0].attempt, 87);
+    assert_eq!(e.live_stats().active, 0);
+    e.reset("new".into());
+    assert!(e.outcomes.is_empty());
 }
