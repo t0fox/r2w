@@ -168,7 +168,7 @@ impl Service {
             }
         }
     }
-    fn reconcile(&mut self, force: bool) {
+    fn reconcile(&mut self, network: Option<&network::Network>) {
         let (desired, telegram, cf, meta) = {
             let e = self.engine.lock().unwrap();
             (
@@ -179,7 +179,7 @@ impl Service {
             )
         };
         if !desired
-            || force
+            || network.is_some()
             || self
                 .backend
                 .as_ref()
@@ -187,9 +187,11 @@ impl Service {
         {
             self.backend.take();
             self.tg.take();
+            // Ответ старой пробы остаётся в состоянии прежней сети.
+            self.probe = Default::default();
             let mut e = self.engine.lock().unwrap();
-            let network = e.network.clone();
-            e.reset(network);
+            let context = network.map_or_else(|| e.network.clone(), |n| n.catalog.clone());
+            e.reset(context);
             self.error.clear();
         }
         if desired && self.backend.is_none() {
@@ -236,7 +238,10 @@ impl Service {
                         e.config.enabled = false;
                         self.exit = cmd == Command::Stop
                     }
-                    Command::Clear => e.clear(),
+                    Command::Clear => {
+                        e.clear();
+                        self.probe = Default::default();
+                    }
                     Command::MetaOn
                     | Command::MetaOff
                     | Command::MetaProduct(..)
@@ -249,7 +254,7 @@ impl Service {
                 }
                 e.dirty = true;
             }
-            self.reconcile(false);
+            self.reconcile(None);
             self.save();
             if matches!(cmd, Command::Disable | Command::Stop) {
                 self.engine.lock().unwrap().record("Обработка отключена")
@@ -344,7 +349,8 @@ fn run(
         // Переносная версия требует явного запуска независимо от файла состояния.
         engine.config.enabled = false;
     }
-    engine.reset(network::Adapters.context().unwrap_or_default());
+    let mut network = network::Adapters.snapshot().unwrap_or_default();
+    engine.reset(network.catalog.clone());
     engine.record(if owner.is_some() {
         "Движок запущен"
     } else {
@@ -366,7 +372,7 @@ fn run(
         exit: false,
         last_save: Instant::now(),
     };
-    app.reconcile(false);
+    app.reconcile(None);
     status(ServiceState::Running);
     let mut check = Instant::now();
     let mut route = Instant::now();
@@ -380,16 +386,13 @@ fn run(
             Ok(Signal::Exit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Signal::Sleep) => {
                 app.sleeping = true;
-                app.reconcile(true);
+                app.reconcile(None);
                 app.save()
             }
             Ok(Signal::Wake) => {
                 app.sleeping = false;
-                app.engine
-                    .lock()
-                    .unwrap()
-                    .reset(network::Adapters.context().unwrap_or_default());
-                app.reconcile(true)
+                network = network::Adapters.snapshot().unwrap_or_default();
+                app.reconcile(Some(&network))
             }
             _ => (),
         }
@@ -428,16 +431,19 @@ fn run(
             }
             if route.elapsed() >= Duration::from_secs(4) {
                 route = Instant::now();
-                let context = network::Adapters.context().unwrap_or_default();
-                let changed = app.engine.lock().unwrap().network != context;
+                let current = network::Adapters.snapshot().unwrap_or_default();
+                let changed = network != current;
                 if changed {
-                    app.backend.take();
                     let mut e = app.engine.lock().unwrap();
-                    e.reset(context);
-                    e.record("Сеть изменилась");
+                    e.record(if network.catalog == current.catalog {
+                        "Изменились адреса интерфейсов"
+                    } else {
+                        "Сеть изменилась"
+                    });
+                    network = current;
                 }
                 if changed || app.backend.is_some() || app.engine.lock().unwrap().config.enabled {
-                    app.reconcile(changed)
+                    app.reconcile(changed.then_some(&network))
                 }
             }
         }

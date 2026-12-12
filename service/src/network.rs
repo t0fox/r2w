@@ -11,6 +11,42 @@ use windows_sys::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
 pub struct Adapters;
 impl Routing for Adapters {
     fn context(&self) -> io::Result<String> {
+        Ok(self.snapshot()?.catalog)
+    }
+}
+
+// Постоянный ключ прежних каталогов не зависит от аренды DHCP и временных
+// адресов IPv6. Отпечаток текущего набора адресов живёт только в памяти.
+#[derive(Default, Eq, PartialEq)]
+pub struct Network {
+    pub catalog: String,
+    addresses: [u8; 32],
+}
+impl Network {
+    fn from_parts(mut names: Vec<[u8; 32]>, mut local: Vec<[u8; 32]>) -> Self {
+        if names.is_empty() {
+            return Self::default();
+        }
+        names.sort_unstable();
+        let mut hash = Sha256::new();
+        for name in names {
+            hash.update(name)
+        }
+        local.sort_unstable();
+        let mut addresses = Sha256::new();
+        for row in local {
+            addresses.update(row);
+        }
+        Self {
+            catalog: format!("{:x}", hash.finalize())[..24].to_string(),
+            addresses: addresses.finalize().into(),
+        }
+    }
+}
+
+impl Adapters {
+    pub fn snapshot(&self) -> io::Result<Network> {
+        let mut local = vec![];
         let mut len = 16384;
         let mut names = vec![];
         loop {
@@ -34,7 +70,7 @@ impl Routing for Adapters {
                     continue;
                 }
                 if rc == 232 {
-                    return Ok(String::new());
+                    return Ok(Network::default());
                 }
                 if rc != 0 {
                     return Err(io::Error::from_raw_os_error(rc as i32));
@@ -66,20 +102,28 @@ impl Routing for Adapters {
                         }
                         g = row.Next;
                     }
-                    names.push(digest.finalize());
+                    names.push(digest.finalize().into());
+                    let mut unicast = a.FirstUnicastAddress;
+                    while let Some(row) = unicast.as_ref() {
+                        unicast = row.Next;
+                        let addr = row.Address;
+                        if addr.lpSockaddr.is_null() || !(1..=128).contains(&addr.iSockaddrLength) {
+                            continue;
+                        }
+                        let mut identity = Sha256::new();
+                        identity.update(a.Luid.Value.to_le_bytes());
+                        identity.update([row.OnLinkPrefixLength]);
+                        identity.update(std::slice::from_raw_parts(
+                            addr.lpSockaddr.cast::<u8>(),
+                            addr.iSockaddrLength as usize,
+                        ));
+                        local.push(identity.finalize().into());
+                    }
                 }
             }
             break;
         }
-        if names.is_empty() {
-            return Ok(String::new());
-        }
-        names.sort();
-        let mut hash = Sha256::new();
-        for name in names {
-            hash.update(name)
-        }
-        Ok(format!("{:x}", hash.finalize())[..24].to_string())
+        Ok(Network::from_parts(names, local))
     }
 }
 // По кнопке диагностики проверяем только ранее наблюдавшийся путь TLS.
@@ -195,4 +239,32 @@ fn session(
     same_path()?;
     *attempted = true;
     stream
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn address_change_retires_flows_without_changing_the_catalog_key() {
+        let first = Network::from_parts(vec![[1; 32], [2; 32]], vec![[3; 32], [4; 32]]);
+        let reordered = Network::from_parts(vec![[2; 32], [1; 32]], vec![[4; 32], [3; 32]]);
+        let renewed = Network::from_parts(vec![[1; 32], [2; 32]], vec![[4; 32], [5; 32]]);
+        let moved = Network::from_parts(vec![[1; 32]], vec![[4; 32]]);
+        assert!(first == reordered);
+        assert!(first != renewed);
+        assert_eq!(first.catalog, renewed.catalog);
+        let mut old = Sha256::new();
+        old.update([1; 32]);
+        old.update([2; 32]);
+        assert_eq!(first.catalog, format!("{:x}", old.finalize())[..24]);
+        assert_ne!(first.catalog, moved.catalog);
+        assert!(Network::from_parts(vec![], vec![]) == Network::default());
+    }
+
+    #[test]
+    fn windows_supplies_a_consistent_address_set() {
+        let snapshot = Adapters.snapshot().unwrap();
+        assert!(snapshot.catalog.is_empty() || snapshot.catalog.len() == 24);
+        assert_eq!(snapshot.catalog.is_empty(), snapshot.addresses == [0; 32]);
+    }
 }
