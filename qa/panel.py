@@ -1,4 +1,4 @@
-"""Exercise the packaged Tauri frontend in Chromium with deterministic IPC data."""
+"""Проверка панели Tauri в Chromium на воспроизводимых данных IPC."""
 import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -160,7 +160,7 @@ with sync_playwright() as pw:
             over=page.evaluate("""[...document.querySelectorAll('.sheet:not([hidden]),.sheet:not([hidden]) *, .mast, .rail')].filter(n=>n.clientWidth>1 && n.scrollWidth>n.clientWidth+4 && !n.closest('svg') && !n.matches('input,canvas,select,.wave,.decode-ink,.visually-hidden')).slice(0,7).map(n=>[n.id||n.className||n.tagName,n.scrollWidth-n.clientWidth])""")
             if over:errors.append(("overflow",width,name,over))
             assert page.locator('.sheet:visible').count()==1
-    # Match the reported workload. Polling should not re-create result trees.
+    # Воспроизводим заявленную нагрузку. Опрос должен сохранять деревья результатов.
     page.evaluate("""async () => {
         const d=await window.__TAURI__.core.invoke('control',{op:'status'});
         d.service.catalog=Array.from({length:306},(_,i)=>({...d.service.catalog[0],target:{...d.service.catalog[0].target,host:'host'+i+'.example.org'}}));

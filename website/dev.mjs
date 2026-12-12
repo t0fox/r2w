@@ -1,4 +1,4 @@
-// Preview only. No public release data or write access.
+// Только предпросмотр без доступа к публикации и записи данных выпуска.
 import './build.mjs'
 import worker from './dist/server/index.js'
 import {createServer} from 'node:http'

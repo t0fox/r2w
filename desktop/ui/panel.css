@@ -1,4 +1,4 @@
-/* Desktop geometry and Windows-only components. See upstream.css for R2O styles. */
+/* Геометрия настольного окна и компоненты Windows. Стили R2O находятся в upstream.css. */
 :root {
   --rail-w: 194px;
   --gutter: 20px;
@@ -1264,7 +1264,7 @@ dialog::backdrop {
     gap: 6px;
   }
 }
-/* Only user interaction should restart illustration motion. */
+/* Анимация иллюстрации перезапускается только при действии пользователя. */
 .brand-flow {
   animation: none;
 }
@@ -1384,7 +1384,7 @@ dialog::backdrop {
 #mast.mast {
   background: var(--bg);
 }
-/* Mark actual state changes once. Don't keep the compositor awake in idle. */
+/* Отмечаем каждую смену состояния один раз, чтобы не будить компоновщик в простое. */
 #app .lamp[data-tone]::after,
 #mast .lamp[data-tone]::after {
   animation-iteration-count: 1;

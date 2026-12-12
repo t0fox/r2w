@@ -1,5 +1,5 @@
-//! Materialized view of the Windows catalog. A box describes a measured
-//! context, never a rule for applying its plans to neighbouring hosts.
+//! Представление каталога Windows. Коробка описывает измеренный контекст.
+//! Применение того же плана к соседним узлам требует отдельной проверки.
 use engine::{Binding, Recipe, Target};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Load reviewed release notes from the immutable release tree.
+"""Чтение заметок из зафиксированного дерева выпуска.
 
-Each .changes/*.json file contains ``component`` and ``notes``. A fragment added
-with its product change needs no commit field. Historical backfills must name
-the exact source commit; the commit which adds the backfill is not its source.
-"""
+Файл .changes/*.json содержит component и notes. Если он добавлен вместе с кодом, поле commit не нужно. Для старых изменений указывают точный исходный коммит."""
 
 import json
 from pathlib import Path, PurePosixPath
@@ -45,7 +42,7 @@ def plain_text(text):
 
 
 def validate_fragment(fragment, component=None):
-    """Validate schema; at release time also enforce the source component."""
+    """Проверка схемы и принадлежности компоненту при выпуске."""
     if (not isinstance(fragment, dict)
             or not {"component", "notes"} <= fragment.keys()
             or fragment.keys() - {"component", "notes", "commit"}):
@@ -122,11 +119,11 @@ def load_reset_fragments(base, head):
 
 
 def load_release_notes(revisions, head, changes, *, on_fragment_error=None):
-    """Return ({change ID: bullet lines}, {change ID: source fragment paths}).
+    """Возвращает списки строк и путей к фрагментам по идентификаторам изменений.
 
-    Read blobs only from ``head``. An implicit fragment belongs to its sole
-    addition commit in ``revisions``; an explicit historical fragment belongs
-    only to its named source commit. Neither can cover code outside the range.
+    Читаем объекты из ``head``. Без явного SHA фрагмент относится к единственному
+    коммиту добавления в ``revisions``. Историческая заметка относится к указанному
+    исходному коммиту. Обе привязки ограничены выбранным диапазоном.
     Некорректный текущий фрагмент вызывает ошибку. Если передан обработчик,
     он получает ошибку, а чтение остальных фрагментов продолжается.
     """
@@ -169,8 +166,8 @@ def load_release_notes(revisions, head, changes, *, on_fragment_error=None):
             change = by_commit.get(source)
             current_source = change is not None
             if change is None:
-                # A note from an older release, an unknown explicit SHA or a
-                # separately added unbound fragment cannot cover current code.
+                # Заметка из старого выпуска, неизвестный SHA или отдельно добавленный
+                # фрагмент без привязки не описывают текущее изменение кода.
                 if touched:
                     validate_fragment(fragment)
                 continue
@@ -192,7 +189,7 @@ def load_release_notes(revisions, head, changes, *, on_fragment_error=None):
 
 
 def check_fragments(directory=Path(".changes")):
-    """Check worktree fragment schema before CI; ownership is checked at release."""
+    """Проверяем схему заметок до CI, а привязку к коммиту при выпуске."""
     if not directory.exists():
         return 0
     if directory.is_symlink() or not directory.is_dir():

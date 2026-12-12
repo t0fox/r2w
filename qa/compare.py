@@ -1,6 +1,4 @@
-"""One direct run and one enabled run on the same clean test VM.
-Use only with the isolated Windows job. The original state is restored on exit.
-"""
+"""Прямой прогон и прогон с R2W на одной чистой виртуальной машине Windows. Исходное состояние восстанавливается при выходе."""
 from pathlib import Path
 from urllib.parse import urlparse
 import json

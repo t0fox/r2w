@@ -1,4 +1,4 @@
-//! WinDivert 2.2 NETWORK, x64 only. No driver SCM manipulation.
+//! WinDivert 2.2 NETWORK для x64. Не управляем драйвером через SCM.
 use engine::{Engine, PacketIo};
 use std::{
     io,
@@ -38,11 +38,11 @@ unsafe extern "system" {
         pos: *mut u32,
     ) -> i32;
 }
-// Leave bulk TLS and QUIC data in the kernel. Pass-through observation uses
-// SNIFF+RECV_ONLY so clients never depend on the speed of the telemetry loop.
-// Keep the kernel prefilter in sync with the upstream RTC allow-list.
-// Engine::inspect additionally requires an exact *.discord.media SNI on
-// alternate ports before doing anything other than returning the packet.
+// Основной поток TLS и QUIC остаётся в ядре. Для наблюдения применяем
+// SNIFF+RECV_ONLY, чтобы скорость телеметрии не ограничивала клиента.
+// Согласуем фильтр ядра со списком портов RTC из R2O.
+// На дополнительных портах Engine::inspect также проверяет SNI по маске
+// *.discord.media и пропускает остальной трафик без изменений.
 use std::{ffi::CString, sync::LazyLock};
 fn tls_ports(field: &str) -> String {
     (1..=u16::MAX)
@@ -76,7 +76,7 @@ static WATCH: LazyLock<CString> = LazyLock::new(|| {
         (udp.PayloadLength > 12 and udp.Payload[0] >= 128 and udp.Payload[0] < 192 and \
          ((udp.Payload[1] >= 96 and udp.Payload[1] <= 127) or udp.Payload[1] >= 224)))))")).unwrap()
 });
-// Small control packets only. Media bytes always stay on the unmodified client path.
+// Только небольшие управляющие пакеты. Медиапоток клиента не изменяем.
 const VOICE:&std::ffi::CStr=c"!loopback and !impostor and outbound and udp and udp.DstPort != 53 and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00010046";
 const META:&std::ffi::CStr=c"!loopback and !impostor and udp and ((outbound and udp.DstPort == 53) or (inbound and udp.SrcPort == 53))";
 pub fn check() -> bool {
@@ -121,7 +121,7 @@ impl PacketIo for Sender {
         let len = bytes.len() as u32;
         unsafe {
             if WinDivertHelperCalcChecksums(self.scratch.as_mut_ptr(), len, &mut a, 0) == 0 {
-                // Unrecognized pass-through packet. Preserve its original checksum flags.
+                // Неизвестный транзитный пакет сохраняет исходные флаги контрольных сумм.
                 a = self.address;
                 self.scratch.copy_from_slice(bytes);
             }
@@ -202,8 +202,8 @@ impl Worker {
                             .unwrap()
                             .process(packet, out, tx.address.interface, &mut tx);
                         if tx.paced {
-                            // Only the dedicated IP Discovery worker waits. Never hold the
-                            // engine mutex or the main TCP/QUIC queue during the delay.
+                            // Задержка действует только в отдельном потоке IP Discovery.
+                            // На это время освобождаем блокировку движка и основную очередь TCP и QUIC.
                             tx.paced = false;
                             if !stop.load(Ordering::Acquire) {
                                 thread::sleep(std::time::Duration::from_millis(15));
@@ -221,7 +221,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Stop new receives, drain queued originals and wake the blocked reader.
+        // Останавливаем приём, возвращаем остаток очереди и пробуждаем поток чтения.
         unsafe {
             WinDivertShutdown(self.handle as HANDLE, 1);
         }

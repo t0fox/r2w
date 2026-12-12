@@ -1,5 +1,5 @@
-//! Opt-in checks use the same isolation as diagnostics. Only names accepted
-//! by r2o_core::meta are sent to the HTTPS resolver. No traffic under the lock.
+//! Изолируем проверки так же, как диагностику. Резолвер HTTPS получает только
+//! имена, принятые r2o_core::meta. Сетевой обмен идёт вне блокировки.
 use engine::{Engine, MetaJob};
 use native_tls::{TlsConnector, TlsStream};
 use socket2::{Domain, Socket, Type};

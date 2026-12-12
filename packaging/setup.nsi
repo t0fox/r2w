@@ -73,7 +73,7 @@ Function .onInit
   ReadRegStr $PriorVersion HKLM "${UNKEY}" "DisplayVersion"
   ${If} $PriorVersion != ""
   ${AndIf} $Old == ""
-    ; 0.1.11 and earlier had a fixed location.
+    ; До версии 0.1.11 включительно путь был фиксированным.
     StrCpy $Old "$PROGRAMFILES64\R2W Desktop"
   ${EndIf}
   ${If} $INSTDIR == ""
@@ -116,7 +116,7 @@ Function .onInit
     MessageBox MB_ICONSTOP "Нужна Windows x64." /SD IDOK
     Abort
   ${EndIf}
-  ; An unpublished development build may already own the driver.
+  ; Драйвер может принадлежать неопубликованной сборке разработчика.
   ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\R2ODesktop" "DisplayName"
   ${If} $0 != ""
     MessageBox MB_ICONSTOP "Сначала удалите тестовую версию R2O Desktop через параметры Windows." /SD IDOK
@@ -176,8 +176,8 @@ FunctionEnd
   Sleep 600
 !macroend
 
-; A loaded SYS may stay mapped until reboot. Never register a delayed
-; deletion against an active slot that a later setup may reuse.
+; Загруженный SYS может остаться в памяти до перезагрузки. Не планируем
+; удаление файла из активного каталога, который может занять новая версия.
 !macro Retire Folder
   ${If} ${FileExists} "$INSTDIR\${Folder}\*.*"
     ClearErrors
@@ -191,13 +191,13 @@ FunctionEnd
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ; If moving the folder was impossible, do not schedule deletes against
-  ; the reusable name. An occupied slot makes the next rename fail safely.
+  ; Если каталог не удалось переместить, исключаем отложенное удаление по старому имени.
+  ; Занятый каталог безопасно остановит следующее переименование.
   RMDir /r "$INSTDIR\${Folder}"
 !macroend
 
 Section
-  ; Check the registered source and destination again for silent installs.
+  ; При тихой установке повторно проверяем зарегистрированный источник и назначение.
   StrCpy $Relocate 0
   StrCpy $ChangedPath 0
   ${If} $Old != ""
@@ -237,7 +237,7 @@ Section
   StrCpy $StageCode 30
 
   SetOutPath "$INSTDIR"
-  ; Recover the previous directory after an interruption between renames.
+  ; Восстанавливаем прежнюю папку при прерывании между переименованиями.
   IfFileExists "$Old\app\r2w-service.exe" haveApp
   IfFileExists "$Old\previous\r2w-service.exe" 0 haveApp
   Rename "$Old\previous" "$Old\app"
@@ -306,7 +306,7 @@ Section
   StrCpy $StageCode 80
   !insertmacro Run '"$INSTDIR\app\r2w-service.exe" --health' rollback
   !ifdef R2W_ROLLBACK_TEST
-    ; A separate test-only installer fails after the replacement service starts.
+    ; Отдельный тестовый установщик имитирует сбой после запуска новой службы.
     StrCpy $StageCode 81
     Goto rollback
   !endif

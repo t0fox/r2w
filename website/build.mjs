@@ -24,7 +24,7 @@ mkdirSync('dist/.openai',{recursive:true})
 writeFileSync('dist/server/index.js', worker)
 copyFileSync('.openai/hosting.json','dist/.openai/hosting.json')
 
-// A standalone static export. It has no dependency on the legacy worker.
+// Самостоятельный статический экспорт без зависимости от прежнего обработчика.
 if (process.argv.includes('--pages')) {
   const out = 'dist/pages'
   rmSync(out,{recursive:true,force:true})

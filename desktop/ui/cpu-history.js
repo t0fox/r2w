@@ -1,6 +1,6 @@
-// AGPL-3.0-only. App.prototype.renderCpuHistory is copied intact from
-// crates/r2o-panel/assets/panel.js in t0fox/r2o at 63d11775e6dce8b04e76b739c148c7e29f6b5385.
-// The adapter supplies the measured R2W process tree load, never system load.
+// AGPL-3.0-only. Метод App.prototype.renderCpuHistory перенесён без изменений
+// из crates/r2o-panel/assets/panel.js в t0fox/r2o на ревизии 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1.
+// Адаптер передаёт измеренную нагрузку дерева процессов R2W.
 (() => {
   'use strict';
   const IDLE_POLL_MS = 5000, POLL_MS = 2500;

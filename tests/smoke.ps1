@@ -1,4 +1,4 @@
-# Disposable, elevated Windows test machine only. Never remove an existing installation.
+# Только на одноразовой Windows с повышенными правами. Существующую установку сохраняем.
 param([switch]$WithDriver)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
@@ -19,7 +19,7 @@ function Read-ServiceSnapshot {
 }
 $unkey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop'
 $installer = (Resolve-Path 'dist/R2W-Desktop-x64.exe').Path
-# Opening the interactive wizard must leave the computer untouched.
+# Открытие мастера установки не должно менять систему.
 $first = Start-Process $installer -PassThru
 try {
     for ($i=0; $i -lt 40 -and !$first.MainWindowHandle; $i++) {
@@ -70,7 +70,7 @@ try {
     if (!$p.CloseMainWindow()) {throw 'Close failed'}
     Start-Sleep 3
     $p.Refresh()
-    # The single-instance plugin keeps its own message window when WebView2 closes.
+    # При закрытии WebView2 окно обмена сообщениями единственного экземпляра остаётся.
     if ($p.HasExited -or $p.MainWindowTitle -eq 'R2W Desktop' -or !(Read-ServiceSnapshot).running) {throw 'tray lifecycle'}
     if ($WithDriver) {
         $p.Refresh()
@@ -84,8 +84,8 @@ try {
         Start-Sleep 5
         $measure.serviceEnabledIdlePercent = 100*((Get-Process r2w-service).CPU-$idleTime)/($t.Elapsed.TotalSeconds*[Environment]::ProcessorCount)
         $measure | ConvertTo-Json -Depth 4 | Set-Content build/measurements.json
-        # Bring the existing tray process back. Measure this GUI tree while real
-        # requests are processed, excluding unrelated browsers on the same host.
+        # Возвращаем процесс из трея. Измеряем его дерево во время настоящих
+        # запросов, исключая посторонние браузеры на той же машине.
         Start-Process $gui
         Start-Sleep 8
         $p.Refresh()
@@ -108,7 +108,7 @@ try {
             [ordered]@{name=$_.ProcessName;workingSet=$_.WorkingSet64;percent=100*($_.CPU-$startCpu[$_.Id])/$duration/[Environment]::ProcessorCount}
         })
         $measure | ConvertTo-Json -Depth 5 | Set-Content build/measurements.json
-        # Default minimize action must release the reopened WebView2 as well.
+        # При повторном сворачивании WebView2 тоже должен освободиться.
         Add-Type -Namespace R2W -Name Window -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
@@ -184,8 +184,8 @@ public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
     $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
     & $compiler /V2 /DR2W_ROLLBACK_TEST packaging/setup.nsi
     if ($LASTEXITCODE) {throw 'Could not compile rollback test'}
-    # Windows can keep a mapped driver in a retired directory until reboot.
-    # Verify why an existing location was refused, without deleting its contents.
+    # До перезагрузки Windows может удерживать драйвер в прежнем каталоге.
+    # Проверяем причину отказа для существующего пути и сохраняем содержимое папки.
     if (Test-Path $original) {
         Get-ChildItem -Force -Recurse $original | Select-Object Name,Length
         $probe = Start-Process $helper -ArgumentList "check `"$original`" `"$dest`"" -Wait -PassThru

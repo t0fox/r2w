@@ -1,5 +1,5 @@
-//! Local control plane. Only the interactive desktop, administrators and SYSTEM.
-//! A single persistent first instance prevents takeover across requests.
+//! Локальное управление для интерактивного сеанса, администраторов и SYSTEM.
+//! Постоянный первый экземпляр исключает подмену канала между запросами.
 use crate::*;
 use std::{
     fs::{File, OpenOptions},
@@ -22,8 +22,8 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::w;
 const NAME: &str = r"\\.\pipe\R2W.Desktop.v1";
-// Read data and pipe attributes (including peer PID), write data only.
-// FILE_GENERIC_WRITE would also authorize creating a server pipe instance.
+// Читаем данные и атрибуты канала вместе с PID. Записываем только данные.
+// FILE_GENERIC_WRITE также разрешил бы создавать серверный экземпляр канала.
 const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
 const _: () = assert!(CLIENT_ACCESS == 0x12008b && CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE == 0);
 const SIZE: usize = 512 * 1024;
@@ -109,8 +109,8 @@ impl Ipc for Local {
         request_peer(NAME, pid, command)
     }
 }
-/// Portable uses a different first-instance pipe and authenticates the
-/// process returned by ShellExecuteExW, never a service name or path alone.
+/// Переносная версия открывает собственный канал и проверяет процесс,
+/// полученный от ShellExecuteExW. Одного имени службы или пути недостаточно.
 fn session_name(pid: u32) -> String {
     format!("{NAME}.session.{pid}")
 }
@@ -203,7 +203,7 @@ impl Server {
     ) -> io::Result<Self> {
         unsafe {
             let mut descriptor = null_mut();
-            // No FILE_CREATE_PIPE_INSTANCE for interactive clients.
+            // Для интерактивных клиентов исключаем FILE_CREATE_PIPE_INSTANCE.
             check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 w!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12008b;;;IU)"),
                 1,
@@ -237,9 +237,9 @@ impl Server {
         let start = Instant::now();
         let mut data = Vec::new();
         while start.elapsed().as_millis() < timeout as u128 {
-            // On a PIPE_NOWAIT server an empty ReadFile can report EOF
-            // while the peer is still connected. Don't discard a buffered
-            // reply until the client has had time to read and acknowledge it.
+            // На сервере PIPE_NOWAIT пустой ReadFile может вернуть EOF
+            // при активном соединении. Даём клиенту время прочитать
+            // и подтвердить ответ перед очисткой буфера.
             let mut pending = 0;
             unsafe {
                 check(PeekNamedPipe(
@@ -277,7 +277,7 @@ impl Server {
         let h = self.0.as_raw_handle();
         unsafe {
             if ConnectNamedPipe(h, null_mut()) != 0 {
-                // In nonblocking mode a successful first call means listening.
+                // Успех первого вызова в неблокирующем режиме означает ожидание клиента.
                 return Ok(());
             } else {
                 match GetLastError() {
@@ -348,7 +348,7 @@ fn replace(a: &Path, b: &Path) -> io::Result<()> {
         ))
     }
 }
-/// Process creation time and cumulative CPU time, both in 100 ns units.
+/// Время создания процесса и накопленное время CPU в единицах по 100 нс.
 pub fn process_times() -> Option<(u64, u64)> {
     let [mut start, mut end, mut k, mut u] = [FILETIME::default(); 4];
     let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);

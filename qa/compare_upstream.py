@@ -1,8 +1,6 @@
-"""Audit R2O inputs without changing either checkout.
+"""Сверка R2O без изменения рабочих копий. Дополнительное сравнение только читает деревья Git.
 
-python3 qa/compare_upstream.py ../r2o [--against origin/main]
-The optional comparison reads Git trees only. Never run code from a moving ref.
-"""
+python3 qa/compare_upstream.py ../r2o [--against origin/main]"""
 import argparse
 import re
 import subprocess
@@ -79,6 +77,8 @@ voice = "crates/r2o-datapath/src/r2o_voice.rs"
 rtp = fragment(voice, "#[derive(Default)]\nstruct RtpSequenceProgress",
                "/// Ждёт валидный Discovery-ответ")
 body = (root / "engine/src/path/rtp.rs").read_text(encoding="utf-8")
+rtp = rtp.replace("// With RTCP multiplexing, RTP payload types 64–95 overlap RTCP packet types.",
+                  "// При совмещении с RTCP типы нагрузки RTP 64–95 пересекаются с типами пакетов RTCP.")
 require(body.split("\n", 2)[2].strip() == rtp, "RTP sequence tracker or parser differs")
 check("engine/src/path/voice.rs",
       "const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;")
@@ -102,8 +102,8 @@ if args.against:
     paths = ["Cargo.toml", "Cargo.lock", "crates/r2o-core", "crates/r2o-datapath",
              "crates/r2o-controller", "crates/r2o-telegram", "crates/r2o-manager",
              "vendor", "router/files/meta-ranges.txt", "crates/r2o-panel"]
-    # This compares two R2O trees. Only the two Cargo dependencies above are
-    # linked directly. A matching tree does not imply Windows feature parity.
+    # Сравниваем два дерева R2O. Подключены только две указанные зависимости Cargo.
+    # Совпадение дерева само по себе не доказывает соответствие функций Windows.
     different = []
     for path in paths:
         before = git("rev-parse", "--verify", rev + ":" + path).decode().strip()

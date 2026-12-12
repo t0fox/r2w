@@ -1,5 +1,5 @@
 'use strict';
-// Windows bridge for the R2O panel. Keep UI navigation independent of IPC.
+// Связь панели R2O с Windows. Навигация не зависит от обмена с движком.
 const $ = (id) => document.getElementById(id);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const root = document.documentElement;
@@ -159,7 +159,7 @@ for (const k of ['light', 'compact', 'motion']) $(k).onchange = () => setMode(k,
 reduce.addEventListener('change', settings);
 const nav = all('.index a[data-nav]'),
   screens = all('[data-screen]');
-// Adapted from R2O showScreen / animateScreen. The rail capsule moves in place.
+// Адаптация showScreen и animateScreen из R2O. Индикатор перемещается внутри панели навигации.
 function show(id, first = false) {
   const next = $(id),
     item = nav.find((a) => a.dataset.nav === id);
@@ -655,7 +655,7 @@ function overview() {
   rows('meta-mini', metaRows());
 }
 
-// Expand the currently inspected branch only. Preserve open cards across IPC polls.
+// Раскрываем только выбранную ветвь. Сохраняем открытые карточки между запросами.
 function fold(key, title, subtitle, meta, glyph, body) {
   const n = el('details', 'box-card disclosure');
   n.dataset.key = key;
@@ -1162,7 +1162,7 @@ function events(id, limit = 160) {
 }
 $('query').oninput = $('kind').onchange = () => events('events');
 
-// A rolling, opt-in history. It contains only times, byte counts and CPU readings.
+// История включается по желанию и содержит только время, число байтов и показания CPU.
 let historyRows = read('memoryHistory', []),
   pin = null;
 $('collect').checked = read('collect', false);
@@ -1315,8 +1315,8 @@ const help = {
   denied: 'Windows отклонила запрос. Обновите службу и панель одним установщиком.',
   unavailable: 'Повторите подключение к службе.',
 };
-// Only materialise groups on a full snapshot. Leave the inspected catalog
-// stable while the engine is collecting new results in the background.
+// Группируем записи при получении полного снимка. Пока движок собирает
+// новые результаты, пользователь продолжает читать открытый каталог.
 let revision,
   totals,
   catalogHistory = [],

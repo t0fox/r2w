@@ -1,4 +1,4 @@
-# Disposable Windows runner only. Exercise the exact single-file payload.
+# На одноразовой машине Windows проверяем именно поставляемый переносной EXE.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $base = Join-Path $env:TEMP ("R2W Проверка " + [Guid]::NewGuid().ToString('N'))

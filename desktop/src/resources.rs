@@ -1,4 +1,4 @@
-//! Count only WebView2 processes descending from this instance, never Edge tabs.
+//! Учитываем только дочерние процессы WebView2 этого экземпляра, исключая вкладки Edge.
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use windows_sys::Win32::{
@@ -71,7 +71,7 @@ impl Resources {
         unsafe {
             let [mut idle, mut k, mut u] = [FILETIME::default(); 3];
             if GetSystemTimes(&mut idle, &mut k, &mut u) != 0 {
-                // Includes idle time. This is the denominator across logical processors.
+                // Суммарное время логических процессоров вместе с простоем служит знаменателем.
                 let now = ticks(k) + ticks(u);
                 if let Some(then) = self.capacity.replace(now) {
                     total = now.saturating_sub(then);
@@ -125,7 +125,7 @@ mod tests {
     fn one_interval_and_no_spike_on_restart() {
         let mut last = None;
         assert_eq!(sample(&mut last, Some((1, 90)), 0), None);
-        // One fully occupied core on a four-core machine.
+        // Полная загрузка одного ядра на четырёхъядерной машине.
         assert_eq!(sample(&mut last, Some((1, 190)), 400), Some(25.0));
         assert_eq!(sample(&mut last, Some((2, 500)), 400), None);
         assert_eq!(sample(&mut last, Some((2, 500)), 400), Some(0.0));

@@ -149,7 +149,7 @@ struct Service {
 }
 impl Service {
     fn save(&mut self) {
-        // Only the unelevated GUI persists portable snapshots.
+        // Состояние переносной версии сохраняет только панель с обычными правами.
         let Some(disk) = &self.disk else { return };
         let snapshot = {
             let mut e = self.engine.lock().unwrap();
@@ -332,7 +332,7 @@ fn run(
     let mut engine = Engine::default();
     engine.config = disk.load()?;
     if owner.is_some() {
-        // Portable never activates just because a state file says so.
+        // Переносная версия требует явного запуска независимо от файла состояния.
         engine.config.enabled = false;
     }
     engine.reset(network::Adapters.context().unwrap_or_default());

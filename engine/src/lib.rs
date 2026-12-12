@@ -1,4 +1,4 @@
-//! Windows policy around the pinned upstream protocol implementation.
+//! Адаптер Windows для закреплённой версии протоколов R2O.
 mod discovery;
 mod learning;
 pub use learning::Entry;
@@ -18,7 +18,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SERVICE: &str = "R2WDesktop";
 
 pub trait PacketIo {
-    // A dedicated WinDivert queue can pace the original outside the engine lock.
+    // Отдельная очередь WinDivert позволяет задержать оригинал вне блокировки движка.
     fn binding(&mut self, packet: &[u8]) -> io::Result<()> {
         self.send(packet)
     }
@@ -166,7 +166,7 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
-/// Local-only, bounded presentation of Discovery. Never saved in Config.
+/// Ограниченный локальный снимок Discovery. В Config не сохраняется.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Observation {
     pub id: u64,

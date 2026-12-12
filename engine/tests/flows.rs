@@ -69,7 +69,7 @@ fn server() -> Vec<u8> {
 fn address_only_hello_requires_clean_framing_and_never_promotes_server_hello() {
     let mut hello = HELLO.to_vec();
     let sni = r2o_core::tls::complete_sni(&hello).unwrap();
-    // Unknown extension, same length as the original server_name.
+    // Неизвестное расширение той же длины, что и исходное server_name.
     hello[sni.start - 9..sni.start - 7].copy_from_slice(&0xfafau16.to_be_bytes());
     assert!(r2o_core::control::valid_no_sni_client_hello(&hello));
     for v6 in [false, true] {
@@ -567,7 +567,7 @@ fn discovery_window_is_bounded_and_cleared_on_network_change() {
     assert!(e.outcomes.is_empty());
 }
 
-// Replace only the SNI and its enclosing lengths in the upstream ClientHello fixture.
+// В образце ClientHello из R2O заменяем только SNI и длины содержащих его полей.
 fn hello_named(host: &str) -> Vec<u8> {
     let mut data = HELLO.to_vec();
     let range = r2o_core::tls::complete_sni(HELLO).unwrap();

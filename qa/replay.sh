@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run offline packet comparisons in a copy. No network driver, GUI or root.
+# Сравниваем пакеты в копии без сети, драйвера, интерфейса и прав администратора.
 set -euo pipefail
 upstream=$(realpath "${1:?Pass the path to the R2O Git repository}")
 cd "$(dirname "$0")/.."
@@ -14,8 +14,8 @@ for fixture in quic_v2_initial.bin quic_v1_initial_no_sni.bin; do
     git -C "$upstream" show "$rev:crates/r2o-core/tests/fixtures/$fixture" > "$work/engine/tests/fixtures/$fixture"
 done
 cargo test --locked --manifest-path "$work/Cargo.toml" -p r2w-engine --test replay -- parity_ --nocapture --test-threads=1
-# Compile only the already verified cost functions from the same immutable rev.
-# Nothing from the upstream worktree or its moving default branch is executed.
+# Компилируем только проверенные функции стоимости из той же ревизии.
+# Не выполняем код из рабочей копии или изменяемой ветки R2O.
 git -C "$upstream" show "$rev:crates/r2o-controller/src/discovery/outcomes.rs" > "$work/outcomes.rs"
 python3 - "$work" <<'PY'
 from pathlib import Path

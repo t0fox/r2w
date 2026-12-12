@@ -1,6 +1,6 @@
-//! Adapted from r2o-telegram/src/dc_discovery.rs and diagnostics.rs, AGPL-3.0.
-//! Fixed DC map and a new unauthenticated req_pq_multi through our own SOCKS
-//! listener. Neither the user's Telegram session nor any account data is read.
+//! Адаптировано из r2o-telegram/src/dc_discovery.rs и diagnostics.rs, AGPL-3.0.
+//! Посылаем новый req_pq_multi без авторизации через свой SOCKS по фиксированной карте DC.
+//! Диагностика не обращается к сеансу пользователя или данным аккаунта.
 use engine::DcCheck;
 use std::{
     io,
@@ -99,7 +99,7 @@ async fn exchange(dc: u8, media: bool) -> io::Result<bool> {
 
 pub async fn listen(mut work: mpsc::Receiver<std::sync::Arc<Vec<String>>>, report: Results) {
     while let Some(_scope) = work.recv().await {
-        // Run one pair per DC. Dropping the server runtime cancels pending checks.
+        // Одна пара на каждый DC. Остановка сервера отменяет незавершённые проверки.
         for dc in 1..=5 {
             let one = |media| async move {
                 let started = Instant::now();

@@ -1,5 +1,5 @@
-//! A single signed Windows manifest covers both executables and the driver.
-//! The private key never goes into a build or a workstation's state file.
+//! Общий подписанный манифест Windows описывает оба приложения и драйвер.
+//! Закрытый ключ не входит в сборку и не хранится в файле состояния.
 use ed25519_dalek::{Signature, VerifyingKey, pkcs8::DecodePublicKey};
 use sha2::{Digest, Sha256};
 use std::{
@@ -69,7 +69,7 @@ pub fn run(dir: PathBuf) -> Result<bool> {
     file.sync_all()?;
     drop(file);
     drop(bytes);
-    // Keep a read-only sharing handle until ShellExecute has opened the image.
+    // До открытия образа через ShellExecute разрешаем только совместное чтение.
     let mut file = OpenOptions::new().read(true).share_mode(1).open(&path)?;
     let mut sha = Sha256::new();
     std::io::copy(&mut (&mut file).take(MAX + 1), &mut sha)?;

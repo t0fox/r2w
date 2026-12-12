@@ -1,7 +1,4 @@
-"""Measure public navigation in a fresh Chrome session for each visit.
-Run on a disposable Windows machine with R2W enabled and an empty catalog.
-Only public pages are opened. No login, challenge handling or form submission.
-"""
+"""Измерения публичных страниц в отдельных сеансах Chrome на одноразовой Windows с включённым R2W и пустым каталогом. Вход в учётные записи, прохождение проверок и отправка форм исключены."""
 import json
 import os
 import pathlib

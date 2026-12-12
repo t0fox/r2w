@@ -1,4 +1,4 @@
-# Only for the disposable hosted Windows test machine, after installation.
+# Только для одноразовой машины Windows после установки.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This check requires an ephemeral GitHub-hosted Windows runner'

@@ -1,5 +1,5 @@
-//! Client evidence follows the checks in r2o-datapath/src/client_tls.rs.
-//! One worker orders sends, outcomes and generation changes on a given path.
+//! Проверки клиентских ответов основаны на r2o-datapath/src/client_tls.rs.
+//! Для одного пути отправка, учёт исходов и смена поколений согласованы.
 use crate::*;
 use r2o_core::{
     control::*,
@@ -22,8 +22,8 @@ struct Key {
     peer: SocketAddr,
     transport: u8,
     interface: u32,
-    // A UDP socket may carry several independent QUIC connections.
-    // Length-prefixed client SCID, also the DCID of a server Initial.
+    // Независимые соединения QUIC могут использовать общий сокет UDP.
+    // Первым байтом хранится длина SCID клиента. Сервер возвращает этот SCID как DCID в Initial.
     client_cid: [u8; 21],
 }
 fn client_cid(data: &[u8], outbound: bool) -> Option<[u8; 21]> {
@@ -103,8 +103,8 @@ pub struct Engine {
     pub dirty: bool,
     pub catalog_revision: u64,
     last_prune: Option<Instant>,
-    // The diagnosing adapter owns the strong reference only for the lifetime
-    // of a check. Cancellation drops it even if the worker has been aborted.
+    // Адаптер диагностики удерживает сильную ссылку только во время проверки.
+    // При отмене ссылка освобождается даже при аварийной остановке задачи.
     pub diagnostic_hosts: std::sync::Weak<Vec<String>>,
     flows: HashMap<Key, Flow>,
     syn: HashMap<Key, Opening>,
@@ -290,8 +290,8 @@ impl Engine {
         } else {
             self.stats.cold_ms = Some(ms)
         }
-        // ServerHello alone cannot prove Finished for a nameless endpoint.
-        // A late positive remains visible without replacing a newer decision.
+        // Для цели без имени ServerHello не доказывает получение Finished.
+        // Поздний ответ остаётся виден в истории и сохраняет более новое решение.
         if f.address_only
             || f.superseded
             || self
@@ -308,8 +308,8 @@ impl Engine {
         }
         self.failed.remove(&f.target);
         self.checks.cancel(&f.target);
-        // Record warm latency as well. Limit disk writes and full catalog IPC
-        // once a recipe has eight fresh observations.
+        // Учитываем задержку повторов. После восьми свежих подтверждений
+        // ограничиваем частоту записи на диск и передачи полного каталога.
         if f.warm
             && self.config.catalog.experience.iter().any(|entry| {
                 entry.target == f.target
@@ -500,7 +500,7 @@ impl Engine {
         }
         if let Some(t) = &tcp {
             if t.flags & 4 != 0 {
-                // A local abort gives no evidence about the remote recipe.
+                // Прерывание со стороны клиента не даёт оснований штрафовать план.
                 if self.flows.get(&k).is_some_and(|f| f.end == t.sequence)
                     && let Some(f) = self.flows.remove(&k)
                 {
@@ -519,8 +519,8 @@ impl Engine {
                         self.stats.retries += 1;
                         return None;
                     }
-                    // Warm the address lookup without delaying the SYN. Never
-                    // trust an IP hint until the complete client scope agrees.
+                    // Ищем адрес заранее, пропуская SYN без задержки.
+                    // Используем подсказку только после полной сверки контекста клиента.
                     let hint = self
                         .config
                         .catalog
@@ -543,8 +543,8 @@ impl Engine {
                         },
                     );
                 }
-                // WATCH and ACTIVE use different queues. A delayed SYN from
-                // this same connection must not erase a hello already received.
+                // WATCH и ACTIVE читают разные очереди. Запоздалый SYN того же
+                // соединения не должен удалить уже полученный ClientHello.
                 if self
                     .flows
                     .get(&k)
@@ -616,15 +616,15 @@ impl Engine {
                     let range = match hello.record_end {
                         Some(end) => tls::complete_sni(&data[..end])?,
                         None if hello.extensions_truncated => {
-                            // Require a coherent upstream ClientHello prefix and a complete
-                            // SNI. Only the server ACK for the *whole record* can count.
+                            // Нужны корректный префикс ClientHello по правилам R2O и полный SNI.
+                            // Засчитываем только ACK от сервера за всю запись.
                             expected = tls::ClientHelloRecordSplit::at_prefix(data)?.end;
                             hello.sni_range?
                         }
                         None => return None,
                     };
-                    // Match the upstream RTC WebSocket endpoint on BOTH host and port.
-                    // A TLS service merely sharing a Discord port must pass untouched.
+                    // Для сигнального канала RTC сверяем и имя, и порт по правилам R2O.
+                    // Остальные службы TLS на этих портах пропускаем без изменений.
                     if peer.port() != 443
                         && !tls::is_discord_rtc_websocket(&data[range.clone()], peer.port())
                     {
@@ -692,9 +692,9 @@ impl Engine {
             self.protector.learn(&self.config, &target.host, at);
         }
         let end = input.seq.wrapping_add(expected as u32);
-        // A retransmission shares its ACK and server response with the first
-        // attempt. Keep the same recipe and deadline even if parallel flows
-        // changed the ranking in the meantime.
+        // Для повтора и первой отправки сервер возвращает общий ACK и ответ.
+        // Сохраняем план и срок ожидания, даже если параллельные потоки
+        // успели изменить порядок кандидатов.
         let prior = self.flows.remove(&k).filter(|old| {
             old.target == target
                 && old.address_only == address_only
@@ -835,8 +835,8 @@ impl Engine {
     }
 }
 
-// Called only for a parsed UDP packet with a fixed IPv4/IPv6 header.
-// Sender always recalculates the IP and UDP checksums before injection.
+// Только для разобранного UDP с фиксированным заголовком IPv4 или IPv6.
+// Перед отправкой Sender пересчитывает контрольные суммы IP и UDP.
 fn udp_with_payload(packet: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
     let off = PacketView::parse(packet)?.udp_payload_range(packet)?.start;
     let mut reply = packet[..off].to_vec();
