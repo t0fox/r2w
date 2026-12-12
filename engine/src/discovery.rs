@@ -27,6 +27,25 @@ pub struct Target {
     pub prefix: bool,
 }
 impl Target {
+    pub(crate) fn address(
+        network: &str,
+        interface: u32,
+        endpoint: SocketAddr,
+        shape: u8,
+        profile: u8,
+    ) -> Self {
+        Self {
+            host: endpoint.ip().to_string(),
+            network: network.into(),
+            interface,
+            endpoint,
+            transport: 6,
+            shape,
+            profile,
+            backend: BACKEND,
+            prefix: false,
+        }
+    }
     pub fn is_rtc(&self) -> bool {
         self.transport == 6
             && r2o_core::tls::is_discord_rtc_websocket(self.host.as_bytes(), self.endpoint.port())

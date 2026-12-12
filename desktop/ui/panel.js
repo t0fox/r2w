@@ -61,6 +61,10 @@ const evidence = (r) =>
       ? 'Полный HTTP'
       : 'Ответ протокола';
 const stages = {
+  closed: 'Соединение закрыто',
+  cancelled: 'Клиент прервал запрос',
+  invalid: 'Неполный или неверный ответ',
+  http_error: 'HTTP вне диапазона 200–399',
   reset: 'Сброс TCP',
   alert: 'Отказ TLS',
   pending: 'Ожидание ответа',
@@ -276,7 +280,7 @@ const services = [
   ['voice', 'voice', 'Discord Voice'],
   ['protector', 'shield', 'Meta Protector'],
 ];
-const rtcStages = ['Ожидание RTC', 'Запрос TLS', 'Ответ TLS', 'Сброс TCP', 'Отказ TLS', 'Тайм-аут TLS'];
+const rtcStages = ['Ожидание RTC', 'Запрос TLS', 'Ответ TLS', 'Сброс TCP', 'Отказ TLS', 'Тайм-аут TLS', 'Сервер закрыл TCP', 'Клиент прервал запрос'];
 const voiceTitle = (m) => (m.voice_stage ? voiceStages[m.voice_stage] : rtcStages[m.rtc_stage || 0]);
 const voiceStages = ['Ожидание RTC', 'Запрос отправлен', 'UDP подключён', 'Обмен RTP', 'Нет ответа', 'RTP не подтверждён', 'Нет активности'];
 const products = ['Facebook', 'Instagram', 'WhatsApp', 'Messenger', 'Threads', 'Quest', 'FB CDN'];
@@ -461,7 +465,7 @@ function updateFlow(node, r) {
     const step = node.lastElementChild.children[i];
     let cls = '';
     if (i < 2 || ['application', 'protocol'].includes(r.stage) || (i === 2 && r.acked)) cls = 'done';
-    else if (['timeout', 'reset', 'alert'].includes(r.stage)) cls = 'lost';
+    else if (['timeout', 'reset', 'alert', 'closed', 'cancelled', 'invalid', 'http_error'].includes(r.stage)) cls = 'lost';
     else if (i === 2 || r.stage === 'ACK') cls = 'waiting';
     if (step.className !== cls) step.className = cls;
     put(step, value);
@@ -1041,6 +1045,8 @@ function adapters() {
             'Сигнальное соединение сброшено до начала голосового обмена. При новом подключении R2W сменит план.',
             'Клиент получил отказ TLS. UDP-подключение ещё не началось.',
             'Голосовой сервер не ответил на TLS. При повторном подключении R2W попробует следующий план.',
+            'Сервер закрыл соединение до ответа TLS.',
+            'Клиент прервал запрос. Эта попытка не влияет на подбор.',
           ][m.rtc_stage || 0],
           'Ожидаем ответ голосового сервера на запрос этого клиента.',
           'Сервер ответил. Ждём последовательность голосовых пакетов в обе стороны.',
