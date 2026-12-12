@@ -1,0 +1,245 @@
+#![windows_subsystem = "windows"]
+mod update;
+use engine::{
+    Command, Ipc, ServiceControl, Snapshot,
+    win::{Local, Meter},
+};
+use std::{
+    io,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tauri::{
+    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const PREFS: &str = r"Software\R2O Desktop";
+static UPDATING: AtomicBool = AtomicBool::new(false);
+static LOCK: Mutex<()> = Mutex::new(());
+static MESSAGE: Mutex<String> = Mutex::new(String::new());
+fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
+    let hk = RegKey::predef(HKEY_CURRENT_USER);
+    if name == "autostart" {
+        let (key, _) = hk.create_subkey(RUN)?;
+        let command = format!("\"{}\" --tray", std::env::current_exe()?.display());
+        if let Some(on) = value {
+            if on {
+                key.set_value("R2O Desktop", &command)?
+            } else if key.get_value::<String, _>("R2O Desktop").is_ok() {
+                key.delete_value("R2O Desktop")?
+            }
+        }
+        Ok(key
+            .get_value::<String, _>("R2O Desktop")
+            .is_ok_and(|s| s == command))
+    } else if name == "updates" {
+        let (key, _) = hk.create_subkey(PREFS)?;
+        if let Some(on) = value {
+            key.set_value("Updates", &(on as u32))?
+        }
+        Ok(key.get_value::<u32, _>("Updates").unwrap_or(1) != 0)
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+fn ipc(op: Command) -> io::Result<Snapshot> {
+    let _g = LOCK.lock().unwrap();
+    if op == Command::Enable && Local.request(Command::Status).is_err() {
+        Local.start()?
+    }
+    Local.request(op)
+}
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if let Err(e) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("R2O Desktop")
+        .inner_size(915., 618.)
+        .min_inner_size(720., 520.)
+        .center()
+        .build()
+    {
+        *MESSAGE.lock().unwrap() = format!("WebView2 · {e}");
+    }
+}
+fn check_update(app: &AppHandle) {
+    if UPDATING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    *MESSAGE.lock().unwrap() = "Проверка обновлений…".into();
+    thread::spawn(move || {
+        let message = match app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|d| update::run(d.join("Updates")).map_err(|e| e.to_string()))
+        {
+            Ok(true) => {
+                app.exit(0);
+                "Запуск установщика".into()
+            }
+            Ok(false) => "Установлена последняя версия".into(),
+            Err(e) => format!("Обновление недоступно · {e}"),
+        };
+        *MESSAGE.lock().unwrap() = message;
+        UPDATING.store(false, Ordering::Release);
+    });
+}
+#[tauri::command]
+async fn control(op: Command) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move||{
+        static METER:std::sync::LazyLock<Mutex<Meter>>=std::sync::LazyLock::new(Default::default);
+        let s=match ipc(op){
+            Ok(s)=>s,
+            Err(e) if op==Command::Status=>Snapshot{error:e.to_string(),..Default::default()},
+            Err(e)=>return Err(e.to_string())
+        };
+        let (cpu,mem)=METER.lock().unwrap().read();
+        Ok(serde_json::json!({"service":s,"version":engine::VERSION,"cpu":cpu,"memory":mem,
+            "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
+            "update":MESSAGE.lock().unwrap().clone()}))
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn preference(name: String, on: bool) -> Result<bool, String> {
+    setting(&name, Some(on)).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn upgrade(app: AppHandle) {
+    check_update(&app)
+}
+#[tauri::command]
+async fn export(app: AppHandle) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> io::Result<String> {
+        let mut s = ipc(Command::Status)?;
+        for row in &mut s.catalog {
+            row.target.host.clear();
+            row.target
+                .endpoint
+                .set_ip(if row.target.endpoint.is_ipv4() {
+                    std::net::Ipv4Addr::UNSPECIFIED.into()
+                } else {
+                    std::net::Ipv6Addr::UNSPECIFIED.into()
+                });
+            row.target.network.clear()
+        }
+        s.network.clear();
+        let path = dir.join(format!("r2o-desktop-{}.json", engine::now()));
+        let f = std::fs::File::create_new(&path)?;
+        serde_json::to_writer_pretty(f, &s)?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+fn main() {
+    if std::env::args().any(|a| a == "--self-test") {
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        if engine::VERSION != context.package_info().version.to_string() {
+            std::process::exit(2)
+        }
+        return;
+    }
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|a| a == "--shutdown-ui") {
+                app.exit(0)
+            } else if !args.iter().any(|a| a == "--tray") {
+                show(app)
+            }
+        }))
+        .invoke_handler(tauri::generate_handler![
+            control, preference, upgrade, export
+        ])
+        .setup(|app| {
+            if std::env::args().any(|a| a == "--shutdown-ui") {
+                app.handle().exit(0);
+                return Ok(());
+            }
+            let menu = MenuBuilder::new(app)
+                .text("open", "Открыть R2O")
+                .separator()
+                .text("on", "Включить")
+                .text("off", "Отключить обработку")
+                .separator()
+                .text("quit", "Выйти из интерфейса")
+                .text("stop", "Остановить службу и выйти")
+                .build()?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("R2O Desktop")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        show(tray.app_handle())
+                    }
+                })
+                .on_menu_event(|app, event| {
+                    let op = match event.id().as_ref() {
+                        "open" => return show(app),
+                        "quit" => return app.exit(0),
+                        "on" => Command::Enable,
+                        "off" => Command::Disable,
+                        "stop" => Command::Stop,
+                        _ => return,
+                    };
+                    let app = app.clone();
+                    thread::spawn(move || match ipc(op) {
+                        Ok(_) if op == Command::Stop => app.exit(0),
+                        Err(_) => {
+                            let a = app.clone();
+                            let _ = app.run_on_main_thread(move || show(&a));
+                        }
+                        _ => (),
+                    });
+                })
+                .build(app)?;
+            if !std::env::args().any(|a| a == "--tray") {
+                show(app.handle())
+            }
+            let a = app.handle().clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(20));
+                loop {
+                    if setting("updates", None).unwrap_or(false) {
+                        check_update(&a)
+                    }
+                    thread::sleep(Duration::from_secs(86400));
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("R2O Desktop");
+    // Closing destroys the WebView, freeing its renderer. Tray owns the app lifetime.
+    app.run(|_, event| {
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit()
+        }
+    });
+}

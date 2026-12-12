@@ -1,0 +1,146 @@
+use engine::{Engine, Routing};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use windows_sys::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
+
+pub struct Adapters;
+impl Routing for Adapters {
+    fn context(&self) -> io::Result<String> {
+        let mut len = 16384;
+        let mut names = vec![];
+        loop {
+            if len > 1024 * 1024 {
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            let mut p = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            unsafe {
+                let rc = GetAdaptersAddresses(
+                    0,
+                    GAA_FLAG_INCLUDE_GATEWAYS
+                        | GAA_FLAG_SKIP_FRIENDLY_NAME
+                        | GAA_FLAG_SKIP_MULTICAST
+                        | GAA_FLAG_SKIP_ANYCAST,
+                    std::ptr::null(),
+                    p,
+                    &mut len,
+                );
+                if rc == 111 {
+                    continue;
+                }
+                if rc == 232 {
+                    return Ok(String::new());
+                }
+                if rc != 0 {
+                    return Err(io::Error::from_raw_os_error(rc as i32));
+                }
+                while let Some(a) = p.as_ref() {
+                    p = a.Next;
+                    if a.OperStatus != IfOperStatusUp
+                        || a.IfType == 24
+                        || a.FirstUnicastAddress.is_null()
+                    {
+                        continue;
+                    }
+                    let mut digest = Sha256::new();
+                    digest.update(a.NetworkGuid.data1.to_le_bytes());
+                    digest.update(a.NetworkGuid.data2.to_le_bytes());
+                    digest.update(a.NetworkGuid.data3.to_le_bytes());
+                    digest.update(a.NetworkGuid.data4);
+                    digest.update(a.Luid.Value.to_le_bytes());
+                    digest.update(a.Ipv4Metric.to_le_bytes());
+                    digest.update(a.Ipv6Metric.to_le_bytes());
+                    let mut g = a.FirstGatewayAddress;
+                    while let Some(row) = g.as_ref() {
+                        let addr = row.Address;
+                        if !addr.lpSockaddr.is_null() && (1..=128).contains(&addr.iSockaddrLength) {
+                            digest.update(std::slice::from_raw_parts(
+                                addr.lpSockaddr.cast::<u8>(),
+                                addr.iSockaddrLength as usize,
+                            ));
+                        }
+                        g = row.Next;
+                    }
+                    names.push(digest.finalize());
+                }
+            }
+            break;
+        }
+        if names.is_empty() {
+            return Ok(String::new());
+        }
+        names.sort();
+        let mut hash = Sha256::new();
+        for name in names {
+            hash.update(name)
+        }
+        Ok(format!("{:x}", hash.finalize())[..24].to_string())
+    }
+}
+// Only initiated from the diagnostic button, for a previously seen TLS path.
+// Re-resolve the exact SNI with Windows and bind before connect to isolate the probe.
+pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
+    use socket2::{Domain, Socket, Type};
+    let t = {
+        let e = engine.lock().unwrap();
+        e.config
+            .catalog
+            .rows
+            .iter()
+            .find(|b| {
+                b.target.transport == 6
+                    && b.target.endpoint.port() == 443
+                    && b.target.network == e.network
+            })
+            .map(|b| b.target.clone())
+            .ok_or_else(|| io::Error::other("Сначала откройте HTTPS-сайт"))?
+    };
+    let addr = t.endpoint;
+    if !(t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr) {
+        return Err(io::Error::other("DNS вернул другой адрес"));
+    }
+    let s = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    let any: SocketAddr = if addr.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    }
+    .parse()
+    .unwrap();
+    s.bind(&any.into())?;
+    let port = s.local_addr()?.as_socket().unwrap().port();
+    {
+        let mut e = engine.lock().unwrap();
+        if e.network != t.network {
+            return Err(io::Error::other("Сеть изменилась"));
+        }
+        e.exclude_probe(port, addr);
+    }
+    let deadline = Duration::from_secs(3);
+    s.connect_timeout(&addr.into(), deadline)?;
+    s.set_read_timeout(Some(deadline))?;
+    s.set_write_timeout(Some(deadline))?;
+    let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+    let mut stream = tls
+        .connect(&t.host, TcpStream::from(s))
+        .map_err(io::Error::other)?;
+    write!(
+        stream,
+        "HEAD / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        t.host
+    )?;
+    let mut buf = [0; 4096];
+    let n = stream.read(&mut buf)?;
+    if !buf[..n].starts_with(b"HTTP/1.") || n < 12 {
+        return Err(io::Error::other("Нет HTTP-статуса"));
+    }
+    Ok(format!(
+        "Отдельная проба · TLS · HTTP {}",
+        String::from_utf8_lossy(&buf[9..12])
+    ))
+}

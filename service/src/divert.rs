@@ -1,0 +1,189 @@
+//! WinDivert 2.2 NETWORK, x64 only. No driver SCM manipulation.
+use engine::{Engine, PacketIo};
+use std::{
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+};
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+#[repr(C)]
+#[derive(Default, Copy, Clone)]
+struct Address {
+    timestamp: i64,
+    bits: u32,
+    reserved: u32,
+    interface: u32,
+    sub: u32,
+    padding: [u64; 7],
+}
+const _: () = assert!(size_of::<Address>() == 80);
+#[link(name = "WinDivert.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+unsafe extern "system" {
+    fn WinDivertOpen(filter: *const i8, layer: i32, priority: i16, flags: u64) -> HANDLE;
+    fn WinDivertRecv(h: HANDLE, buf: *mut u8, len: u32, n: *mut u32, addr: *mut Address) -> i32;
+    fn WinDivertSend(h: HANDLE, buf: *const u8, len: u32, n: *mut u32, addr: *const Address)
+    -> i32;
+    fn WinDivertShutdown(h: HANDLE, how: i32) -> i32;
+    fn WinDivertClose(h: HANDLE) -> i32;
+    fn WinDivertHelperCalcChecksums(buf: *mut u8, len: u32, addr: *mut Address, flags: u64) -> i32;
+    fn WinDivertHelperCompileFilter(
+        filter: *const i8,
+        layer: i32,
+        object: *mut i8,
+        len: u32,
+        error: *mut *const i8,
+        pos: *mut u32,
+    ) -> i32;
+}
+// Leave bulk TLS and QUIC data in the kernel. Pass-through observation uses
+// SNIFF+RECV_ONLY so clients never depend on the speed of the telemetry loop.
+const ACTIVE:&std::ffi::CStr=c"!loopback and !impostor and outbound and ((tcp and tcp.DstPort == 443 and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1) or (udp and udp.DstPort == 443 and udp.PayloadLength >= 1200 and udp.Payload[0] >= 192))";
+const WATCH:&std::ffi::CStr=c"!loopback and !impostor and ((tcp and ((outbound and (tcp.DstPort == 80 or (tcp.DstPort == 443 and tcp.Syn))) or (inbound and (tcp.SrcPort == 80 or (tcp.SrcPort == 443 and (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or (udp and ((inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or udp.SrcPort == 53 or udp.DstPort == 53 or (udp.SrcPort >= 50000 and udp.SrcPort <= 50099) or (udp.DstPort >= 50000 and udp.DstPort <= 50099))))";
+pub fn check() -> bool {
+    [ACTIVE, WATCH].iter().all(|f| unsafe {
+        WinDivertHelperCompileFilter(
+            f.as_ptr(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) != 0
+    })
+}
+struct Sender {
+    h: HANDLE,
+    address: Address,
+    sniff: bool,
+    scratch: Vec<u8>,
+}
+impl PacketIo for Sender {
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.sniff {
+            return Ok(());
+        }
+        let mut a = self.address;
+        let mut n = 0;
+        self.scratch.clear();
+        self.scratch.extend_from_slice(bytes);
+        let len = bytes.len() as u32;
+        unsafe {
+            if WinDivertHelperCalcChecksums(self.scratch.as_mut_ptr(), len, &mut a, 0) == 0 {
+                // Unrecognized pass-through packet. Preserve its original checksum flags.
+                a = self.address;
+                self.scratch.copy_from_slice(bytes);
+            }
+            if WinDivertSend(self.h, self.scratch.as_ptr(), len, &mut n, &a) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if n != len {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+}
+struct Worker {
+    handle: usize,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<io::Result<()>>>,
+}
+impl Worker {
+    fn spawn(sniff: bool, engine: Arc<Mutex<Engine>>) -> io::Result<Self> {
+        let filter = if sniff { WATCH } else { ACTIVE };
+        let raw = unsafe {
+            WinDivertOpen(
+                filter.as_ptr(),
+                0,
+                if sniff { 10 } else { 0 },
+                if sniff { 5 } else { 0 },
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut worker = Self {
+            handle: raw as usize,
+            stop: Arc::new(AtomicBool::new(false)),
+            join: None,
+        };
+        let handle = worker.handle;
+        let stop = worker.stop.clone();
+        worker.join = Some(
+            thread::Builder::new()
+                .name(if sniff { "observe" } else { "divert" }.into())
+                .spawn(move || {
+                    let mut buf = vec![0; 65575];
+                    let mut tx = Sender {
+                        h: handle as HANDLE,
+                        address: Address::default(),
+                        sniff,
+                        scratch: Vec::with_capacity(4096),
+                    };
+                    loop {
+                        let mut n = 0;
+                        let ok = unsafe {
+                            WinDivertRecv(
+                                tx.h,
+                                buf.as_mut_ptr(),
+                                buf.len() as u32,
+                                &mut n,
+                                &mut tx.address,
+                            )
+                        };
+                        if ok == 0 {
+                            return if stop.load(Ordering::Acquire) {
+                                Ok(())
+                            } else {
+                                Err(io::Error::last_os_error())
+                            };
+                        }
+                        let packet = &buf[..n as usize];
+                        if stop.load(Ordering::Acquire) {
+                            let _ = tx.send(packet);
+                            continue;
+                        }
+                        let out = tx.address.bits & (1 << 17) != 0;
+                        engine
+                            .lock()
+                            .unwrap()
+                            .process(packet, out, tx.address.interface, &mut tx);
+                    }
+                })?,
+        );
+        Ok(worker)
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Stop new receives, drain queued originals and wake the blocked reader.
+        unsafe {
+            WinDivertShutdown(self.handle as HANDLE, 1);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        unsafe {
+            WinDivertClose(self.handle as HANDLE);
+        }
+    }
+}
+pub struct Backend([Worker; 2]);
+impl Backend {
+    pub fn start(state: Arc<Mutex<Engine>>) -> io::Result<Self> {
+        if !check() {
+            return Err(io::Error::other("WinDivert отклонил фильтр"));
+        }
+        let observer = Worker::spawn(true, state.clone())?;
+        Ok(Self([Worker::spawn(false, state)?, observer]))
+    }
+    pub fn failed(&self) -> bool {
+        self.0
+            .iter()
+            .any(|w| w.join.as_ref().is_none_or(JoinHandle::is_finished))
+    }
+}

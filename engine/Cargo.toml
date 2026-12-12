@@ -1,0 +1,14 @@
+[package]
+name = "r2w-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+r2o-core = { git = "https://github.com/t0fox/r2o", rev = "8f26f4749e622b2385fca4b9c66fca4da0abee76" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

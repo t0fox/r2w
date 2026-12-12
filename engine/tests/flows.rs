@@ -1,0 +1,193 @@
+use r2o_core::{packet::PacketView, quic, wire};
+use r2w_engine::*;
+use std::io;
+#[derive(Default)]
+struct Capture(Vec<Vec<u8>>);
+impl PacketIo for Capture {
+    fn send(&mut self, p: &[u8]) -> io::Result<()> {
+        self.0.push(p.to_vec());
+        Ok(())
+    }
+}
+fn frame(v6: bool, out: bool, port: u16, udp: bool, data: &[u8]) -> Vec<u8> {
+    let l = if v6 { 40 } else { 20 };
+    let h = if udp { 8 } else { 20 };
+    let mut p = vec![0u8; l + h + data.len()];
+    let len = p.len() as u16;
+    let proto = if udp { 17 } else { 6 };
+    let (a, b, sp, dp) = if out {
+        (1, 2, 32100u16, port)
+    } else {
+        (2, 1, port, 32100)
+    };
+    if v6 {
+        p[0] = 0x60;
+        p[4..6].copy_from_slice(&(len - 40).to_be_bytes());
+        p[6] = proto;
+        p[7] = 64;
+        p[23] = a;
+        p[39] = b
+    } else {
+        p[0] = 0x45;
+        p[2..4].copy_from_slice(&len.to_be_bytes());
+        p[8] = 64;
+        p[9] = proto;
+        p[15] = a;
+        p[19] = b
+    }
+    p[l..l + 2].copy_from_slice(&sp.to_be_bytes());
+    p[l + 2..l + 4].copy_from_slice(&dp.to_be_bytes());
+    if udp {
+        p[l + 4..l + 6].copy_from_slice(&(len - l as u16).to_be_bytes());
+    } else {
+        let (seq, ack) = if out {
+            (u32::MAX - 30, 44u32)
+        } else {
+            (44, 1000)
+        };
+        p[l + 4..l + 8].copy_from_slice(&seq.to_be_bytes());
+        p[l + 8..l + 12].copy_from_slice(&ack.to_be_bytes());
+        p[l + 12] = 0x50;
+        p[l + 13] = 0x18;
+    }
+    p[l + h..].copy_from_slice(data);
+    p
+}
+fn init() -> Engine {
+    let mut e = Engine::default();
+    e.reset("A".into());
+    e
+}
+const HELLO: &[u8] = include_bytes!("fixtures/client.bin");
+fn server() -> Vec<u8> {
+    let mut body = vec![0; 47];
+    body[..11].copy_from_slice(&[22, 3, 3, 0, 42, 2, 0, 0, 38, 3, 3]);
+    body
+}
+#[test]
+fn tcp_v4_v6_stream_ack_catalog_and_switch() {
+    for v6 in [true, false] {
+        let mut e = init();
+        let mut cap = Capture::default();
+        let p = frame(v6, true, 443, false, HELLO);
+        e.process(&p, true, 5, &mut cap);
+        assert_eq!(cap.0.len(), 2);
+        let mut stream = Vec::new();
+        for part in cap.0 {
+            assert!(wire::tcp_checksum_ok(&part));
+            let t = PacketView::parse(&part)
+                .unwrap()
+                .tcp_segment(&part)
+                .unwrap();
+            assert_eq!(
+                t.sequence,
+                (u32::MAX - 30).wrapping_add(stream.len() as u32)
+            );
+            stream.extend_from_slice(&part[t.payload]);
+        }
+        assert_eq!(stream, HELLO);
+        let mut sink = Capture::default();
+        e.process(&frame(v6, false, 443, false, &[]), false, 5, &mut sink);
+        assert_eq!(e.stats.ack, 1);
+        let reply = frame(v6, false, 443, false, &server());
+        e.process(&reply, false, 1, &mut sink);
+        assert!(e.config.catalog.rows.is_empty());
+        e.process(&reply, false, 5, &mut sink);
+        assert_eq!(e.stats.protocol, 1);
+        assert_eq!(e.stats.application, 0);
+        let saved = serde_json::to_string(&e.config).unwrap();
+        let mut e = init();
+        e.config = serde_json::from_str(&saved).unwrap();
+        e.process(&p, true, 5, &mut sink);
+        assert_eq!(e.stats.cached, 1);
+        e.reset("B".into());
+        e.process(&reply, false, 5, &mut sink);
+        assert_eq!(e.stats.protocol, 0);
+        e.process(&p, true, 5, &mut sink);
+        assert_eq!(e.stats.cached, 0);
+        e.clear();
+        e.process(&reply, false, 5, &mut sink);
+        assert!(e.config.catalog.rows.is_empty());
+    }
+}
+#[test]
+fn probe_isolation_and_late_reply() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let p = frame(false, true, 443, false, HELLO);
+    e.exclude_probe(32100, "0.0.0.2:443".parse().unwrap());
+    e.process(&p, true, 5, &mut sink);
+    assert_eq!(e.stats.applied, 0);
+    e.tick(std::time::Instant::now() + std::time::Duration::from_secs(31));
+    e.process(&p, true, 5, &mut sink);
+    assert_eq!(e.stats.applied, 1);
+    e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+    e.process(
+        &frame(false, false, 443, false, &server()),
+        false,
+        5,
+        &mut sink,
+    );
+    assert!(e.config.catalog.rows.is_empty());
+    let mut cap = Capture::default();
+    e.process(&p, true, 5, &mut cap);
+    let first = PacketView::parse(&cap.0[0])
+        .unwrap()
+        .tcp_segment(&cap.0[0])
+        .unwrap();
+    assert_ne!(first.sequence, u32::MAX - 30);
+}
+#[test]
+fn quic_preserves_name() {
+    let data = include_bytes!("fixtures/quic_v1_initial.bin");
+    for v6 in [true, false] {
+        let mut e = init();
+        let mut cap = Capture::default();
+        e.process(&frame(v6, true, 443, true, data), true, 1, &mut cap);
+        assert_eq!(cap.0.len(), 1);
+        assert_eq!(e.stats.applied, 1);
+        let p = &cap.0[0];
+        let out = &p[PacketView::parse(p).unwrap().udp_payload_range(p).unwrap()];
+        assert_ne!(data, out);
+        assert_eq!(
+            quic::initial_client_hello_sni(data),
+            quic::initial_client_hello_sni(out)
+        );
+        assert!(e.config.catalog.rows.is_empty());
+    }
+}
+#[test]
+fn http_only_complete_is_application() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    for body in [b"hi".as_slice(), b"hello"] {
+        e.process(
+            &frame(
+                false,
+                true,
+                80,
+                false,
+                b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",
+            ),
+            true,
+            1,
+            &mut sink,
+        );
+        let mut data = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n".to_vec();
+        data.extend(body);
+        e.process(&frame(false, false, 80, false, &data), false, 1, &mut sink);
+        assert_eq!(e.stats.application, if body.len() == 5 { 1 } else { 0 });
+    }
+}
+#[test]
+fn bad_packet_is_returned_once() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let p = frame(true, true, 443, false, HELLO);
+    for n in 0..p.len() {
+        e.process(&p[..n], true, 1, &mut sink);
+        assert_eq!(sink.0.pop().unwrap(), p[..n])
+    }
+    assert!(sink.0.is_empty());
+    assert_eq!(e.stats.applied, 0)
+}

@@ -1,0 +1,216 @@
+//! Desktop adaptation of r2o-controller/{discovery, catalog, discovery/outcomes}.
+//! Only declarative, stream-preserving plans are compiled for this backend.
+use r2o_core::{
+    control::*,
+    packet::PacketView,
+    plan::{EmitKind, OriginalFate, PacketInput, Plan},
+    plan_text, wire,
+};
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::sync::OnceLock;
+
+const BACKEND: u16 = 1;
+const WEEK: u64 = 7 * 86400;
+const MAX: usize = 512;
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Target {
+    pub network: String,
+    pub interface: u32,
+    pub endpoint: SocketAddr,
+    pub host: String,
+    pub transport: u8,
+    pub shape: u8,
+    pub profile: u8,
+    pub backend: u16,
+}
+impl Target {
+    pub(crate) fn new(
+        network: &str,
+        interface: u32,
+        endpoint: SocketAddr,
+        name: &[u8],
+        shape: u8,
+        profile: u8,
+    ) -> Option<Self> {
+        if network.is_empty()
+            || name.is_empty()
+            || name.len() > 253
+            || !name
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(c))
+        {
+            return None;
+        }
+        Some(Self {
+            network: network.into(),
+            interface,
+            endpoint,
+            host: String::from_utf8(name.to_ascii_lowercase()).ok()?,
+            transport: if shape == SHAPE_QUIC { 17 } else { 6 },
+            shape,
+            profile,
+            backend: BACKEND,
+        })
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Recipe {
+    Direct,
+    Middle,
+    Reverse,
+    Header,
+    QuicSplit,
+}
+impl Recipe {
+    fn text(self) -> Option<String> {
+        let body = match self {
+            Self::Middle => "tcp tls\nsplit sni_middle +0\norder forward",
+            Self::Reverse => "tcp tls\nsplit sni_start +1\norder reverse",
+            Self::Header => "tcp tls\nsplit payload_start +1\norder forward",
+            Self::QuicSplit => "udp quic\nquicsplit 1",
+            Self::Direct => return None,
+        };
+        Some(format!(
+            "r2o-plan 1 11\nid 00000000000000000000000000000000\nproto {body}\n"
+        ))
+    }
+    fn plan(self) -> Option<&'static Plan> {
+        static PLANS: OnceLock<[Option<Plan>; 5]> = OnceLock::new();
+        PLANS.get_or_init(|| {
+            [
+                Self::Direct,
+                Self::Middle,
+                Self::Reverse,
+                Self::Header,
+                Self::QuicSplit,
+            ]
+            .map(|r| Some(plan_text::compile_plan(&r.text()?).ok()?.into_parts().1))
+        })[self as usize]
+            .as_ref()
+    }
+    pub fn compatible(self, t: &Target) -> bool {
+        if t.backend != BACKEND {
+            return false;
+        }
+        let tcp =
+            t.transport == 6 && matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY | SHAPE_ECH_TCP);
+        let quic = t.transport == 17 && t.shape == SHAPE_QUIC;
+        match self {
+            Self::Direct => tcp || quic || t.transport == 6 && t.shape == SHAPE_HTTP,
+            Self::QuicSplit => quic && self.plan().is_some(),
+            _ => tcp && matches!(t.profile, 1 | 2) && self.plan().is_some(),
+        }
+    }
+    // Materialize the entire batch before diverting the original. Never execute
+    // raw, delayed, injected payload, overlap or malformed packet directives.
+    pub(crate) fn packets(self, packet: &[u8], input: &PacketInput<'_>) -> Option<Vec<Vec<u8>>> {
+        let actions = self.plan()?.apply(input).ok()?;
+        if actions.fate != OriginalFate::Drop || !(1..=4).contains(&actions.emits.len()) {
+            return None;
+        }
+        let mut packets = Vec::new();
+        for (index, mut emit) in actions.emits.into_iter().enumerate() {
+            if emit.kind != EmitKind::Payload
+                || emit.delay_us != 0
+                || emit.poison != 0
+                || emit.ttl != 0
+                || !emit.prefix.is_empty()
+                || emit.seq_shift != 0
+                || emit.ipfrag != 0
+                || emit.urgent
+            {
+                return None;
+            }
+            let mut out = vec![0; packet.len() + 128];
+            let n = if self == Self::QuicSplit {
+                wire::build_udp_packet(packet, &emit, &mut out)?
+            } else {
+                let end = emit.seq.wrapping_add(emit.bytes.len() as u32);
+                let last = end == input.seq.wrapping_add(input.payload.len() as u32);
+                emit.tcp_flags = Some(input.tcp_flags? & if last { 0x18 } else { 0x10 });
+                emit.wire_profile = r2o_core::plan::WIRE_TCP_TEMPLATE;
+                wire::build_tcp_packet_at(packet, &emit, index, &mut out)?
+            };
+            out.truncate(n);
+            PacketView::parse(&out)?;
+            packets.push(out);
+        }
+        Some(packets)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Evidence {
+    Protocol,
+    Application,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Binding {
+    pub target: Target,
+    pub recipe: Recipe,
+    pub evidence: Evidence,
+    pub at: u64,
+    pub ms: u64,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    pub rows: Vec<Binding>,
+}
+impl Catalog {
+    pub fn prune(&mut self, now: u64) {
+        self.rows.retain(|b| {
+            b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
+        });
+        self.rows.truncate(MAX);
+    }
+    pub fn exact(&self, t: &Target, now: u64) -> Option<Recipe> {
+        self.rows
+            .iter()
+            .find(|b| {
+                &b.target == t
+                    && b.recipe.compatible(t)
+                    && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
+            })
+            .map(|b| b.recipe)
+    }
+    pub(crate) fn save(&mut self, row: Binding) {
+        self.rows.retain(|b| b.target != row.target);
+        self.rows.insert(0, row);
+        self.rows.truncate(MAX);
+    }
+}
+pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec<Recipe> {
+    use Recipe::*;
+    let mut list = vec![Middle, Reverse, Header, QuicSplit, Direct];
+    list.retain(|r| r.compatible(t));
+    if let Some(pos) = list.iter().position(|&r| Some(r) == cached) {
+        list.swap(0, pos)
+    }
+    if !list.is_empty() {
+        let n = list.len();
+        list.rotate_left(step % n);
+    }
+    list
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn allow_list() {
+        let mut t = Target::new(
+            "lan",
+            1,
+            "[::1]:443".parse().unwrap(),
+            b"test.invalid",
+            SHAPE_MODERN,
+            1,
+        )
+        .unwrap();
+        assert_eq!(candidates(&t, None, 0).len(), 4);
+        t.shape = SHAPE_QUIC;
+        t.transport = 17;
+        assert_eq!(candidates(&t, None, 0), [Recipe::QuicSplit, Recipe::Direct]);
+        t.backend += 1;
+        assert!(candidates(&t, None, 0).is_empty());
+    }
+}

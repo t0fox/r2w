@@ -1,0 +1,318 @@
+mod divert;
+mod network;
+mod telegram;
+use engine::{
+    Command, Engine, Ipc, Routing, SERVICE, Snapshot, Storage, VERSION,
+    win::{Disk, Local, Meter, Server},
+};
+use std::{
+    ffi::OsString,
+    io,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_service::{
+    define_windows_service,
+    service::{
+        PowerEventParam, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
+        ServiceStatus, ServiceType,
+    },
+    service_control_handler::{self, ServiceControlHandlerResult},
+    service_dispatcher,
+};
+
+define_windows_service!(ffi_main, service_main);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--self-test") => {
+            if !divert::check() {
+                return Err("WinDivert filters".into());
+            }
+            network::Adapters.context()?;
+        }
+        Some("--health") => {
+            for _ in 0..50 {
+                if let Ok(s) = Local.request(Command::Status)
+                    && s.version == VERSION
+                    && s.running
+                    && (!s.desired || s.enabled)
+                    && s.error.is_empty()
+                {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+            return Err("IPC health check".into());
+        }
+        Some(cmd @ ("--status" | "--enable" | "--disable" | "--clear")) => {
+            let op = match cmd {
+                "--enable" => Command::Enable,
+                "--disable" => Command::Disable,
+                "--clear" => Command::Clear,
+                _ => Command::Status,
+            };
+            println!("{}", serde_json::to_string(&Local.request(op)?)?)
+        }
+        None => service_dispatcher::start(SERVICE, ffi_main)?,
+        _ => return Err("unknown argument".into()),
+    }
+    Ok(())
+}
+enum Signal {
+    Exit,
+    Sleep,
+    Wake,
+}
+fn service_main(_: Vec<OsString>) {
+    let (tx, rx) = mpsc::channel();
+    let handler = move |event| {
+        let message = match event {
+            ServiceControl::Stop | ServiceControl::Shutdown => Signal::Exit,
+            ServiceControl::PowerEvent(PowerEventParam::Suspend) => Signal::Sleep,
+            ServiceControl::PowerEvent(
+                PowerEventParam::ResumeAutomatic | PowerEventParam::ResumeSuspend,
+            ) => Signal::Wake,
+            ServiceControl::Interrogate | ServiceControl::PowerEvent(_) => {
+                return ServiceControlHandlerResult::NoError;
+            }
+            _ => return ServiceControlHandlerResult::NotImplemented,
+        };
+        let _ = tx.send(message);
+        ServiceControlHandlerResult::NoError
+    };
+    let Ok(h) = service_control_handler::register(SERVICE, handler) else {
+        return;
+    };
+    let status = |state, code| {
+        let _ = h.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: if state == ServiceState::Running {
+                ServiceControlAccept::STOP
+                    | ServiceControlAccept::SHUTDOWN
+                    | ServiceControlAccept::POWER_EVENT
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code: ServiceExitCode::Win32(code),
+            checkpoint: 0,
+            wait_hint: Duration::from_secs(5),
+            process_id: None,
+        });
+    };
+    status(ServiceState::StartPending, 0);
+    let r = run(rx, |s| status(s, 0));
+    status(ServiceState::Stopped, if r.is_ok() { 0 } else { 1064 });
+}
+struct Service {
+    engine: Arc<Mutex<Engine>>,
+    disk: Disk,
+    backend: Option<divert::Backend>,
+    tg: Option<telegram::Telegram>,
+    error: String,
+    write_error: String,
+    probe: Arc<Mutex<String>>,
+    meter: Meter,
+    metrics: (f64, u64),
+    sleeping: bool,
+    exit: bool,
+    last_save: Instant,
+}
+impl Service {
+    fn save(&mut self) {
+        let snapshot = {
+            let mut e = self.engine.lock().unwrap();
+            if !e.dirty {
+                return;
+            }
+            e.dirty = false;
+            e.config.clone()
+        };
+        self.last_save = Instant::now();
+        match self.disk.store(&snapshot) {
+            Ok(()) => self.write_error.clear(),
+            Err(err) => {
+                self.write_error = format!("Запись настроек · {err}");
+                self.engine.lock().unwrap().dirty = true
+            }
+        }
+    }
+    fn reconcile(&mut self, force: bool) {
+        let (desired, telegram) = {
+            let e = self.engine.lock().unwrap();
+            (e.config.enabled && !self.sleeping, e.config.telegram)
+        };
+        if !desired || force || self.backend.as_ref().is_some_and(divert::Backend::failed) {
+            self.backend.take();
+            self.tg.take();
+            let mut e = self.engine.lock().unwrap();
+            let network = e.network.clone();
+            e.reset(network);
+            self.error.clear();
+        }
+        if desired && self.backend.is_none() {
+            match divert::Backend::start(self.engine.clone()) {
+                Ok(b) => {
+                    self.backend = Some(b);
+                    self.error.clear();
+                    self.engine.lock().unwrap().record("WinDivert подключён")
+                }
+                Err(e) => self.error = format!("WinDivert · {e}"),
+            }
+        }
+        if self.backend.is_some() && telegram {
+            if self.tg.is_none() {
+                self.tg = Some(telegram::Telegram::start())
+            }
+        } else {
+            self.tg.take();
+        }
+    }
+    fn request(&mut self, cmd: Command) -> Snapshot {
+        if cmd == Command::Probe {
+            let mut state = self.probe.lock().unwrap();
+            if *state != "Проверка…" && self.backend.is_some() {
+                *state = "Проверка…".into();
+                let engine = self.engine.clone();
+                let result = self.probe.clone();
+                thread::spawn(move || {
+                    let message = network::probe(engine).unwrap_or_else(|e| format!("Проба · {e}"));
+                    *result.lock().unwrap() = message;
+                });
+            }
+        } else if cmd != Command::Status {
+            {
+                let mut e = self.engine.lock().unwrap();
+                match cmd {
+                    Command::Enable => e.config.enabled = true,
+                    Command::Disable | Command::Stop => {
+                        e.config.enabled = false;
+                        self.exit = cmd == Command::Stop
+                    }
+                    Command::Clear => e.clear(),
+                    Command::DnsOn | Command::DnsOff => e.config.dns = cmd == Command::DnsOn,
+                    Command::TelegramOn | Command::TelegramOff => {
+                        e.config.telegram = cmd == Command::TelegramOn
+                    }
+                    _ => (),
+                }
+                e.dirty = true;
+            }
+            self.reconcile(false);
+            self.save();
+            if matches!(cmd, Command::Disable | Command::Stop) {
+                self.engine.lock().unwrap().record("Обработка отключена")
+            }
+        }
+        let e = self.engine.lock().unwrap();
+        Snapshot {
+            version: VERSION.into(),
+            running: !self.exit,
+            enabled: self.backend.is_some(),
+            desired: e.config.enabled,
+            network: e.network.clone(),
+            error: if !self.write_error.is_empty() {
+                self.write_error.clone()
+            } else {
+                self.error.clone()
+            },
+            probe: self.probe.lock().unwrap().clone(),
+            cpu: self.metrics.0,
+            memory: self.metrics.1,
+            stats: e.stats.clone(),
+            catalog: e.config.catalog.rows.clone(),
+            log: e.log.iter().cloned().collect(),
+            dns: e.config.dns,
+            telegram: e.config.telegram,
+            telegram_status: self
+                .tg
+                .as_ref()
+                .map(|t| t.state.lock().unwrap().clone())
+                .unwrap_or_default(),
+            warp: if std::path::Path::new(
+                r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+            )
+            .is_file()
+            {
+                "Установлен отдельный клиент"
+            } else {
+                "Клиент не обнаружен"
+            }
+            .into(),
+        }
+    }
+}
+fn run(rx: mpsc::Receiver<Signal>, status: impl Fn(ServiceState)) -> io::Result<()> {
+    let mut pipe = Server::bind()?;
+    let disk = Disk(std::env::current_exe()?.with_file_name("state.json"));
+    let mut engine = Engine::default();
+    engine.config = disk.load()?;
+    engine.reset(network::Adapters.context().unwrap_or_default());
+    engine.record("Служба запущена");
+    let mut app = Service {
+        engine: Arc::new(Mutex::new(engine)),
+        disk,
+        backend: None,
+        tg: None,
+        error: String::new(),
+        write_error: String::new(),
+        probe: Default::default(),
+        meter: Meter::default(),
+        metrics: (0., 0),
+        sleeping: false,
+        exit: false,
+        last_save: Instant::now(),
+    };
+    app.reconcile(false);
+    status(ServiceState::Running);
+    let mut check = Instant::now();
+    let mut route = Instant::now();
+    while !app.exit {
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok(Signal::Exit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Signal::Sleep) => {
+                app.sleeping = true;
+                app.reconcile(true);
+                app.save()
+            }
+            Ok(Signal::Wake) => {
+                app.sleeping = false;
+                app.engine
+                    .lock()
+                    .unwrap()
+                    .reset(network::Adapters.context().unwrap_or_default());
+                app.reconcile(true)
+            }
+            _ => (),
+        }
+        let _ = pipe.poll(|cmd| app.request(cmd));
+        if check.elapsed() >= Duration::from_secs(1) {
+            check = Instant::now();
+            app.metrics = app.meter.read();
+            app.engine.lock().unwrap().tick(check);
+            if app.last_save.elapsed() >= Duration::from_secs(10) {
+                app.save()
+            }
+            if route.elapsed() >= Duration::from_secs(4) {
+                route = Instant::now();
+                let context = network::Adapters.context().unwrap_or_default();
+                let changed = app.engine.lock().unwrap().network != context;
+                if changed {
+                    app.backend.take();
+                    let mut e = app.engine.lock().unwrap();
+                    e.reset(context);
+                    e.record("Сеть изменилась");
+                }
+                if changed || app.backend.is_some() || app.engine.lock().unwrap().config.enabled {
+                    app.reconcile(changed)
+                }
+            }
+        }
+    }
+    status(ServiceState::StopPending);
+    app.backend.take();
+    app.tg.take();
+    app.save();
+    Ok(())
+}

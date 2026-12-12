@@ -1,0 +1,12 @@
+{
+  "productName": "R2O Desktop",
+  "version": "0.1.0",
+  "identifier": "io.github.t0fox.r2w",
+  "build": {"frontendDist": "ui"},
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {"csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"}
+  },
+  "bundle": {"active":false,"icon":["icons/icon.ico","icons/icon.png"]}
+}

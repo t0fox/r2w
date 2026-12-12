@@ -1,0 +1,32 @@
+# R2O Desktop 0.1.0
+
+Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
+
+Derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
+on 2026-12-12. The Git dependencies are pinned and unchanged. Desktop adaptations
+are in engine/src, service/src and desktop/ui. The full upstream notices are at
+https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
+
+- r2o-core, protocol parsers, plan compiler, executor, wire helpers, test inputs
+  and panel assets, AGPL-3.0-only. The earlier MIT notice and Necronicle MIT
+  notice for adapted traffic components accompany the distribution.
+- Client verification and scoped Discovery adapt r2o-datapath/src/client_tls.rs
+  and r2o-controller/src/{discovery,discovery/outcomes,catalog}. The desktop
+  implementation has its own file format and subset of operations.
+- The panel uses R2O's favicon, Manrope and Unbounded fonts, palette and
+  font declarations. Font copyright and SIL OFL in OFL-manrope.txt and
+  OFL-unbounded.txt. The app icon is rasterized from that favicon.
+- The public Ed25519 key comes from crates/r2o-manager/release-public.pem.
+- R2O's vendor/tg-ws-proxy-rs 2.8.2, valnesfjord, upstream commit
+  02a82961a4588882f8604f50df781e5918997c32. MIT, see tg-ws-proxy-MIT.txt.
+- WinDivert 2.2.2-A, Basil, unmodified x64 DLL and driver under LGPLv3.
+  See WinDivert-LICENSE.txt and https://github.com/basil00/WinDivert/tree/v2.2.2
+  for corresponding sources. The DLL is loaded dynamically and may be replaced
+  with a compatible build. The kernel driver must satisfy Windows signing policy.
+- Microsoft Edge WebView2 Evergreen bootstrapper is distributed under Microsoft's
+  terms. The WebView2 Runtime is managed separately by Microsoft.
+- Tauri and dependencies retain their respective licenses. See Cargo.lock for
+  versions and upstream source identifiers.
+
+Corresponding desktop source https://github.com/t0fox/r2w . When distributing
+binaries outside the development team, provide the matching source to recipients.
