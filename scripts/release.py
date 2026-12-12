@@ -1,4 +1,4 @@
-"""Promote only an intact, smoke-tested Windows CI build. See docs/release.md."""
+"""Публикация неизменённой сборки после проверки Windows CI по docs/release.md."""
 import base64
 import datetime as dt
 import hashlib
@@ -170,8 +170,8 @@ def extract_portable(archive, digest):
 
 
 def sources(commit):
-    # Export an allowlist from the exact tested tree, never the CI working directory.
-    # Git pathspecs without glob magic match slashes, including reports in docs/results/.
+    # Экспортируем разрешённые файлы непосредственно из проверенного дерева Git.
+    # Обычные шаблоны Git охватывают вложенные пути, включая отчёты в docs/results/.
     archive = command("git", "archive", "--format=tar", "--prefix=r2w-source/", commit, "--",
                       "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "desktop", "engine",
                       "service", "packaging", "tests", "LICENSE", "THIRD_PARTY_NOTICES.md",
@@ -229,9 +229,9 @@ def sums(directory):
 def latest():
     releases = pages("releases")
     stable = [r for p in releases for r in p if not r["draft"] and not r["prerelease"]]
-    # GitHub can display a private preview as Latest. These tags carry no
-    # update metadata. Once a signed series exists, still require GitHub
-    # Latest to point at that series and verify its catalog before advancing.
+    # GitHub может отметить предварительную версию как Latest. У неё нет
+    # метаданных обновления. При наличии подписанной серии проверяем,
+    # что Latest указывает на эту серию, и сверяем её каталог перед выпуском.
     if all(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+", item["tag_name"])
            for item in stable):
         return releases, None
@@ -361,7 +361,7 @@ def publish():
     rid = draft["id"]
     for name in sorted(FILES):
         url = f"https://uploads.github.com/repos/{REPO}/releases/{rid}/assets?name={name}"
-        # Feed authentication only to the GitHub upload, outside the process arguments.
+        # Данные авторизации передаём только при загрузке на GitHub, вне аргументов процесса.
         auth = 'header = "Authorization: Bearer ' + os.environ["GH_TOKEN"] + '"\n'
         command("curl", "--config", "-", "--fail", "--silent", "--show-error", "--max-time", "180",
                 "-H", "Content-Type: application/octet-stream", "--data-binary", "@"+str(OUT/name),
@@ -390,8 +390,8 @@ def mirror():
         m = audit(directory)
         require(current["tag_name"] == m["release_id"], "Wrong release identity")
         curl = ["curl", "--max-time", "90", "--fail", "--silent", "--show-error"]
-        # Pages propagates asynchronously. Check the bytes, including the feed
-        # used by the desktop client, before removing any older release.
+        # Обновление Pages идёт асинхронно. До удаления старых выпусков
+        # сверяем байты всех файлов, включая канал настольного клиента.
         for file in ("release.json", "latest/r2w.json", "latest/r2w.json.sig",
                      "latest/"+EXE, "latest/"+PORTABLE, "latest/"+SOURCE):
             local = "r2w.json" if file == "release.json" else file.split("/")[-1]
@@ -405,8 +405,8 @@ def mirror():
                 time.sleep(6)
             else:
                 raise ValueError(f"Pages did not deliver the verified file {file}")
-        # Keep older installations on their original endpoint functional.
-        # The new page and updater never contact this optional mirror.
+        # Сохраняем исходный адрес для старых установок.
+        # Новый сайт и клиент обновления не используют это дополнительное зеркало.
         headers = []
         for name, file in (("manifest","r2w.json"), ("signature","r2w.json.sig")):
             headers.extend(["-H","X-R2W-"+name+": "+base64.b64encode((directory/file).read_bytes()).decode()])
@@ -433,7 +433,7 @@ def cleanup():
     require(current and current["tag_name"] == tag, "Release changed before cleanup")
     catalog = json.loads((OUT/"catalog.json").read_bytes())
     for rid, old in prune_candidates(releases, tag, catalog):
-        # A matching name alone is insufficient to delete another release.
+        # Совпадения имени недостаточно для удаления другого выпуска.
         release = api(f"releases/{rid}")
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)

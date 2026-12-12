@@ -82,8 +82,8 @@ impl Routing for Adapters {
         Ok(format!("{:x}", hash.finalize())[..24].to_string())
     }
 }
-// Only initiated from the diagnostic button, for a previously seen TLS path.
-// Re-resolve the exact SNI with Windows and bind before connect to isolate the probe.
+// По кнопке диагностики проверяем только ранее наблюдавшийся путь TLS.
+// Повторно разрешаем SNI в Windows и изолируем сокет до соединения.
 pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
     let t = {
         let e = engine.lock().unwrap();
@@ -116,8 +116,8 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
     ))
 }
 
-// Only validate a direct TLS handshake with the same origin. Never replay
-// cookies, paths, application payloads or client certificate credentials.
+// Проверяем прямое рукопожатие TLS с тем же сервером. Не воспроизводим
+// файлы cookie, пути, данные приложений и учётные данные клиентских сертификатов.
 pub fn recheck(engine: Arc<Mutex<Engine>>, job: engine::Check) {
     let ok = session(&engine, &job.target, Some(&job)).is_ok();
     engine.lock().unwrap().end_check(job, ok);
@@ -133,12 +133,12 @@ fn session(
     if !(t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr) {
         return Err(io::Error::other("DNS вернул другой адрес"));
     }
-    // A VPN or a route update can select a different interface even when
-    // the set of connected adapters is unchanged. Do not rank that path.
+    // VPN или изменение маршрута могут переключить интерфейс при том же наборе
+    // подключённых адаптеров. Результат с другого пути не учитываем при выборе.
     let destination = socket2::SockAddr::from(addr);
     let same_path = || {
         let mut interface = 0;
-        // SAFETY: destination owns the initialized IPv4 or IPv6 sockaddr.
+        // Безопасность вызова обеспечена временем жизни и инициализацией адреса IPv4 или IPv6 в destination.
         let error = unsafe { GetBestInterfaceEx(destination.as_ptr().cast(), &mut interface) };
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error as i32));

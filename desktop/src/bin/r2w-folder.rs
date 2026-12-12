@@ -1,6 +1,6 @@
-//! Setup-only helper. SCM runs the selected executable as LocalSystem.
-//! Create each missing directory with its final ACL, never take ownership of
-//! existing data or follow mount points. No registry or service writes here.
+//! Помощник установщика. SCM запустит выбранный файл от имени LocalSystem.
+//! Создаём недостающие каталоги сразу с итоговыми ACL. Не меняем владельца
+//! существующих данных, не следуем точкам подключения, не пишем в реестр и SCM.
 #![windows_subsystem = "windows"]
 use std::{
     ffi::{OsStr, c_void},
@@ -43,7 +43,7 @@ fn trusted(sid: PSID) -> bool {
         matches!(
             name.as_str(),
             "S-1-5-18" | "S-1-5-32-544" |
-            // Windows Modules Installer owns Program Files on Windows.
+            // В Windows владельцем Program Files служит установщик модулей Windows.
             "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
         )
     }
@@ -85,7 +85,7 @@ fn protected(name: &[u16], leaf: bool) -> bool {
             if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 || header.AceType == 1 {
                 continue;
             }
-            // Only ordinary allow/deny ACEs are supported.
+            // Поддерживаются только обычные разрешающие и запрещающие записи ACE.
             if header.AceType != 0 {
                 return false;
             }

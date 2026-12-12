@@ -1,5 +1,5 @@
-//! Standalone R2W. No SCM registration, no installer and no automatic elevation
-//! on launch. Only the worker gets UAC, and only the UI persists user data.
+//! Переносной R2W запускается без установки и регистрации в SCM.
+//! UAC требуется только движку. Сохранением пользовательских данных занимается панель.
 use engine::{
     Command, Config, Ipc, Snapshot, Storage, VERSION,
     win::{Disk, Local, request_session},
@@ -73,8 +73,8 @@ struct Runtime {
 }
 impl Runtime {
     fn unpack(c: &Config) -> io::Result<Self> {
-        // Use a fresh private directory per session. Never reuse an existing
-        // executable or load the driver from the user's working directory.
+        // Для каждого сеанса создаём отдельный закрытый каталог. Не используем
+        // прежние EXE и не загружаем драйвер из рабочего каталога пользователя.
         let token = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -107,7 +107,7 @@ impl Runtime {
             .open(&path)?;
         file.write_all(bytes)?;
         drop(file);
-        // Keep verified images locked against replacement for the session.
+        // До конца сеанса защищаем проверенные файлы от замены.
         let mut lock = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -139,7 +139,7 @@ impl Drop for Runtime {
             let _ = fs::remove_file(self.path.join(name));
         }
         let _ = fs::remove_file(self.path.join("state.json"));
-        // A mapped SYS may stay locked until Windows unloads the driver.
+        // Windows может удерживать SYS до выгрузки драйвера.
         let _ = fs::remove_dir(&self.path);
     }
 }

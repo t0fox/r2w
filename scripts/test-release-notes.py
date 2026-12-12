@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for release-fragment ownership and immutable snapshots."""
+"""Проверка принадлежности заметок коммитам и неизменности снимков."""
 
 from contextlib import chdir
 from copy import deepcopy
@@ -123,7 +123,7 @@ class ReleaseNotesTests(unittest.TestCase):
         summaries, metadata = self.load(head, [self.change(source)])
         self.assertEqual(summaries, {source[:12]: [f"- {FIRST}"]})
         self.assertEqual(metadata, {source[:12]: [".changes/backfill.json"]})
-        # Even a caller-provided source record cannot put old code into the range.
+        # Даже переданные вызывающим кодом сведения не включают старый код в диапазон.
         self.assertEqual(self.load(head, [self.change(source)], base=source), ({}, {}))
 
     def test_unbound_later_fragment_does_not_claim_earlier_code(self):

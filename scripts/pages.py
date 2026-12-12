@@ -1,4 +1,4 @@
-"""Publish only the verified release feed and the static front end."""
+"""Публикация только проверенного канала выпусков и статического сайта."""
 from pathlib import Path
 import tempfile
 import shutil

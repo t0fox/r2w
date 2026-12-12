@@ -1,5 +1,5 @@
-// Feed the Windows adapter in memory. Compare decisions, not implementation text.
-// The fixtures and Capture sink are the same ones used on Windows.
+// Передаём данные адаптеру Windows в памяти и сравниваем принятые решения.
+// Образцы и приёмник Capture совпадают с используемыми в Windows.
 include!("flows.rs");
 
 #[test]

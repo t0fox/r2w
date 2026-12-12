@@ -1,9 +1,9 @@
-//! Windows adaptation of r2o-controller/src/voice_discovery.rs.
-//! One standard Binding before the client's IP Discovery. No synthetic media,
-//! no router marks or out-of-band tests, and no catalog promotion on STUN alone.
+//! Адаптация r2o-controller/src/voice_discovery.rs для Windows.
+//! Один стандартный Binding перед клиентским IP Discovery. Не создаём медиапакеты,
+//! метки роутера или отдельные пробы. Для записи в каталог одного STUN недостаточно.
 use super::*;
 use r2o_core::stun;
-// Same admission bound as R2O. The map is allocated only for observed attempts.
+// Лимит попыток совпадает с R2O. Память выделяем по мере поступления запросов.
 const LIMIT: usize = 1024;
 const DISCOVERY_START_SILENCE: Duration = Duration::from_millis(500);
 const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;
@@ -28,9 +28,9 @@ pub(super) struct Media {
     serial: u64,
     confirmed: bool,
 }
-// The upstream predicate accepts decimal digits, dots and colons. Windows
-// servers can return hexadecimal IPv6 text too. Keep all framing and path
-// checks and require zero padding after the address.
+// Исходная проверка допускает цифры, точки и двоеточия. На Windows
+// сервер может вернуть шестнадцатеричную запись IPv6. Проверяем формат,
+// соответствие пути и нулевое заполнение после адреса.
 fn discovery_response(data: &[u8], ssrc: &[u8; 4], ipv6: bool) -> bool {
     if data.len() != 74
         || data[..4] != [0, 2, 0, 70]
@@ -94,8 +94,8 @@ impl Engine {
                 return;
             }
             if let Some(m) = old {
-                // A nearly simultaneous retry is the same attempt. An auxiliary
-                // STUN transaction cannot supersede the client's SSRC.
+                // Быстрый повтор относится к той же попытке. Вспомогательный
+                // запрос STUN не заменяет клиентский SSRC.
                 if (!m.expired && !discovery && matches!(m.request, Request::Discovery(_)))
                     || !m.expired
                         && at.duration_since(m.start) < DISCOVERY_START_SILENCE
@@ -119,8 +119,8 @@ impl Engine {
             };
             let cached = self.config.catalog.exact(&target, now());
             let mut recipe = Recipe::Direct;
-            // A retry can open a fresh Windows socket. Carry forward only
-            // the next candidate, never the reply, key, SSRC or RTP progress.
+            // При повторе Windows может открыть новый сокет. Переносим только
+            // выбор кандидата. Ответ, ключ, SSRC и ход обмена RTP остаются у прежнего сокета.
             let previous = self
                 .media
                 .values()

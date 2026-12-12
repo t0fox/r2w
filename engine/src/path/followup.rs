@@ -1,5 +1,5 @@
-//! A client path can request a bounded connectivity recheck after failure.
-//! Only the Windows connector performs I/O. Results never count as a binding.
+//! После сбоя клиентского соединения возможна ограниченная повторная проверка.
+//! Сетью занимается адаптер Windows. Сама проверка не создаёт привязку.
 use super::*;
 use std::collections::VecDeque;
 

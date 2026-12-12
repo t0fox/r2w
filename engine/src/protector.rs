@@ -1,5 +1,5 @@
-//! Meta Protector for Windows. The domain classifier and edge ranges come
-//! from R2O. No persistent hosts entries, resolver changes or DNS service.
+//! Meta Protector для Windows. Классификатор имён и сети взяты из R2O.
+//! Не меняем hosts, системный резолвер и службы DNS.
 use crate::{Command, Config, Engine, Stats};
 use r2o_core::{dns, meta};
 use serde::{Deserialize, Serialize};
@@ -152,7 +152,7 @@ impl Protector {
             let (host, question) = dns::observed_address_question(data)?;
             cfg.product(&host)?;
             self.learn(cfg, &host, at);
-            // Plain IN A and optional empty EDNS0 only. Never downgrade DNSSEC.
+            // Только IN A и необязательная пустая запись EDNS0. Сохраняем защиту DNSSEC.
             if question[question.len() - 4..] != [0, 1, 0, 1]
                 || data[2..6] != [1, 0, 0, 1]
                 || data[6..10] != [0; 4]

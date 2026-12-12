@@ -1,5 +1,5 @@
-// Feed a disposable signed release through the same Worker used by the download
-// page. Nothing here contacts the network or writes to the production bucket.
+// Пропускаем тестовый подписанный выпуск через обработчик страницы загрузки.
+// Обращений к сети и записи в рабочее хранилище нет.
 import { readFileSync } from 'node:fs'
 import { createPublicKey } from 'node:crypto'
 import { join } from 'node:path'

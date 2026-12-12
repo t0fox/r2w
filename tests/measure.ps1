@@ -1,4 +1,4 @@
-# The first pass is cold only for a new catalog. No system cache is flushed.
+# Первый проход холодный только с пустым каталогом. Системные кеши сохраняются.
 $ErrorActionPreference = 'Stop'
 $homeDir = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop').InstallLocation
 if (!$homeDir) { $homeDir = "$env:ProgramFiles\R2W Desktop" }

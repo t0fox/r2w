@@ -1,5 +1,5 @@
-// Compiled only in a temporary copy by replay.sh. Reference arithmetic is
-// extracted from the pinned, verified upstream Git object into that copy.
+// Компилируется только во временной копии из replay.sh. Эталонные вычисления
+// извлекаются из проверенного объекта Git закреплённой ревизии.
 #[cfg(test)]
 mod outcomes_replay {
     use super::*;
@@ -48,8 +48,8 @@ mod outcomes_replay {
             let mut reference = reference::Entry::default();
             let mut at = 1_000_000;
             for step in 0u64..64 {
-                // Both sides see successes, expiry and saturation. Only R2W
-                // goes through the on-disk serde format after every update.
+                // Обе реализации проверяем на успешных исходах, истечении срока и насыщении.
+                // Для R2W после каждого изменения дополнительно проверяем сохранение и чтение через serde.
                 at += if step == 32 { 7 * 86400 + 1 } else { step + 1 };
                 let ms = match step % 8 {
                     0 => 0,

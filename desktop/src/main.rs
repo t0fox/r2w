@@ -115,7 +115,7 @@ fn show(app: &AppHandle) {
     {
         Err(e) => *MESSAGE.lock().unwrap() = format!("WebView2 · {e}"),
         Ok(window) => {
-            // Advisory only. Older Evergreen runtimes can lack ICoreWebView2_19.
+            // Рекомендация для среды выполнения. В старых Evergreen может отсутствовать ICoreWebView2_19.
             let _ = window.with_webview(|wv| unsafe {
                 use webview2_com::Microsoft::Web::WebView2::Win32::{
                     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, ICoreWebView2_19,
@@ -353,14 +353,14 @@ fn main() {
         })
         .build(context)
         .expect("R2W Desktop");
-    // Closing destroys the WebView, freeing its renderer. Tray owns the app lifetime.
+    // Закрытие уничтожает WebView и освобождает процесс отрисовки. Приложение живёт в трее.
     app.run(|app, event| {
         #[cfg(feature = "portable")]
         if matches!(&event, RunEvent::Exit) {
             let _ = portable::request(Command::Stop);
         }
-        // The native minimize button should be as light as closing to tray.
-        // Confirm Windows' state so a resize or focus change never closes the UI.
+        // При сворачивании в трей освобождаем те же ресурсы, что и при закрытии.
+        // Сверяемся с Windows, чтобы смена фокуса или размера не закрыла окно.
         if let RunEvent::WindowEvent {
             label,
             event: tauri::WindowEvent::Resized(_),

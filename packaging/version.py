@@ -1,4 +1,4 @@
-"""Stamp a clean CI workspace. Re-run in the exported source to reproduce the version."""
+"""Задаёт версию в чистой копии CI. Повторный запуск в архиве исходников воспроизводит версию."""
 from pathlib import Path
 import argparse
 import re

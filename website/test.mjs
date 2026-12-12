@@ -49,7 +49,7 @@ assert.equal(await (await get('/latest/r2w-source.tar.xz')).text(),'src')
 assert.equal((await (await get('/latest/r2w.json.sig')).arrayBuffer()).byteLength,64)
 console.log('Download page, signed uploads, manifest, sources, version ordering and rejection checks passed')
 
-// Exercise the actual Pages download button and the status after a withdrawal.
+// Проверяем кнопку загрузки Pages и состояние страницы после отзыва выпуска.
 {
   const {runInNewContext}=await import('node:vm')
   const nodes=new Map()

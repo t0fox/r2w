@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the signed update catalog and GitHub release retention in sync."""
+"""Согласование подписанного каталога обновлений и срока хранения выпусков GitHub."""
 import json
 from pathlib import Path
 import re
@@ -27,7 +27,7 @@ def ordered_releases(pages, latest_tag):
             releases.append(release)
     if latest_tag not in tags:
         raise ValueError(f"Latest published R2W release is missing: {latest_tag}")
-    # GitHub returns UTC ISO-8601 published_at timestamps. Pin the explicit latest.
+    # Время published_at приходит от GitHub в UTC ISO-8601. Сохраняем явный Latest.
     return sorted(releases, key=lambda r: (r["tag_name"] == latest_tag,
                   r["published_at"], r["id"]), reverse=True)
 
@@ -37,7 +37,7 @@ def has_signature(release):
 
 
 def catalog_candidates(pages, latest_tag):
-    # Reserve one slot for the release that is about to be published.
+    # Оставляем одно место для подготавливаемого выпуска.
     return [r["tag_name"] for r in ordered_releases(pages, latest_tag)[:KEEP_RELEASES - 1]
             if has_signature(r)]
 
@@ -50,7 +50,7 @@ def prune_candidates(pages, latest_tag, catalog):
             or len(catalog_tags) != len(set(catalog_tags))
             or not set(catalog_tags) <= kept):
         raise ValueError("Refusing to prune: signed catalog references a release outside retention")
-    # Delete oldest first. Never touch drafts, prereleases, or unrelated tags.
+    # Начинаем с самых старых. Сохраняем черновики, предварительные выпуски и другие теги.
     return [(r["id"], r["tag_name"]) for r in reversed(releases[KEEP_RELEASES:]) if has_signature(r)]
 
 

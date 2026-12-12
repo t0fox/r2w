@@ -1,4 +1,4 @@
-// Parametric figure eight with a rotating cross-section, drawn in depth order.
+// Параметрическая восьмёрка с вращающимся сечением рисуется в порядке глубины.
 (() => {
   const view = document.querySelector('canvas'), ctx = view.getContext('2d')
   const toggle = document.querySelector('#motion')
@@ -15,7 +15,7 @@
   const dust = Array.from({length: 1200}, () => [random()*1060-530,random()*470-235,random(),random()*tau])
   const sparks = Array.from({length: 3000}, () => [random()*tau,random()*tau,random(),random()**3,random(),random()-.5])
   const layers = 86, n = 185
-  // The tangent, normal, width and twisting angle are shared by all strands.
+  // Все нити используют общие касательную, нормаль, ширину и угол скручивания.
   const path = Array.from({length: n*2+1}, () => new Float32Array(7))
   const inks = ['#52dce7','#77f7ee','#d8f6e8','#ffbf83','#ff975c']
   const tint = x => inks[x < -155 ? 0 : x < -42 ? 1 : x < 42 ? 2 : x < 155 ? 3 : 4]

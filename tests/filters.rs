@@ -1,5 +1,5 @@
-// Evaluate the actual WinDivert DLL offline with synthetic frames. No sockets
-// or network access required. Includes packets not eligible for any plan.
+// Проверяем настоящую DLL WinDivert на искусственных пакетах без сокетов
+// и сети. Включаем пакеты, для которых нет подходящих планов.
 use super::*;
 use std::ffi::CStr;
 #[link(name = "WinDivert.dll", kind = "raw-dylib", modifiers = "+verbatim")]

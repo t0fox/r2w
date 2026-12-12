@@ -1,4 +1,4 @@
-# Dedicated disposable Windows host. Do not disturb an existing installation.
+# Только для одноразовой машины Windows. Существующую установку не трогаем.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $base = "$env:ProgramFiles\R2W Desktop"

@@ -1,4 +1,4 @@
-// AGPL-3.0-only. The build inserts local resources and the public verification key.
+// AGPL-3.0-only. При сборке вставляются локальные ресурсы и открытый ключ проверки.
 const resources = /*assets*/{}
 const publicKey = '/*ed25519*/'
 const tag = /^r2w-\d{8}-\d{4}-[a-f0-9]{7}-\d+(-\d+)?$/

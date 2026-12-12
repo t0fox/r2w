@@ -1,5 +1,5 @@
-// AGPL-3.0-only. From t0fox/r2o 63d11775e6dce8b04e76b739c148c7e29f6b5385
-// crates/r2o-datapath/src/r2o_voice.rs. Kept byte-identical below this header.
+// AGPL-3.0-only. Источник — t0fox/r2o 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1.
+// Файл crates/r2o-datapath/src/r2o_voice.rs. В коде ниже переведены только комментарии.
 #[derive(Default)]
 struct RtpSequenceProgress {
     ssrc: Option<[u8; 4]>,
@@ -36,7 +36,7 @@ fn parse_rtp_header(payload: &[u8]) -> Option<RtpHeader> {
     if payload.len() < 12 || payload[0] >> 6 != 2 {
         return None;
     }
-    // With RTCP multiplexing, RTP payload types 64–95 overlap RTCP packet types.
+    // При совмещении с RTCP типы нагрузки RTP 64–95 пересекаются с типами пакетов RTCP.
     if (64..=95).contains(&(payload[1] & 0x7f)) {
         return None;
     }

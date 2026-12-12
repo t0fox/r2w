@@ -1,5 +1,5 @@
-//! Desktop adaptation of r2o-controller/{discovery, catalog, discovery/outcomes}.
-//! Only declarative, stream-preserving plans are compiled for this backend.
+//! Адаптация r2o-controller/{discovery, catalog, discovery/outcomes} для Windows.
+//! Компилируем только декларативные планы, сохраняющие содержимое потока.
 use r2o_core::{
     control::*,
     packet::PacketView,
@@ -166,8 +166,8 @@ impl Recipe {
             _ => tcp && matches!(t.profile, 1 | 2) && self.plan().is_some(),
         }
     }
-    // Materialize the entire batch before diverting the original. Never execute
-    // raw, delayed, injected payload, overlap or malformed packet directives.
+    // Готовим всю серию до замены оригинала. Исключаем сырые пакеты, задержки,
+    // вставки данных, перекрытия и некорректные директивы.
     pub(crate) fn packets(self, packet: &[u8], input: &PacketInput<'_>) -> Option<Vec<Vec<u8>>> {
         let actions = self.plan()?.apply(input).ok()?;
         if actions.fate != OriginalFate::Drop || !(1..=4).contains(&actions.emits.len()) {
@@ -242,9 +242,9 @@ impl Catalog {
             .find(|b| self.usable(b, t, now))
             .map(|b| b.recipe)
     }
-    // A neighbouring target is a candidate only. It never counts as a cache hit.
-    // The full fallback queue follows on failure and the new binding requires
-    // its own response. Keep ECH, address families, profiles and networks apart.
+    // Соседняя цель даёт кандидата без попадания в кеш.
+    // При неудаче остаётся полная очередь вариантов. Новая привязка требует
+    // своего ответа. Разделяем ECH, семейства адресов, профили и сети.
     pub(crate) fn family_candidate(&self, t: &Target, at: u64) -> Option<Recipe> {
         if t.transport != 6 || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY) {
             return None;

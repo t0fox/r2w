@@ -1,6 +1,6 @@
-// Adapted from t0fox/r2o, crates/r2o-panel/assets/panel.js, 8f26f4749e622b2385fca4b9c66fca4da0abee76.
-// AGPL-3.0. Keep upstream markup, accessible table roles and classes in sync.
-// Windows stores the last confirmed binding, not a running count of wins.
+// Адаптировано из t0fox/r2o, crates/r2o-panel/assets/panel.js, 8f26f4749e622b2385fca4b9c66fca4da0abee76.
+// AGPL-3.0. Синхронизируем разметку, роли таблиц для доступности и классы с R2O.
+// Windows хранит последнюю подтверждённую привязку без счётчика побед.
 (function () {
   "use strict";
   var SVG = "http://www.w3.org/2000/svg";

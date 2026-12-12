@@ -1,5 +1,5 @@
-//! Bounded Windows adapter for r2o-controller/discovery/outcomes.rs (AGPL-3.0-only).
-//! Bindings and measurements remain separate. Only client evidence earns a rank.
+//! Адаптер Windows с лимитом истории для r2o-controller/discovery/outcomes.rs (AGPL-3.0-only).
+//! Привязки отделены от измерений. Для оценки нужен результат клиента.
 use crate::{Binding, Catalog, Evidence, Recipe, Target};
 use serde::{Deserialize, Serialize};
 const CAPACITY: usize = 64;
@@ -149,8 +149,8 @@ impl Catalog {
             .iter()
             .any(|e| e.recipe == recipe && &e.target == t && e.suspended(at))
     }
-    // Rank the whole compatible list, including previous verified alternatives.
-    // Stable ordering retains the declared fallback order when evidence is tied.
+    // Сортируем весь совместимый список вместе с проверенными альтернативами.
+    // Стабильная сортировка сохраняет исходный порядок при равных оценках.
     pub(crate) fn rank(
         &self,
         t: &Target,
