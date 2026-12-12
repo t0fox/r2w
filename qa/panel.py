@@ -28,9 +28,16 @@ def binding(i):
 
 
 catalog = [binding(i) for i in range(306)]
+# Одинаковые имя, адрес и план. Первая запись относится к другой сети,
+# третья отличается от второй только профилем TCP.
+catalog[0]["target"] = dict(catalog[1]["target"], network="wifi")
+catalog[2]["target"] = dict(catalog[1]["target"], profile=1)
+catalog[0]["recipe"] = catalog[2]["recipe"] = catalog[1]["recipe"]
 experience = [dict(target=b["target"], recipe=b["recipe"], successes=i+1, success_at=b["at"], average_ms=b["ms"],
                    rejected_at=now if i==1 else 0, average_probes=2, application=b["evidence"]=="Application")
               for i,b in enumerate(catalog[:64])]
+# В истории осталась цель без привязки, но с таким же планом у соседей.
+experience[-1]["target"] = dict(experience[-1]["target"], host="expired.example.org")
 activity = [dict(id=i, attempt=i%4+1, acked=bool(i%2), at=now-i, host=item["target"]["host"], endpoint=item["target"]["endpoint"],
                  transport=6, shape=1, recipe=item["recipe"], warm=bool(i%2), ms=item["ms"], stage="pending")
             for i,item in enumerate(catalog[:32])]
@@ -73,6 +80,9 @@ for size in ("normal", "small", "large"):
     details = json.loads((shots / "catalog.json").read_text(encoding="utf-8"))
     assert details == dict(targets=204, first="node1.example1.org", wins="2", evidence="обмен прошёл",
                            protocol="TLS 1.2 с TCP-метками · IPv4", history=64, rejection=True), details
+    navigation = json.loads((shots / "navigation.json").read_text(encoding="utf-8"))
+    assert navigation == dict(experience=["1","2","3","4"], search=["1","2","3"], expired=True, history="2"), navigation
+    assert (shots / "family.png").stat().st_size>5000 and (shots / "search-end.png").stat().st_size>5000
     runs.append([size,records[0]["width"],records[0]["height"]])
 assert len(set(x[1] for x in runs))==3, runs
 
@@ -104,6 +114,6 @@ assert limit["protocol"] == "QUIC · IPv4" and limit["evidence"] == "серве�
 assert (shots / "box-dark.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,catalog_frames=21,catalog=details,maximum=limit,sizes=runs,bindings=len(catalog),history=len(history))
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,catalog_frames=27,catalog=details,navigation=navigation,maximum=limit,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)

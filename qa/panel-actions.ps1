@@ -85,6 +85,19 @@ foreach ($first in $true,$false) {
     $app=Start-PanelWindow
     try {
         if ($first) {
+            # Выбор с клавиатуры должен оставаться видимым при переходе через конец списка.
+            Invoke-PanelClick 105 717
+            $initial=Save-PanelRegion search 340 350 470 240
+            $h=$app.MainWindowHandle
+            [void][SlintActions]::PostMessageW($h,256,38,0x01480001)
+            [void][SlintActions]::PostMessageW($h,257,38,0xc1480001)
+            Start-Sleep -Milliseconds 400
+            if ($initial -eq (Save-PanelRegion last 340 350 470 240)) {throw 'Последняя команда вне окна поиска'}
+            [void][SlintActions]::PostMessageW($h,256,40,0x01500001)
+            [void][SlintActions]::PostMessageW($h,257,40,0xc1500001)
+            Start-Sleep -Milliseconds 400
+            if ($initial -ne (Save-PanelRegion first 340 350 470 240)) {throw 'Список не вернулся к первой команде'}
+            Invoke-PanelClick 837 183
             # Проверяем изменения в независимых областях под строками нажатия.
             Invoke-PanelClick 98 239
             Invoke-PanelClick 533 181
@@ -118,4 +131,4 @@ foreach ($first in $true,$false) {
         if (Get-Process R2W-Engine -ErrorAction SilentlyContinue) {throw 'Неожиданный запуск движка'}
     } finally {Stop-PanelWindow}
 }
-Write-Output "Проверены коробка, план, цель, настройки, каталог, Telegram и Meta в двух запусках · $dir"
+Write-Output "Проверены прокрутка поиска, коробка, план, цель, настройки, каталог, Telegram и Meta в двух запусках · $dir"

@@ -2,7 +2,7 @@
 //! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 4ec4003.
 use super::*;
 use crate::{BoxInfo, PlanInfo, Proof};
-use engine::Binding;
+use engine::{Binding, Entry, Evidence};
 use std::cmp::Reverse;
 
 pub(super) fn plan_id(t: &Target, r: Recipe) -> String {
@@ -250,7 +250,19 @@ pub fn filter_targets(d: &D, index: &Index) {
     let q = d.get_box_query().trim().to_lowercase();
     let all = d.get_all_targets();
     let total = all.row_count();
-    let rows = if q.is_empty() {
+    let exact = d.get_exact_target();
+    let rows = if !exact.is_empty() {
+        let i = index
+            .search
+            .iter()
+            .position(|v| v.identity == exact.as_str());
+        if let Some(i) = i {
+            d.set_proof_key(format!("binding:{i}").into());
+        } else {
+            d.set_proof_key("".into());
+        }
+        ModelRc::new(all.filter(move |r| Some(r.index as usize) == i))
+    } else if q.is_empty() {
         all
     } else {
         let visible: Vec<_> = index.search.iter().map(|x| x.text.contains(&q)).collect();
@@ -267,6 +279,22 @@ pub fn filter_targets(d: &D, index: &Index) {
     d.set_targets(rows);
 }
 
+fn experience_text(entry: &Entry) -> String {
+    let t = &entry.target;
+    format!(
+        "{} {} {} {:?} {} {} {} {}",
+        t.host,
+        t.endpoint,
+        target(t),
+        entry.recipe,
+        catalog::context(t),
+        catalog::group(t),
+        shape(t),
+        explanation(entry.recipe)
+    )
+    .to_lowercase()
+}
+
 fn history(
     rows: &mut Vec<Item>,
     s: &Snapshot,
@@ -281,29 +309,13 @@ fn history(
     let mut entries: Vec<_> = s
         .experience
         .iter()
-        .filter(|r| {
-            let t = &r.target;
-            matches(
-                t,
-                &format!(
-                    "{} {} {:?} {} {} {} {}",
-                    t.host,
-                    target(t),
-                    r.recipe,
-                    catalog::context(t),
-                    catalog::group(t),
-                    shape(t),
-                    explanation(r.recipe)
-                )
-                .to_lowercase(),
-            )
-        })
+        .filter(|r| matches(&r.target, &experience_text(r)))
         .collect();
     entries.sort_by_key(|r| Reverse(r.success_at.max(r.rejected_at)));
     rows.push(head("История подтверждений и отказов", entries.len()));
     for r in entries {
         let t = &r.target;
-        let scope = catalog::context(t);
+        let identity = catalog::binding_id(t, r.recipe);
         let held = r.suspended(now);
         let label = if held {
             "Есть отказ"
@@ -312,7 +324,7 @@ fn history(
         } else {
             "Нет подтверждения"
         };
-        let key = format!("history:{scope}:{}:{}:{:?}", t.host, t.endpoint, r.recipe);
+        let key = format!("history:{identity}");
         if fold(
             rows,
             open,
@@ -363,30 +375,15 @@ fn history(
                     )
                 })
             }
-            let plan = plan_id(t, r.recipe);
-            let group = catalog::group(t);
-            let active = index
-                .search
-                .iter()
-                .any(|e| e.group == group && e.plan_id == plan);
-            let item = row(
-                explanation(r.recipe),
-                if active {
-                    "Открыть план"
-                } else {
-                    "Нет в коробке"
-                },
-                target(t),
-                1,
-            );
-            rows.push(Item {
-                depth: 1,
-                ..if active {
-                    link(item, format!("plan:{group}:{plan}"))
-                } else {
-                    item
-                }
-            });
+            let item = if index.search.iter().any(|e| e.identity == identity) {
+                link(
+                    row(explanation(r.recipe), "Открыть привязку", target(t), 1),
+                    format!("focus:{identity}"),
+                )
+            } else {
+                row(explanation(r.recipe), "Привязка не сохранена", target(t), 0)
+            };
+            rows.push(Item { depth: 1, ..item });
         }
     }
     if network {
@@ -419,6 +416,82 @@ fn history(
     rows.extend(items);
 }
 
+// Варианты семейства разделены по точной области и плану. Один домен может
+// присутствовать в разных сетях, для двух стеков IP и нескольких профилей TLS.
+fn family(
+    rows: &mut Vec<Item>,
+    s: &Snapshot,
+    index: &Index,
+    domain: &str,
+    ids: &[usize],
+    open: &BTreeSet<String>,
+) {
+    let mut variants = BTreeMap::<_, Vec<usize>>::new();
+    let mut names = BTreeSet::new();
+    let mut forms = BTreeSet::new();
+    for &i in ids {
+        let x = &index.search[i];
+        let t = &s.catalog[i].target;
+        names.insert(&t.host);
+        forms.insert(shape(t));
+        variants
+            .entry((x.number, &x.scope, &x.plan_id))
+            .or_default()
+            .push(i);
+    }
+    let key = format!("domain:{domain}");
+    let opened = open.contains(&key);
+    let summary = format!(
+        "{} · {}",
+        count(variants.len(), ["вариант", "варианта", "вариантов"]),
+        forms.into_iter().collect::<Vec<_>>().join("  ·  ")
+    );
+    let title = if names.iter().any(|name| name.as_str() != domain) {
+        format!("*.{domain}")
+    } else {
+        domain.to_owned()
+    };
+    let total = if domain.parse::<std::net::IpAddr>().is_ok() {
+        targets(ids.len())
+    } else {
+        count(names.len(), ["домен", "домена", "доменов"])
+    };
+    rows.push(Item {
+        family_row: true,
+        opened,
+        ..link(row(title, total, summary, 1), format!("fold:{key}"))
+    });
+    if !opened {
+        return;
+    }
+    for (n, ((number, _, plan), mut entries)) in variants.into_iter().enumerate() {
+        entries.sort_by_key(|&i| Reverse(s.catalog[i].at));
+        let b = &s.catalog[entries[0]];
+        let t = &b.target;
+        let x = &index.search[entries[0]];
+        let note = format!(
+            "{} · {} · порт {} · интерфейс {} · {}",
+            shape(t),
+            if t.endpoint.is_ipv6() { "IPv6" } else { "IPv4" },
+            t.endpoint.port(),
+            t.interface,
+            targets(entries.len())
+        );
+        rows.push(Item {
+            depth: 1,
+            ..link(
+                row(
+                    format!("Вариант {} · {}", n + 1, explanation(b.recipe)),
+                    format!("Коробка {number}  →"),
+                    note,
+                    1,
+                ),
+                format!("plan:{}:{plan}", x.group),
+            )
+        });
+        bindings(rows, s, index, &entries, 2);
+    }
+}
 pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec<Item> {
     let query = d.get_query().trim().to_lowercase();
     let protocol = d.get_protocol();
@@ -468,21 +541,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             ))
         }
         for (domain, ids) in families {
-            let variants = ids
-                .iter()
-                .map(|i| explanation(s.catalog[*i].recipe))
-                .collect::<BTreeSet<_>>();
-            if fold(
-                &mut rows,
-                open,
-                format!("domain:{domain}"),
-                domain,
-                targets(ids.len()),
-                variants.into_iter().collect::<Vec<_>>().join("  ·  "),
-                0,
-            ) {
-                bindings(&mut rows, s, &ids, 1);
-            }
+            family(&mut rows, s, index, domain, &ids, open);
         }
     }
     let focus = d.get_inspector();
@@ -547,22 +606,15 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         let mut items = Vec::new();
         for r in &s.experience {
             let t = &r.target;
-            if !matches(
-                t,
-                &format!(
-                    "{} {} {:?} {} {} {} {}",
-                    t.host,
-                    target(t),
-                    r.recipe,
-                    catalog::context(t),
-                    catalog::group(t),
-                    shape(t),
-                    explanation(r.recipe)
-                )
-                .to_lowercase(),
-            ) {
+            if !matches(t, &experience_text(r)) {
                 continue;
             }
+            let key = catalog::binding_id(t, r.recipe);
+            let action = if index.search.iter().any(|e| e.identity == key) {
+                format!("focus:{key}")
+            } else {
+                format!("record:{key}:{} {}", t.host, t.endpoint)
+            };
             let held = r.suspended(now);
             let text = if held {
                 "Приоритет приостановлен".to_owned()
@@ -578,7 +630,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             );
             items.push(link(
                 row(&t.host, text, note, if held { 4 } else { 1 }),
-                format!("lookup:{}", t.host),
+                action,
             ));
         }
         rows.push(head("Опыт Discovery", items.len()));
@@ -641,7 +693,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 });
                 let mut ordered = ids.clone();
                 ordered.sort_by_key(|&j| Reverse(s.catalog[j].at));
-                bindings(&mut rows, s, &ordered, 1);
+                bindings(&mut rows, s, index, &ordered, 1);
             }
         }
         if tab == 4 {

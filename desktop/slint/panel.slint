@@ -97,7 +97,21 @@ component Popup inherits Rectangle {
                 init => {self.focus();}
                 edited => {D.find();} submit => {D.action("select");}
             }
-            if D.palette: ListView {
+            if D.palette && D.commands.length == 0: Label {
+                text: "Ничего не найдено"; color: D.dim; horizontal-alignment: center; vertical-stretch: 1;
+            }
+            if D.palette && D.commands.length > 0: ListView {
+                private property <int> selected: D.choice;
+                private property <string> query: D.search;
+                changed query => {self.content-y = 0px;}
+                changed selected => {
+                    // В списке команды разделов короче строк с адресами.
+                    let top = D.choice-top * 1px;
+                    if top + self.content-y < 0px {self.content-y = -top;}
+                    else if top + D.choice-height * 1px + self.content-y > self.visible-height {
+                        self.content-y = self.visible-height - top - D.choice-height * 1px;
+                    }
+                }
                 for cmd[i] in D.commands: Line { data: cmd; width: parent.width; background: D.choice == i ? D.hover : D.deep; clicked => {D.action(cmd.id);} }
             }
             if !D.palette: Label {text: D.dialog-note; wrap: word-wrap; color: D.sub; vertical-stretch: 1;}

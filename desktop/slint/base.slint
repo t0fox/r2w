@@ -20,7 +20,7 @@ export struct Proof {
     tone: int, wins: string, when: string, note: string, details: string,
 }
 export struct Item {
-    box-row: bool,
+    box-row: bool, family-row: bool,
     id: string, label: string, value: string, note: string, tone: int, depth: int,
     opened: bool, step: int, mark: int, toggle: bool, checked: bool, disabled: bool, header: bool,
 }
@@ -34,6 +34,7 @@ export global D {
     callback filter-targets();
     in-out property <string> inspector;
     in-out property <string> box-query;
+    in-out property <string> exact-target;
     in-out property <string> plan-key;
     in-out property <string> proof-key;
     in-out property <string> target-count;
@@ -53,6 +54,8 @@ export global D {
     in-out property <[Item]> routes;
     in-out property <[string]> titles;
     in-out property <int> choice;
+    in-out property <int> choice-top;
+    in-out property <int> choice-height;
     callback popup-changed();
     callback moving();
     in-out property <bool> motion: true;

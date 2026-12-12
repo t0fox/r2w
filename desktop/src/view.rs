@@ -438,6 +438,7 @@ impl View {
         let d = self.ui.global::<D>();
         d.set_inspector("".into());
         d.set_box_query("".into());
+        d.set_exact_target("".into());
         d.set_proof_key("".into());
         d.set_plan_key("".into());
         d.set_targets(Default::default());
@@ -459,10 +460,13 @@ impl View {
             KeyCode::ArrowDown | KeyCode::ArrowUp if d.get_palette() => {
                 let n = d.get_commands().row_count() as i32;
                 if n > 0 {
-                    d.set_choice(
-                        (d.get_choice() + if key == KeyCode::ArrowDown { 1 } else { -1 })
-                            .rem_euclid(n),
-                    )
+                    let choice = (d.get_choice() + if key == KeyCode::ArrowDown { 1 } else { -1 })
+                        .rem_euclid(n);
+                    let height = |r: Item| if r.note.is_empty() { 44 } else { 67 };
+                    let rows = d.get_commands();
+                    d.set_choice_top(rows.iter().take(choice as usize).map(height).sum());
+                    d.set_choice_height(rows.row_data(choice as usize).map_or(0, height));
+                    d.set_choice(choice)
                 }
             }
             KeyCode::Slash if !d.get_palette() && matches!(d.get_page(), 1 | 2 | 8) => {
@@ -493,45 +497,71 @@ impl View {
                 }
             }
             "back" => self.close_box(),
-            "box" | "plan" | "focus" => {
-                if cmd == "focus" {
-                    self.navigate(2);
-                }
+            "box" | "plan" => {
                 self.close_box();
-                let d = self.ui.global::<D>();
-                let mut fields = arg.splitn(3, ':');
-                let key = fields.next().unwrap_or_default();
-                if let Some(plan) = fields.next() {
-                    d.set_plan_key(plan.into());
-                    if cmd == "focus" {
-                        d.set_filter(2);
-                        d.set_box_query(fields.next().unwrap_or_default().into());
-                    }
-                }
+                let (key, plan) = arg.split_once(':').unwrap_or((arg, ""));
+                d.set_plan_key(plan.into());
                 if cmd == "box" {
                     d.set_box_query(d.get_query());
                 }
                 d.set_inspector(key.into());
                 self.render()
             }
-            "lookup" => {
-                self.navigate(2);
+            "focus" => {
+                if d.get_page() != 2 {
+                    self.navigate(2);
+                } else {
+                    self.dismiss();
+                }
+                self.close_box();
+                let Some((i, entry)) = self
+                    .index
+                    .search
+                    .iter()
+                    .enumerate()
+                    .find(|(_, entry)| entry.identity == arg)
+                else {
+                    self.toast("Привязка изменилась. Выберите цель заново.");
+                    return;
+                };
+                let t = &self.snapshot.catalog[i].target;
                 let d = self.ui.global::<D>();
-                d.set_query(arg.into());
-                if let Some((i, _)) = self
-                    .snapshot
+                d.set_inspector(entry.group.as_str().into());
+                d.set_plan_key(entry.plan_id.as_str().into());
+                d.set_box_query(format!("{} {}", t.host, t.endpoint).into());
+                d.set_exact_target(arg.into());
+                d.set_proof_key(format!("binding:{i}").into());
+                self.render()
+            }
+            "lookup" => {
+                // У замера нет сети или профиля. При неоднозначном совпадении
+                // оставляем выбор привязки пользователю.
+                let mut entries = s
                     .catalog
                     .iter()
                     .enumerate()
-                    .find(|(_, b)| b.target.host == arg)
-                {
-                    let entry = &self.index.search[i];
-                    d.set_filter(2);
-                    d.set_box_query(arg.into());
-                    d.set_inspector(entry.group.as_str().into());
-                    d.set_plan_key(entry.plan_id.as_str().into());
+                    .filter(|(_, b)| format!("{} {}", b.target.host, b.target.endpoint) == arg);
+                let single = entries
+                    .next()
+                    .filter(|_| entries.next().is_none())
+                    .map(|(i, _)| self.index.search[i].identity.clone());
+                if let Some(identity) = single {
+                    self.action(&format!("focus:{identity}"));
+                } else {
+                    self.navigate(2);
+                    let d = self.ui.global::<D>();
+                    d.set_query(arg.into());
+                    d.set_filter(6);
+                    self.render();
                 }
-                self.render()
+            }
+            "record" => {
+                if let Some((key, query)) = arg.split_once(':') {
+                    self.open.insert(format!("history:{key}"));
+                    d.set_filter(5);
+                    d.set_query(query.into());
+                    self.render()
+                }
             }
             "fold" => {
                 if !self.open.remove(arg) {

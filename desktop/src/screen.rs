@@ -1,6 +1,6 @@
 //! Представление данных IPC. Результаты замеров и активность приложений учитываются раздельно.
 use crate::{D, Item, Metric, PORTABLE, catalog, setting};
-use engine::{Evidence, Observation, Recipe, Snapshot, Target, now};
+use engine::{Observation, Recipe, Snapshot, Target, now};
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -225,7 +225,7 @@ fn flow(r: &Observation) -> Item {
                 note,
                 tone,
             ),
-            format!("lookup:{}", r.host),
+            format!("lookup:{} {}", r.host, r.endpoint),
         )
     }
 }
@@ -506,7 +506,7 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                             "Открыть привязки цели в каталоге",
                             5,
                         ),
-                        format!("lookup:{}", r.host),
+                        format!("lookup:{} {}", r.host, r.endpoint),
                     )
                 });
             }
@@ -535,6 +535,8 @@ pub struct Indexed {
     pub family: String,
     pub scope: String,
     pub group: String,
+    pub number: usize,
+    pub identity: String,
     pub text: String,
     pub plan_id: String,
     pub successes: Option<u16>,
@@ -585,6 +587,8 @@ impl Index {
                 .map(|r| r.successes);
             search.push(Indexed {
                 family: name,
+                number: 0,
+                identity: catalog::binding_id(t, b.recipe),
                 scope,
                 group,
                 text,
@@ -595,10 +599,10 @@ impl Index {
         let mut groups: Vec<_> = groups.into_iter().collect();
         groups.sort_by_key(|(_, order)| *order);
         let groups: Vec<_> = groups.into_iter().map(|(key, _)| key).collect();
+        let numbers: BTreeMap<_, _> = groups.iter().enumerate().map(|(i, k)| (k, i + 1)).collect();
         for r in &mut search {
-            if let Some(i) = groups.iter().position(|k| k == &r.group) {
-                r.text.push_str(&format!(" коробка {}", i + 1));
-            }
+            r.number = numbers[&r.group];
+            r.text.push_str(&format!(" коробка {}", r.number));
         }
         Self {
             revision: s.catalog_revision.clone(),
@@ -654,27 +658,28 @@ fn fold(
     });
     opened
 }
-fn bindings(rows: &mut Vec<Item>, s: &Snapshot, ids: &[usize], depth: i32) {
+fn bindings(rows: &mut Vec<Item>, s: &Snapshot, index: &Index, ids: &[usize], depth: i32) {
     for &i in ids {
         let b = &s.catalog[i];
         let t = &b.target;
-        let how = if t.shape == 5 {
-            "Двусторонний RTP"
-        } else if matches!(b.evidence, Evidence::Application) {
-            "Полный HTTP"
-        } else {
-            "Ответ протокола"
-        };
+        let (how, tone) = boxes::evidence(b);
+        let entry = &index.search[i];
         rows.push(Item {
             depth,
             ..link(
                 row(
                     &t.host,
                     format!("{how} · {} мс", b.ms),
-                    format!("{:?} · {} · {}", b.recipe, target(t), time(b.at)),
-                    3,
+                    format!(
+                        "Коробка {} · {} · {} · {}",
+                        entry.number,
+                        explanation(b.recipe),
+                        t.endpoint,
+                        time(b.at)
+                    ),
+                    tone,
                 ),
-                format!("binding:{i}"),
+                format!("focus:{}", entry.identity),
             )
         });
     }
@@ -1116,18 +1121,20 @@ pub fn commands(d: &D, s: &Snapshot, index: &Index) {
             .filter(|(_, entry)| entry.text.contains(&q))
             .take(50)
         {
-            let key = &entry.scope;
             items.push(link(
                 row(
                     &b.target.host,
-                    plan(b.recipe),
-                    format!("{key} · {}", b.target.endpoint),
+                    explanation(b.recipe),
+                    format!(
+                        "Коробка {} · {} · {} · {}",
+                        entry.number,
+                        b.target.endpoint,
+                        boxes::shape(&b.target),
+                        entry.scope
+                    ),
                     2,
                 ),
-                format!(
-                    "focus:{}:{}:{} {}",
-                    entry.group, entry.plan_id, b.target.host, b.target.endpoint
-                ),
+                format!("focus:{}", entry.identity),
             ));
         }
     }

@@ -16,6 +16,15 @@ pub fn group(t: &Target) -> String {
         .into()
 }
 
+// Индекс строки меняется при обновлении снимка. Для навигации по открытой
+// панели сохраняем идентификатор полной цели вместе с выбранным планом.
+pub fn binding_id(t: &Target, recipe: engine::Recipe) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(t, recipe)).unwrap())
+    )
+}
+
 pub fn context(t: &Target) -> String {
     let identity = (
         &t.network,

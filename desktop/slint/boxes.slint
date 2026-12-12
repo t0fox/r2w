@@ -67,16 +67,35 @@ component BoxHeader inherits Rectangle {
     accessible-action-default => { D.action(root.opened ? "back" : "box:" + root.data.id); }
     hit := TouchArea {mouse-cursor: pointer; clicked => { D.action(root.opened ? "back" : "box:" + root.data.id); }}
 }
+component FamilyHeader inherits Card {
+    in property <Item> data;
+    border-radius: 10px;
+    background: tap.has-hover ? D.hover : data.opened ? D.deep : D.surface;
+    border-color: data.opened ? D.acc.transparentize(0.65) : D.line;
+    Rectangle {
+        width: 35px; height: 35px; x: 14px; border-radius: 9px; border-width: 1px;
+        background: D.acc.transparentize(0.92); border-color: D.acc.transparentize(0.72);
+        Glyph {width: 19px; height: 19px; source: @image-url("assets/families.svg");}
+    }
+    Label {x: 62px; y: 10px; height: 24px; width: parent.width - 222px; text: root.data.label; font-weight: 800; font-size: 15px;}
+    Mono {x: 62px; y: 35px; height: 25px; width: parent.width - 222px; text: root.data.note; font-size: 11px;}
+    Label {x: parent.width - 153px; width: 114px; text: root.data.value; font-size: 13px; font-weight: 700; horizontal-alignment: right;}
+    Arrow {x: parent.width - 26px; opened: root.data.opened;}
+    accessible-role: button; accessible-label: root.data.label + " · " + root.data.value;
+    accessible-action-default => {D.action(root.data.id);}
+    tap := TouchArea {mouse-cursor: pointer; clicked => {D.action(root.data.id);}}
+}
 export component CatalogLine inherits Rectangle {
     in property <Item> data;
     private property <BoxInfo> info: data.box-row ? D.box-list[data.mark] : { };
-    height: data.box-row ? max(86px,42px + min(2,info.tags.length) * 26px) + 7px :
+    height: data.family-row ? 77px : data.box-row ? max(86px,42px + min(2,info.tags.length) * 26px) + 7px :
         data.header ? 50px : data.note != "" ? 67px : 44px;
     if root.data.box-row: Card {
         y: 0px; height: parent.height - 7px; border-radius: 10px;
         BoxHeader { data: root.info; width: parent.width - 2px; height: parent.height - 2px; }
     }
-    if !root.data.box-row: Line {data: root.data; clicked => {D.action(root.data.id);}}
+    if root.data.family-row: FamilyHeader { y: 0px; height: parent.height - 6px; data: root.data; }
+    if !root.data.box-row && !root.data.family-row: Line {data: root.data; clicked => {D.action(root.data.id);}}
 }
 
 component PlanTile inherits Rectangle {
@@ -234,9 +253,9 @@ export component BoxInspector inherits Card {
                 inset: 33px; value <=> D.box-query; hint: "Найти цель или IP";
                 private property <bool> take: D.focus-query;
                 changed take => {self.focus();}
-                edited => {D.proof-key = ""; D.filter-targets();}
+                edited => {D.proof-key = ""; D.exact-target = ""; D.filter-targets();}
                 if D.box-query != "": Btn {width: 27px; height: 27px; x: parent.width - 30px; flat: true; glyph: @image-url("assets/close.svg");
-                    clicked => {D.box-query = ""; D.proof-key = ""; D.filter-targets();}}
+                    clicked => {D.box-query = ""; D.proof-key = ""; D.exact-target = ""; D.filter-targets();}}
             }
             TargetLine {y: 50px; header: true;}
             if D.targets.length == 0: Label { y: 91px; height: 30px; color: D.dim; text: "Целей по запросу нет"; }

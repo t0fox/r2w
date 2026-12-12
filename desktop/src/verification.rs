@@ -70,6 +70,23 @@ fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
         let count = d.get_rows().row_count();
         v.action(item.id.as_str());
         assert!(v.ui.global::<D>().get_rows().row_count() > count);
+        if item.family_row {
+            snapshot(&v, &dir, "family")?;
+            let d = v.ui.global::<D>();
+            let id = d
+                .get_rows()
+                .iter()
+                .find(|r| r.id.starts_with("focus:"))
+                .unwrap()
+                .id;
+            v.action(&id);
+            let d = v.ui.global::<D>();
+            assert_eq!(d.get_targets().row_count(), 1);
+            let active = d.get_targets().row_data(0).unwrap();
+            assert_eq!(active.id, d.get_proof_key());
+            assert_eq!(active.plan, d.get_plan_key());
+            v.action("back");
+        }
         v.action(item.id.as_str());
         assert_eq!(v.ui.global::<D>().get_rows().row_count(), count);
     }
@@ -124,7 +141,7 @@ fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
             v.ui.global::<D>()
                 .get_rows()
                 .iter()
-                .any(|r| r.id.starts_with("binding:"))
+                .any(|r| r.id.starts_with("focus:"))
         );
         snapshot(&v, &dir, "bindings")?;
         v.action("tab:5");
@@ -138,17 +155,91 @@ fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
             snapshot(&v, &dir, "experience")?;
         }
         let d = v.ui.global::<D>();
+        let history = d
+            .get_rows()
+            .iter()
+            .filter(|r| r.id.starts_with("fold:history:"))
+            .count();
+        let rejection = d.get_rows().iter().any(|r| r.label == "Последний отказ");
+        let from_history = d.get_rows().iter().find(|r| r.id.starts_with("focus:"));
+        let mut history_wins = None;
+        if let Some(link) = from_history {
+            v.action(&link.id);
+            let d = v.ui.global::<D>();
+            assert_eq!(d.get_targets().row_count(), 1);
+            history_wins = Some(d.get_targets().row_data(0).unwrap().wins.to_string());
+            v.action("back");
+            assert_eq!(v.ui.global::<D>().get_filter(), 5);
+        }
+        v.action("tab:3");
+        let d = v.ui.global::<D>();
+        let links = d
+            .get_rows()
+            .iter()
+            .filter(|r| r.id.starts_with("focus:"))
+            .take(4)
+            .collect::<Vec<_>>();
+        let expired = d.get_rows().iter().find(|r| r.id.starts_with("record:"));
+        let mut selected = vec![];
+        for link in links {
+            v.action(&link.id);
+            let d = v.ui.global::<D>();
+            assert_eq!(d.get_targets().row_count(), 1);
+            let active = d.get_targets().row_data(0).unwrap();
+            assert_eq!(active.id, d.get_proof_key());
+            assert_eq!(active.plan, d.get_plan_key());
+            selected.push(active.wins.to_string());
+            v.action("back");
+        }
+        if let Some(link) = expired.as_ref() {
+            v.action(&link.id);
+            let d = v.ui.global::<D>();
+            assert!(d.get_inspector().is_empty());
+            assert_eq!(d.get_filter(), 5);
+            assert!(
+                d.get_rows()
+                    .iter()
+                    .any(|r| r.value == "Привязка не сохранена")
+            );
+        }
+        v.action("palette");
+        let d = v.ui.global::<D>();
+        d.set_search(first.host.clone());
+        v.commands();
+        let d = v.ui.global::<D>();
+        let choices = d
+            .get_commands()
+            .iter()
+            .filter(|r| r.id.starts_with("focus:"))
+            .collect::<Vec<_>>();
+        let mut results = vec![];
+        for choice in choices {
+            v.action(&choice.id);
+            let d = v.ui.global::<D>();
+            assert_eq!(d.get_targets().row_count(), 1);
+            results.push(d.get_targets().row_data(0).unwrap().wins.to_string());
+            v.action("back");
+        }
+        v.dismiss();
+        serde_json::to_writer_pretty(
+            std::fs::File::create_new(dir.join("navigation.json"))?,
+            &serde_json::json!({"experience":selected,"search":results,"expired":expired.is_some(),"history":history_wins}),
+        )?;
         serde_json::to_writer_pretty(
             std::fs::File::create_new(dir.join("catalog.json"))?,
             &serde_json::json!({
                 "targets":total,"first":first.host.as_str(),"wins":first.wins.as_str(),"evidence":first.evidence.as_str(),"protocol":first.protocol.as_str(),
-                "history":d.get_rows().iter().filter(|r|r.id.starts_with("fold:history:")).count(),
-                "rejection":d.get_rows().iter().any(|r|r.label=="Последний отказ")
+                "history":history,
+                "rejection":rejection
             }),
         )?;
     }
     v.action("palette");
     assert!(v.ui.global::<D>().get_commands().row_count() >= 10);
+    assert!(v.key(KeyCode::ArrowUp, false));
+    assert_eq!(v.ui.global::<D>().get_choice(), 9);
+    snapshot(&v, &dir, "search-end")?;
+    assert!(v.key(KeyCode::ArrowDown, false));
     v.action("select");
     assert_eq!(v.ui.global::<D>().get_page(), 0);
     v.navigate(1);
