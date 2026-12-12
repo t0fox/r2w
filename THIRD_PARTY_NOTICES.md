@@ -4,7 +4,7 @@ Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 
 Originally derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
 on 2026-12-12. The r2o-core and tg-ws-proxy-rs dependencies now use upstream
-commit 63d11775e6dce8b04e76b739c148c7e29f6b5385. Desktop adaptations
+commit 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1. Desktop adaptations
 are in engine/src, service/src and desktop/ui. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
@@ -51,7 +51,7 @@ gsap.js is unmodified GreenSock GSAP 3.15.0, copyright GreenSock, Inc.,
 with the original notice and standard license https://gsap.com/standard-license.
 
 The RTP header parser and sequence tracker in engine/src/path/rtp.rs and
-the CPU graph in desktop/ui/cpu-history.js use R2O 63d11775e6dce8b04e76b739c148c7e29f6b5385
+the CPU graph in desktop/ui/cpu-history.js use R2O 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1
 (crates/r2o-datapath/src/r2o_voice.rs and crates/r2o-panel/assets/panel.js,
 panel.css, index.html). AGPL-3.0-only. The Windows adapter supplies process
 measurements and flow identity.

@@ -21,7 +21,7 @@
 @font-face {
   font-family: "Unbounded";
   src: url("fonts/unbounded-cyrillic.woff2") format("woff2");
-  font-weight: 500 700;
+  font-weight: 600;
   font-style: normal;
   font-display: swap;
   unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
@@ -29,7 +29,7 @@
 @font-face {
   font-family: "Unbounded";
   src: url("fonts/unbounded-latin.woff2") format("woff2");
-  font-weight: 500 700;
+  font-weight: 600;
   font-style: normal;
   font-display: swap;
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
@@ -1880,7 +1880,7 @@ main { min-width: 0; }
 .covered ul { padding: 0 10px 9px; display: flex; flex-direction: column; gap: 3px; }
 .covered li { color: var(--ink-3); font-family: var(--mono); font-size: .61rem; overflow-wrap: anywhere; }
 
-/* ─── Telegram ─── */
+/* ─── Модуль Telegram ─── */
 
 .tg-proxy { display: grid; gap: 14px; min-width: 0; }
 
@@ -3145,7 +3145,7 @@ body[data-stale="true"] .lamp::after { opacity: 0; }
   .metric-reading-outgoing { visibility: hidden; }
 }
 
-/* R2O 63d1177. CPU history, see qa/compare_upstream.py */
+/* R2O 15bcf86. История CPU проверяется в qa/compare_upstream.py. */
 #cpu-ranges { display: flex; flex: none; background: var(--bg); padding: 3px; border-radius: 9px; }
 #cpu-ranges button {
   appearance: none; background: transparent; padding: 6px 11px; border: 0; border-radius: 6px;
