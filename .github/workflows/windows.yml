@@ -70,6 +70,10 @@ jobs:
         run: |
           cargo +stable test --locked -p r2o-core
           cargo +stable test --locked --lib -p r2o-datapath -p r2o-controller -- discord r2o_voice voice_discovery client_tls
+          cargo +stable test --locked -p r2o-controller --bin r2o-controller -- \
+            voice_flow_reply_check_is_scoped_to_the_same_client_port \
+            discord_media_plan_bridges_a_modern_binding_to_an_ech_latency_target | tee voice.txt
+          grep -q 'test result: ok. 2 passed' voice.txt
   release:
     outputs:
       binary: ${{ steps.upload.outputs.artifact-id }}
