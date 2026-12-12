@@ -1,0 +1,23 @@
+{
+  "sha256": "bbf7aa8b69488d579b200b295443178589c75e6ac8a667d557192b5e3fbfc45b",
+  "frames": 60,
+  "sizes": [
+    [
+      "normal",
+      1280,
+      832
+    ],
+    [
+      "small",
+      720,
+      520
+    ],
+    [
+      "large",
+      1440,
+      960
+    ]
+  ],
+  "bindings": 306,
+  "history": 5760
+}
