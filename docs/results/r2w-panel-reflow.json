@@ -1,0 +1,42 @@
+{
+  "version": "0.1.14",
+  "baseline": "0.1.11",
+  "seconds": 30,
+  "bindings": 306,
+  "old": {
+    "runs": 60,
+    "added": 1314,
+    "twists": 35,
+    "bytes": 4283640,
+    "cpu": "88.1 %",
+    "anims": [
+      "loop-flow",
+      "signal-breathe",
+      "travel",
+      "travel",
+      "travel",
+      "travel",
+      "stage",
+      "waiting",
+      "signal-breathe",
+      "signal-breathe",
+      "signal-breathe"
+    ],
+    "TaskDuration": 9.6635,
+    "ScriptDuration": 0.5431,
+    "LayoutCount": 1715,
+    "RecalcStyleCount": 2238
+  },
+  "new": {
+    "runs": 12,
+    "added": 0,
+    "twists": 0,
+    "bytes": 236748,
+    "cpu": "1.7 %",
+    "anims": [],
+    "TaskDuration": 0.6675,
+    "ScriptDuration": 0.0017,
+    "LayoutCount": 12,
+    "RecalcStyleCount": 126
+  }
+}

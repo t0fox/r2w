@@ -1,0 +1,95 @@
+{
+  "platform": "Microsoft Windows Server 2025 Datacenter",
+  "files": 9453507.0,
+  "idlePercent": 0.0,
+  "workingSets": [
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 93069312,
+      "CPU": 0.28125
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 41021440,
+      "CPU": 0.15625
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 9703424,
+      "CPU": 0.0
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 110448640,
+      "CPU": 0.46875
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 51679232,
+      "CPU": 0.09375
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 20135936,
+      "CPU": 0.046875
+    },
+    {
+      "ProcessName": "r2w-desktop",
+      "WorkingSet64": 32935936,
+      "CPU": 0.0625
+    },
+    {
+      "ProcessName": "r2w-service",
+      "WorkingSet64": 8003584,
+      "CPU": 0.015625
+    }
+  ],
+  "trayWorkingSet": 29954048,
+  "trayWebViewProcesses": 0,
+  "serviceEnabledIdlePercent": 0.0,
+  "activeSeconds": 9.8026201,
+  "active": [
+    {
+      "name": "msedgewebview2",
+      "workingSet": 35581952,
+      "percent": 0.0
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 99074048,
+      "percent": 0.15939615980833532
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 20492288,
+      "percent": 0.0
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 115576832,
+      "percent": 0.0
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 9715712,
+      "percent": 0.0
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 53473280,
+      "percent": 0.0
+    },
+    {
+      "name": "r2w-desktop",
+      "workingSet": 37023744,
+      "percent": 0.03984903995208383
+    },
+    {
+      "name": "r2w-service",
+      "workingSet": 8519680,
+      "percent": 0.03984903995208383
+    }
+  ],
+  "minimizedWorkingSet": 33824768,
+  "minimizedWebViewProcesses": 0
+}

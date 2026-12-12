@@ -92,6 +92,19 @@ class ChangelogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "отсутствует в истории коммита"):
                 changelog.release_range("r2w-published", divergent)
 
+    def test_r2w_scopes_keep_reviewed_windows_notes(self):
+        names = {"desktop": "Приложение Windows", "voice": "Discovery и подключения",
+                 "discovery": "Discovery и подключения", "portable": "Установка и обновление"}
+        with repository() as (git, commit):
+            for scope, name in names.items():
+                commit(f"feat({scope}): change for {scope}", f"src/{scope}.rs")
+                subject = git("rev-parse", "HEAD").strip()
+                fragment = {"component": name, "notes": [f"Проверили компонент {scope}."], "commit": subject}
+                commit("docs: note", f".changes/{scope}.json", json.dumps(fragment, ensure_ascii=False))
+            output = changelog.generate("", "r2w-published", git("rev-parse", "HEAD").strip())
+        for scope in names:
+            self.assertIn(f"Проверили компонент {scope}.", output["body"])
+
     def test_collection_preserves_more_than_forty_commits_and_four_components(self):
         scopes = ("discovery", "catalog", "telegram", "panel", "keenetic", "dns")
         with repository() as (git, commit):

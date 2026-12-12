@@ -24,6 +24,25 @@ class DesktopRelease(unittest.TestCase):
                          workflow_run=dict(id=14, head_sha=self.commit, head_branch="main", repository_id=5,
                                            head_repository_id=5))
 
+    def test_single_file_needs_its_own_smoke_and_archive(self):
+        item = dict(self.item, name=self.item["name"].replace("r2w-bin-", "r2w-portable-"))
+        with self.assertRaises(ValueError):
+            r.select_artifact(self.run, [self.job], [item], portable=True)
+        self.job["steps"].append(dict(name="Open standalone EXE, enable, exit and recover catalog without installation",
+                                      conclusion="success"))
+        self.assertEqual(item, r.select_artifact(self.run, [self.job], [item,self.item], portable=True))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as archive:
+            archive.writestr(r.PORTABLE, b"MZtest")
+        data=buf.getvalue()
+        self.assertEqual(b"MZtest",r.extract_portable(data, "sha256:"+r.sha(data)))
+        with self.assertRaises(ValueError):
+            r.extract_portable(data, "sha256:"+"0"*64)
+        with zipfile.ZipFile(buf,"a") as archive:
+            archive.writestr("other.dll", b"unexpected")
+        with self.assertRaises(ValueError):
+            r.extract_portable(buf.getvalue(), "sha256:"+r.sha(buf.getvalue()))
+
     def test_require_newest_successful_main_build(self):
         self.assertEqual(self.run, r.choose_run([self.run], self.commit))
         for change in (dict(head_branch="dev"), dict(head_repository=None), dict(event="pull_request"),
@@ -83,9 +102,9 @@ class DesktopRelease(unittest.TestCase):
     def test_unsigned_input_and_ephemeral_signatures(self):
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)
-            for name in (r.SOURCE,r.EXE):
+            for name in (r.SOURCE,r.EXE,r.PORTABLE):
                 (folder/name).write_bytes(b"ok")
-            m=dict(sha256=r.sha(b"ok"),source_sha256=r.sha(b"ok"),size=2,source_size=2)
+            m=dict(sha256=r.sha(b"ok"),portable_size=2,portable_sha256=r.sha(b"ok"),source_sha256=r.sha(b"ok"),size=2,source_size=2)
             (folder/"r2w.json").write_bytes(r.encode(m))
             (folder/"catalog.json").write_bytes(r.encode(dict(format=1,releases=[m])))
             (folder/"SHA256SUMS").write_bytes(r.sums(folder))
@@ -95,6 +114,10 @@ class DesktopRelease(unittest.TestCase):
             self.assertEqual(set(p.name for p in folder.iterdir()),r.FILES)
             with self.assertRaises(subprocess.CalledProcessError):
                 r.verify(folder/"r2w.json")
+            (folder/r.PORTABLE).write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                r.sign(folder)
+            (folder/r.PORTABLE).write_bytes(b"ok")
             (folder/r.EXE).write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError,"differs"):
                 r.sign(folder)

@@ -27,12 +27,13 @@ REPO = "t0fox/r2w"
 SITE = "https://t0fox.github.io/r2w"
 LEGACY_SITE = "https://r2w.generousgleam8.chatgpt.site"
 EXE = "R2W-Desktop-x64.exe"
+PORTABLE = "R2W.exe"
 SOURCE = "r2w-source.tar.xz"
 PUBLIC = Path("desktop/release-public.pem")
 OUT = Path("dist/release")
 REPORT = Path("dist/report")
 SIGNED = ("r2w.json", "catalog.json", "SHA256SUMS")
-FILES = {EXE, SOURCE, *SIGNED, *(s + ".sig" for s in SIGNED)}
+FILES = {PORTABLE, EXE, SOURCE, *SIGNED, *(s + ".sig" for s in SIGNED)}
 HEX = re.compile("[0-9a-f]{40}")
 INPUTS = (".", ":(exclude)README.md", ":(exclude)docs/*.md", ":(exclude)docs/*.png",
           ":(exclude)docs/results", ":(exclude)scripts", ":(exclude)website", ":(exclude)qa",
@@ -98,16 +99,21 @@ def choose_run(runs, commit):
     return current
 
 
-def select_artifact(run, jobs, artifacts):
+def select_artifact(run, jobs, artifacts, portable=False):
     rid, attempt, commit = run["id"], run["run_attempt"], run["head_sha"]
     builds = [j for j in jobs if j["run_id"] == rid and j["run_attempt"] == attempt
               and j["name"] == "release" and j["head_sha"] == commit]
     require(len(builds) == 1 and builds[0]["conclusion"] == "success"
             and any(s["name"] == "Install, check IPC, update and remove" and s["conclusion"] == "success"
                     for s in builds[0]["steps"]), "Missing successful Windows smoke test")
-    name = f"r2w-bin-{commit}-x64-a{attempt}"
+    if portable:
+        require(any(s["name"] == "Open standalone EXE, enable, exit and recover catalog without installation"
+                    and s["conclusion"] == "success" for s in builds[0]["steps"]),
+                "Missing standalone Windows smoke test")
+    prefix = "r2w-portable" if portable else "r2w-bin"
+    name = f"{prefix}-{commit}-x64-a{attempt}"
     matches = [a for a in artifacts if a["name"] == name]
-    require(len(matches) == 1, "Missing or ambiguous installer archive")
+    require(len(matches) == 1, "Missing or ambiguous Windows archive")
     item = matches[0]
     origin = item["workflow_run"]
     require(not item["expired"] and origin["id"] == rid and origin["head_sha"] == commit
@@ -117,7 +123,7 @@ def select_artifact(run, jobs, artifacts):
     return item
 
 
-def ci(commit, wait=False):
+def ci(commit, wait=False, portable=False):
     deadline = time.monotonic() + 720
     while True:
         runs = pages(f"actions/workflows/windows.yml/runs?head_sha={commit}")
@@ -133,7 +139,7 @@ def ci(commit, wait=False):
     jobs = pages(path + '/jobs?filter=all')
     artifacts = pages(path + '/artifacts')
     item = select_artifact(run, [j for p in jobs for j in p["jobs"]],
-                           [a for p in artifacts for a in p["artifacts"]])
+                           [a for p in artifacts for a in p["artifacts"]], portable=portable)
     return {"repo": REPO, "feed": SITE + "/latest", "sha": commit, "run_id": run["id"],
             "run_number": run["run_number"], "attempt": run["run_attempt"]}, item
 
@@ -150,6 +156,17 @@ def extract(archive, digest, info, version):
         manifest = dict(expected, product="io.github.t0fox.r2w", target="x86_64-pc-windows-msvc")
         require(json.loads(bundle.read("r2w.json")) == manifest, "Binary or platform mismatch")
         return binary, manifest
+
+
+def extract_portable(archive, digest):
+    require("sha256:" + sha(archive) == digest, "Bad portable artifact digest")
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        require(bundle.namelist() == [PORTABLE]
+                and 0 < bundle.getinfo(PORTABLE).file_size <= 32*1024*1024,
+                "Unexpected portable files")
+        data = bundle.read(PORTABLE)
+        require(data.startswith(b"MZ"), "Not a Windows executable")
+        return data
 
 
 def sources(commit):
@@ -192,7 +209,7 @@ def audit(directory, public=PUBLIC):
     for name in SIGNED:
         verify(directory/name, public)
     manifest = json.loads((directory/"r2w.json").read_bytes())
-    for name, prefix in [(EXE, ""), (SOURCE, "source_")]:
+    for name, prefix in [(EXE, ""), (PORTABLE, "portable_"), (SOURCE, "source_")]:
         data = (directory/name).read_bytes()
         require(sha(data) == manifest[prefix+"sha256"] and len(data) == manifest[prefix+"size"],
                 "Asset differs from signed manifest")
@@ -205,7 +222,7 @@ def audit(directory, public=PUBLIC):
 
 def sums(directory):
     return "".join(f"{sha((directory/f).read_bytes())}  {f}\n"
-                   for f in [EXE, SOURCE, "r2w.json", "catalog.json"]).encode()
+                   for f in [PORTABLE, EXE, SOURCE, "r2w.json", "catalog.json"]).encode()
 
 
 def latest():
@@ -256,6 +273,11 @@ def package():
     require(version.endswith(".0"), "Version must be major.minor.0")
     version = version[:-1] + str(info["run_number"])
     binary, manifest = extract(archive, item["digest"], info, version)
+    other_info, standalone = ci(commit, portable=True)
+    require(other_info == info, "Portable and installed editions came from different runs")
+    data = api(f'actions/artifacts/{standalone["id"]}/zip', raw=True)
+    portable = extract_portable(data, standalone["digest"])
+    manifest.update(portable_sha256=sha(portable), portable_size=len(portable))
     source = sources(commit)
     releases, previous = latest()
     base = previous["tag_name"] if previous else ""
@@ -275,12 +297,13 @@ def package():
     if len(encode(manifest)) > 4096 and not os.getenv("MANUAL_NOTES"):
         manifest["notes"] = changelog.compact_notes(notes, 3000)
     require(len(encode(manifest)) <= 4096, "Shorten notes to fit a 4096-byte signed update")
+    (OUT/PORTABLE).write_bytes(portable)
     (OUT/EXE).write_bytes(binary)
     (OUT/SOURCE).write_bytes(source)
     (OUT/"r2w.json").write_bytes(encode(manifest))
     (OUT/"catalog.json").write_bytes(encode({"format":1, "releases":[manifest,*old]}))
     (OUT/"SHA256SUMS").write_bytes(sums(OUT))
-    (REPORT/"plan.json").write_bytes(encode(dict(head=head, base=base, ci=info, digest=item["digest"])))
+    (REPORT/"plan.json").write_bytes(encode(dict(head=head, base=base, ci=info, digest=item["digest"], portable_digest=standalone["digest"])))
     with tempfile.TemporaryDirectory() as work:
         scratch = Path(work)/"release"
         shutil.copytree(OUT, scratch)
@@ -288,6 +311,7 @@ def package():
         ephemeral.write_bytes(sign(scratch))
         command("node", "scripts/check-site-delivery.mjs", scratch, ephemeral)
         print("Verified installer, source and update feed in an isolated Worker")
+    require(ci(commit, portable=True) == (info, standalone), "Portable CI changed")
     require(ci(commit) == (info, item), "Windows CI changed during verification")
     print(f"Verified R2W Desktop {version} · {tag} · {manifest['sha256']}")
 
@@ -308,6 +332,9 @@ def preflight():
     confirm_head(plan["head"])
     info, item = ci(build_sha(plan["head"], plan["ci"]["sha"]))
     require(info == plan["ci"] and item["digest"] == plan["digest"], "Windows CI changed")
+    standalone_info, standalone = ci(info["sha"], portable=True)
+    require(standalone_info == info and standalone["digest"] == plan["portable_digest"],
+            "Portable artifact changed")
     _, current = latest()
     require((current["tag_name"] if current else "") == plan["base"], "Latest release changed")
     return plan
@@ -320,8 +347,12 @@ def publish():
     require(RELEASE_TAG.fullmatch(tag) and manifest["sha"] == plan["ci"]["sha"], "Tag mismatch")
     date = dt.datetime.fromisoformat(manifest["date"]).astimezone(dt.timezone(dt.timedelta(hours=3)))
     title = f'R2W Desktop {manifest["version"]} · {date:%d.%m.%Y} ({manifest["sha"][:7]})'
-    body = (REPORT/"release-body.md").read_text()
-    body += f'\n[Скачать для Windows 11 x64]({SITE}/)\n\nSHA-256 `{manifest["sha256"]}`\n'
+    base = f"https://github.com/{REPO}/releases/download/{tag}"
+    body = (f"**[Скачать R2W.exe без установки]({base}/{PORTABLE})** · "
+            f"[Установщик со службой]({base}/{EXE})\n\n"
+            f"SHA-256 R2W.exe `{manifest['portable_sha256']}`\n\n"
+            + (REPORT/"release-body.md").read_text())
+    body += f'\n[Скачать для Windows 11 x64]({SITE}/)\n\nSHA-256 установщика `{manifest["sha256"]}`\n'
     form = dict(name=title, tag_name=tag, target_commitish=plan["head"], draft=True,
                 prerelease=False, body=body)
     require(not git("tag", "--list", tag), "Tag exists")
@@ -361,7 +392,7 @@ def mirror():
         # Pages propagates asynchronously. Check the bytes, including the feed
         # used by the desktop client, before removing any older release.
         for file in ("release.json", "latest/r2w.json", "latest/r2w.json.sig",
-                     "latest/"+EXE, "latest/"+SOURCE):
+                     "latest/"+EXE, "latest/"+PORTABLE, "latest/"+SOURCE):
             local = "r2w.json" if file == "release.json" else file.split("/")[-1]
             for attempt in range(10):
                 try:

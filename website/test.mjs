@@ -48,3 +48,39 @@ assert.equal(await (await get('/latest/R2W-Desktop-x64.exe')).text(),'exe')
 assert.equal(await (await get('/latest/r2w-source.tar.xz')).text(),'src')
 assert.equal((await (await get('/latest/r2w.json.sig')).arrayBuffer()).byteLength,64)
 console.log('Download page, signed uploads, manifest, sources, version ordering and rejection checks passed')
+
+// Exercise the actual Pages download button and the status after a withdrawal.
+{
+  const {runInNewContext}=await import('node:vm')
+  const nodes=new Map()
+  function element(id){
+    if (!nodes.has(id)) nodes.set(id,{
+      hidden:true, querySelector:element,
+      setAttribute(k,v){this[k]=v},removeAttribute(k){delete this[k]}
+    })
+    return nodes.get(id)
+  }
+  let release=null, reload
+  const env={
+    document:{documentElement:{hasAttribute:name=>name==='data-pages'},getElementById:element,
+      querySelector:element,querySelectorAll:()=>[],addEventListener:()=>{}},
+    setInterval:fn=>{reload=fn},AbortSignal,
+    fetch:async path=>{
+      assert.equal(path,'./release.json')
+      return {ok:true,json:async()=>release}
+    }
+  }
+  await runInNewContext(readFileSync('src/page.js','utf8'),env)
+  assert.equal(element('download').href,undefined)
+  assert.equal(element('download')['aria-disabled'],'true')
+  release={...m,portable_size:7,portable_sha256:hash('standalone')}
+  await reload()
+  assert.equal(element('download').href,'https://github.com/t0fox/r2w/releases/download/'+m.release_id+'/R2W.exe')
+  assert.equal(element('code').textContent,release.portable_sha256)
+  assert.equal(element('release').hidden,false)
+  release=null
+  await reload()
+  assert.equal(element('download').href,undefined)
+  assert.equal(element('release').hidden,true)
+  console.log('Pages portable link, digest and withdrawal passed')
+}

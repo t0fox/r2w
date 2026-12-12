@@ -69,3 +69,20 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # версия v5.0.1
         with:
           artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
+      - name: Сверить публичную страницу и данные выпуска после развёртывания
+        working-directory: website/dist/pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in index.html page.js motion.js style.css release.json; do
+            for attempt in {1..12}; do
+              if curl --fail --silent --show-error --max-time 12 \
+                "https://t0fox.github.io/r2w/${name%index.html}?check=$GITHUB_RUN_ID-$attempt" \
+                -o "$RUNNER_TEMP/r2w-page" && cmp -s "$name" "$RUNNER_TEMP/r2w-page"; then
+                echo "Verified $name"
+                break
+              fi
+              if ((attempt == 12)); then echo "::error::Public version differs from $name"; exit 1; fi
+              sleep 5
+            done
+          done
