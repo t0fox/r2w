@@ -32,7 +32,13 @@ jobs:
           if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
           $script = Get-Content tests/smoke.ps1 -Raw
           $script = $script.Replace('$p.HasExited -or $p.MainWindowHandle -or', '$p.HasExited -or $p.MainWindowTitle -eq "R2O Desktop" -or')
+          $script = $script.Replace('    Write-Host ''Update preserved previous state''', '    Get-ChildItem $base -Recurse | ForEach-Object FullName')
+          $script = $script.Replace('    if (!$failure.WaitForExit(90000)', '    $null=$failure.WaitForExit(90000);Get-ChildItem $base -Recurse | ForEach-Object FullName;sc.exe query R2ODesktop; if (!$failure.WaitForExit(90000)')
+          $script = $script.Replace('    Invoke-Setup "$base\Uninstall.exe"', '    Start-Process "$base\Uninstall.exe" -ArgumentList /S -PassThru -Wait')
           Set-Content tests/smoke.ps1 $script
+          $src = Get-Content packaging/setup.nsi -Raw
+          $src = $src.Replace('  RMDir /r "$INSTDIR\previous"',('  StrCpy $StageCode 41' + [Environment]::NewLine + '  RMDir /r "$INSTDIR\previous"')).Replace('  IfFileExists "$INSTDIR\previous\state.json"',('  StrCpy $StageCode 42' + [Environment]::NewLine + '  IfFileExists "$INSTDIR\previous\state.json"'))
+          Set-Content packaging/setup.nsi $src
           ./tests/smoke.ps1 -WithDriver
       - uses: actions/upload-artifact@v4
         if: always()
