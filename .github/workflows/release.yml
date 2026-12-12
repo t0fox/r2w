@@ -113,6 +113,7 @@ jobs:
       actions: read
       pages: write
       id-token: write
+      attestations: write
 
   mirror:
     needs: pages

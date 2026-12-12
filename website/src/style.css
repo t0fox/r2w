@@ -28,8 +28,9 @@ h1 span{font-weight:450;background:linear-gradient(155deg,#f6fcff 29%,#b0c1cd);b
 #download[aria-disabled]{cursor:default}
 #download small{font-weight:750;border:1px solid #113e4730;border-radius:8px;font-size:.8rem;padding:4px 9px;background:#0634380d}
 #download[href]:hover{transform:translateY(-3px);box-shadow:0 10px 58px #56e7db40,inset 0 1px 1px #ffffffbb}
-.status{justify-content:center;line-height:1.5;gap:12px;min-height:44px;color:#99a5b4;font-size:.88rem;margin-top:6px}
-.status button,.links a,section a{color:#93e5e3;text-underline-offset:4px;text-decoration:underline;text-decoration-color:#93e5e355}
+.status{flex-wrap:wrap;justify-content:center;line-height:1.5;gap:12px;min-height:44px;color:#99a5b4;font-size:.88rem;margin-top:6px}
+#mirror{font-weight:600;white-space:nowrap}
+.status button,.status a,.links a,section a{color:#93e5e3;text-underline-offset:4px;text-decoration:underline;text-decoration-color:#93e5e355}
 footer{color:#9ba7b5;font-size:.89rem;font-weight:550}
 .system{gap:9px}
 .system b{font-weight:600}
@@ -65,3 +66,5 @@ nav{gap:26px}
 .github{gap:9px;font-weight:600;font-size:.92rem;text-decoration:none;min-height:44px;color:#c5d0da}
 .github:hover{color:#92ebe6}
 @media(max-width:600px){nav{gap:8px}.github{justify-content:center;min-width:36px}.github span{display:none}}
+
+@media(max-width:480px){.status{gap:0 16px}.status #status{width:100%;margin-top:5px}.status button,.status a{font-size:.84rem}}

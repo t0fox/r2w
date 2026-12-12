@@ -78,6 +78,22 @@ console.log('Download page, signed uploads, manifest, sources, version ordering 
   assert.equal(element('download').href,'https://github.com/t0fox/r2w/releases/download/'+m.release_id+'/R2W.exe')
   assert.equal(element('code').textContent,release.portable_sha256)
   assert.equal(element('release').hidden,false)
+  release={...release,channel:'preview',release_id:'v0.1.9-preview.1'}
+  await reload()
+  assert.equal(element('download').href,'./downloads/v0.1.9-preview.1/R2W.exe')
+  assert.equal(element('mirror').href,'https://github.com/t0fox/r2w/releases/download/v0.1.9-preview.1/R2W.exe')
+  assert.equal(element('proof').href,'./downloads/v0.1.9-preview.1/R2W.sigstore.json')
+  assert.equal(element('manifest').href,'./downloads/v0.1.9-preview.1/SHA256SUMS')
+  assert.match(element('status').textContent,/Тестовая/)
+  const preview=release
+  for(const delta of [{version:'1.0.0'},{release_id:'../v0.1.9-preview.1'},{portable_size:0},{portable_sha256:'invalid'}]){
+    release={...preview,...delta}
+    await reload()
+    assert.equal(element('download').href,undefined)
+    assert.equal(element('mirror').href,undefined)
+  }
+  release=preview
+  await reload()
   release=null
   await reload()
   assert.equal(element('download').href,undefined)

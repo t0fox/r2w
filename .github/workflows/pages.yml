@@ -2,7 +2,7 @@ name: Сайт R2W
 on:
   push:
     branches: [main]
-    paths: ['website/**', '.github/workflows/pages.yml', 'scripts/pages.py']
+    paths: ['website/**', '.github/workflows/pages.yml', 'scripts/pages.py', 'scripts/test-pages.py']
   workflow_dispatch:
   workflow_call:
 
@@ -14,7 +14,51 @@ permissions:
   contents: read
 
 jobs:
+  sign-download:
+    if: github.ref == 'refs/heads/main' && github.repository == 't0fox/r2w'
+    environment: r2w-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    outputs:
+      files: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: prepare
+        name: Сверить файлы предварительного выпуска с проверенной сборкой Windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/pages.py prepare
+      - id: proof
+        if: steps.prepare.outputs.sign == 'true'
+        name: Подписать проверенные файлы для ручной загрузки с помощью Sigstore
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: site-preview/*
+          predicate-type: https://t0fox.github.io/r2w/preview/v1
+          predicate-path: preview-predicate.json
+          create-storage-record: false
+      - if: steps.prepare.outputs.sign == 'true'
+        env:
+          PROOF: ${{ steps.proof.outputs.bundle-path }}
+        run: cp "$PROOF" site-preview/R2W.sigstore.json
+      - id: upload
+        if: steps.prepare.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r2w-site-preview-${{ github.run_attempt }}
+          path: site-preview/
+          if-no-files-found: error
+          retention-days: 2
+
   publish:
+    needs: sign-download
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -32,12 +76,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - if: needs.sign-download.outputs.files != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.sign-download.outputs.files }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: site-preview
       - name: Собрать независимую статическую страницу
         working-directory: website
         run: |
           cmp release-public.pem ../desktop/release-public.pem
           node build.mjs --pages
           node test.mjs
+          python3 -B ../scripts/test-pages.py
       - name: Включить загрузку только для подписанного выпуска
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,12 +126,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for name in index.html page.js motion.js style.css release.json; do
+          files=(index.html page.js motion.js style.css release.json)
+          if [[ -d downloads ]]; then
+            files+=(downloads/*/R2W.exe downloads/*/R2W.sigstore.json downloads/*/SHA256SUMS)
+          fi
+          for name in "${files[@]}"; do
             for attempt in {1..12}; do
               if curl --fail --silent --show-error --max-time 12 \
                 "https://t0fox.github.io/r2w/${name%index.html}?check=$GITHUB_RUN_ID-$attempt" \
                 -o "$RUNNER_TEMP/r2w-page" && cmp -s "$name" "$RUNNER_TEMP/r2w-page"; then
                 echo "Verified $name"
+                sha256sum "$name"
                 break
               fi
               if ((attempt == 12)); then echo "::error::Public version differs from $name"; exit 1; fi

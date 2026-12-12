@@ -7,8 +7,8 @@
 <meta name="description" content="R2W Desktop подбирает настройки подключения для приложений на компьютере. Официальная страница загрузки для Windows 11 x64.">
 <title>R2W Desktop для Windows 11</title>
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="./style.css">
-<script defer src="./page.js"></script>
+<link rel="stylesheet" href="./style.css?v=3">
+<script defer src="./page.js?v=3"></script>
 <script defer src="./motion.js"></script>
 </head>
 <body>
@@ -30,7 +30,7 @@
 <p class="intro">Автоматический подбор настроек подключения<br class="narrow"> для приложений на вашем ПК.</p>
 <div class="actions">
 <a id="download" aria-disabled="true" role="link"><svg aria-hidden="true"><use href="#win"/></svg><span>Скачать для Windows</span><small>Скоро</small></a>
-<div class="status" role="status"><span id="status">Готовим первый подписанный выпуск</span><button hidden id="release">О выпуске</button></div>
+<div class="status" role="status"><span id="status">Готовим первый подписанный выпуск</span><button hidden id="release">О выпуске</button><a id="mirror" hidden>Через GitHub</a></div>
 </div>
 </main>
 <footer><span class="system"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></svg>Windows 11 <b>·</b> x64</span>
@@ -45,7 +45,7 @@
 <a href="./LICENSE" target="_blank" rel="noopener">AGPL v3</a></section>
 <section hidden id="changes">
 <p id="date"></p><div id="notes"></div><label>SHA-256 файла<code></code></label>
-<div class="links"><a id="source">Исходный код</a><a href="./latest/r2w.json">Манифест</a><a href="./latest/r2w.json.sig">Подпись</a></div>
+<div class="links"><a id="source">Исходный код</a><a id="manifest" href="./latest/r2w.json">Манифест</a><a id="proof" href="./latest/r2w.json.sig">Подпись</a></div>
 </section>
 </article></dialog>
 </body></html>
