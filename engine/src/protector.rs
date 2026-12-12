@@ -1,7 +1,7 @@
 //! Meta Protector для Windows. Классификатор имён и сети взяты из R2O.
 //! Не меняем hosts, системный резолвер и службы DNS.
 use crate::{Command, Config, Engine, Stats};
-use r2o_core::{dns, meta};
+use r2o_core::{dns, http_response::HttpResponseParser, meta};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -93,7 +93,10 @@ impl Config {
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Protection {
+    pub http_replies: usize,
+    pub http_errors: usize,
     pub seen: usize,
     pub verified: usize,
     pub failed: usize,
@@ -107,6 +110,8 @@ struct Candidate {
     failed: bool,
     checking: bool,
     observed: bool,
+    manual: bool,
+    http_status: Option<u16>,
 }
 impl Candidate {
     fn valid(&self, at: Instant) -> Option<(IpAddr, u32)> {
@@ -131,6 +136,7 @@ pub(crate) struct Protector {
 }
 pub struct MetaJob {
     pub host: String,
+    pub manual: bool,
     v6: bool,
     epoch: u64,
 }
@@ -165,6 +171,8 @@ impl Protector {
                     failed: false,
                     checking: false,
                     observed,
+                    manual: false,
+                    http_status: None,
                 },
             );
         }
@@ -282,6 +290,7 @@ impl Engine {
         for v in p.hosts.values_mut() {
             v.checking = false;
             if cmd == Command::MetaCheck {
+                v.manual = true;
                 v.seen = Instant::now();
                 v.next = v.seen;
             }
@@ -296,7 +305,11 @@ impl Engine {
         for v in self.protector.hosts.values() {
             let r = &mut products[v.product];
             r.seen += 1;
-            r.verified += usize::from(v.valid(at).is_some());
+            if v.valid(at).is_some() {
+                r.verified += 1;
+                r.http_replies += usize::from(v.http_status.is_some());
+                r.http_errors += usize::from(v.http_status.is_some_and(|s| s >= 400));
+            }
             r.failed += usize::from(v.failed);
             r.checking |= v.checking;
         }
@@ -323,6 +336,7 @@ impl Engine {
         v.checking = true;
         Some(MetaJob {
             host: host.clone(),
+            manual: v.manual,
             v6: *v6,
             epoch: p.epoch,
         })
@@ -337,6 +351,14 @@ impl Engine {
                 .is_some_and(|v| v.checking)
     }
     pub fn meta_result(&mut self, job: MetaJob, verified: Option<(IpAddr, u32)>) {
+        self.meta_checked(job, verified, None);
+    }
+    pub fn meta_checked(
+        &mut self,
+        job: MetaJob,
+        verified: Option<(IpAddr, u32)>,
+        http_status: Option<u16>,
+    ) {
         if !self.meta_current(&job) {
             return;
         }
@@ -345,11 +367,13 @@ impl Engine {
         };
         let at = Instant::now();
         v.checking = false;
+        v.manual = false;
         if let Some((ip, ttl)) =
             verified.filter(|(ip, t)| *t > 0 && ip.is_ipv6() == job.v6 && meta_edge(*ip))
         {
             let ttl = ttl.min(300);
             v.checked = Some((ip, at + Duration::from_secs(ttl.into())));
+            v.http_status = http_status.filter(|s| job.manual && (100..=599).contains(s));
             v.failed = false;
             v.next = at + Duration::from_secs(ttl.saturating_sub(5).max(1).into());
         } else {
@@ -370,5 +394,118 @@ impl MetaJob {
             .filter(|(ip, ttl)| *ttl > 0 && ip.is_ipv6() == self.v6 && meta_edge(*ip))
             .take(2)
             .collect()
+    }
+}
+
+// Разбираем тело ответа штатным автоматом R2O. Учитываем только байты
+// полезных данных после проверки границ заголовков и отдельных фрагментов.
+pub fn read_meta_answer(
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::ErrorKind;
+    let mut parser = HttpResponseParser::new(false);
+    let mut body = Vec::new();
+    let mut buf = [0; 2048];
+    let mut total = 0;
+    while !parser.is_complete() {
+        let n = read(&mut buf)?;
+        total += n;
+        if total > 12288 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if n == 0 {
+            parser.feed(&[], true);
+            break;
+        }
+        for byte in &buf[..n] {
+            let at = parser.body_bytes();
+            parser.feed(std::slice::from_ref(byte), false);
+            if parser.is_invalid() || parser.is_halted() || parser.body_bytes() > 4096 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            if parser.body_bytes() != at {
+                body.push(*byte);
+            }
+        }
+    }
+    if !parser.is_complete() || parser.status() != 200 || body.is_empty() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let headers = std::str::from_utf8(parser.headers()).map_err(|_| ErrorKind::InvalidData)?;
+    let mut types = headers.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("content-type")
+            .then(|| value.trim())
+    });
+    if types
+        .next()
+        .is_none_or(|v| !v.eq_ignore_ascii_case("application/dns-message"))
+        || types.next().is_some()
+    {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn meta_body_requires_unambiguous_complete_framing() {
+        use std::io::Read;
+        fn read_meta_answer(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
+            super::read_meta_answer(|buf| body.read(buf))
+        }
+        let header = "HTTP/1.1 200 OK\r\nContent-Type:application/dns-message\r\n";
+        let chunked =
+            format!("{header}Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n");
+        assert_eq!(read_meta_answer(chunked.as_bytes()).unwrap(), b"abc");
+        let fixed = format!("{header}Content-Length: 3\r\n\r\nabc");
+        assert_eq!(read_meta_answer(fixed.as_bytes()).unwrap(), b"abc");
+        for s in [&chunked, &fixed] {
+            for len in 0..s.len() {
+                assert!(read_meta_answer(&s.as_bytes()[..len]).is_err());
+            }
+        }
+        for bad in [
+            fixed.replace("200", "403"),
+            fixed.replace("application/dns-message", "text/html"),
+            fixed.replace(
+                "Content-Length",
+                "Content-Type: text/html\r\nContent-Length",
+            ),
+            chunked.replace(
+                "Transfer-Encoding",
+                "Content-Length: 3\r\nTransfer-Encoding",
+            ),
+            format!("{header}Content-Length: 4097\r\n\r\n{}", "x".repeat(4097)),
+            format!("{fixed}x"),
+        ] {
+            assert!(read_meta_answer(bad.as_bytes()).is_err());
+        }
+    }
+    #[test]
+    fn manual_http_result_is_scoped_to_the_verified_address_and_generation() {
+        let mut e = Engine::default();
+        e.reset("A".into());
+        e.meta_config(Command::MetaOn);
+        let ip = "157.240.1.1".parse().unwrap();
+        let stale = e.meta_job(Instant::now()).unwrap();
+        assert!(!stale.manual);
+        e.meta_config(Command::MetaCheck);
+        let job = e.meta_job(Instant::now()).unwrap();
+        assert!(job.manual);
+        e.meta_checked(stale, Some((ip, 60)), Some(200));
+        assert_eq!(e.protection().iter().map(|p| p.verified).sum::<usize>(), 0);
+        e.meta_checked(job, Some((ip, 60)), Some(403));
+        let p = e
+            .protection()
+            .into_iter()
+            .find(|p| p.verified != 0)
+            .unwrap();
+        assert_eq!((p.verified, p.http_replies, p.http_errors), (1, 1, 1));
+        assert_eq!(e.stats.application, 0);
+        e.reset("B".into());
+        assert!(e.protection().iter().all(|p| p.http_replies == 0));
     }
 }

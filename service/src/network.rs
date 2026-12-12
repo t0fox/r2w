@@ -145,20 +145,53 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
     };
     let mut attempted = false;
     let mut stream = session(&engine, &t, None, &mut attempted)?;
+    let status = head_status(&mut stream, &t.host)?;
+    Ok(format!("Отдельная проба · TLS · HTTP {status}"))
+}
+
+// Из r2o-telegram/src/meta_edge.rs. Строка статуса подтверждает только ответ
+// HTTP сервера. Для пробы не нужны тело страницы и данные клиента.
+fn status_line(buffer: &[u8]) -> Option<u16> {
+    let end = buffer.iter().position(|&byte| byte == b'\n')?;
+    let line = std::str::from_utf8(&buffer[..end]).ok()?.trim_end();
+    let (version, status) = line.split_once(' ')?;
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return None;
+    }
+    status
+        .split_ascii_whitespace()
+        .next()?
+        .parse::<u16>()
+        .ok()
+        .filter(|code| (100..=599).contains(code))
+}
+
+pub fn head_status(stream: &mut native_tls::TlsStream<TcpStream>, host: &str) -> io::Result<u16> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(800);
+    stream
+        .get_ref()
+        .set_write_timeout(Some(Duration::from_millis(800)))?;
     write!(
         stream,
-        "HEAD / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        t.host
+        "HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )?;
-    let mut buf = [0; 4096];
-    let n = stream.read(&mut buf)?;
-    if !buf[..n].starts_with(b"HTTP/1.") || n < 12 {
-        return Err(io::Error::other("Нет HTTP-статуса"));
+    let mut buffer = [0; 256];
+    let mut used = 0;
+    while used < buffer.len() {
+        let left = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        stream.get_ref().set_read_timeout(Some(left))?;
+        let n = stream.read(&mut buffer[used..])?;
+        if n == 0 {
+            break;
+        }
+        used += n;
+        if buffer[..used].contains(&b'\n') {
+            break;
+        }
     }
-    Ok(format!(
-        "Отдельная проба · TLS · HTTP {}",
-        String::from_utf8_lossy(&buf[9..12])
-    ))
+    status_line(&buffer[..used]).ok_or_else(|| io::Error::other("Нет HTTP-статуса"))
 }
 
 // Проверяем прямое рукопожатие TLS с тем же сервером. Не воспроизводим
@@ -259,6 +292,20 @@ mod tests {
         assert_eq!(first.catalog, format!("{:x}", old.finalize())[..24]);
         assert_ne!(first.catalog, moved.catalog);
         assert!(Network::from_parts(vec![], vec![]) == Network::default());
+    }
+
+    #[test]
+    fn status_line_is_bounded_and_distinguishes_errors() {
+        assert_eq!(status_line(b"HTTP/1.1 403 Forbidden\r\n"), Some(403));
+        assert_eq!(status_line(b"HTTP/1.0 200 OK\n"), Some(200));
+        for line in [
+            "HTTP/1.1 200",
+            "HTTP/1.2 200\n",
+            "HTTP/1.1 600\n",
+            "HTTP/1.0 xx\n",
+        ] {
+            assert!(status_line(line.as_bytes()).is_none());
+        }
     }
 
     #[test]

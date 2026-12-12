@@ -11,8 +11,11 @@ use std::{
 };
 
 pub fn verify(engine: Arc<Mutex<Engine>>, job: MetaJob) {
-    let result = checked(&engine, &job).ok();
-    engine.lock().unwrap().meta_result(job, result);
+    let (address, status) = match checked(&engine, &job) {
+        Ok((ip, ttl, status)) => (Some((ip, ttl)), status),
+        Err(_) => (None, None),
+    };
+    engine.lock().unwrap().meta_checked(job, address, status);
 }
 fn connect(
     engine: &Mutex<Engine>,
@@ -42,7 +45,7 @@ fn connect(
     tls.connect(host, TcpStream::from(s))
         .map_err(io::Error::other)
 }
-fn checked(engine: &Mutex<Engine>, job: &MetaJob) -> io::Result<(IpAddr, u32)> {
+fn checked(engine: &Mutex<Engine>, job: &MetaJob) -> io::Result<(IpAddr, u32, Option<u16>)> {
     let tls = TlsConnector::new().map_err(io::Error::other)?;
     let query = job.query().ok_or(io::ErrorKind::InvalidInput)?;
     const RESOLVER: &str = "cloudflare-dns.com";
@@ -59,47 +62,30 @@ fn checked(engine: &Mutex<Engine>, job: &MetaJob) -> io::Result<(IpAddr, u32)> {
         query.len()
     )?;
     stream.write_all(&query)?;
-    let mut response = Vec::new();
-    let mut chunk = [0; 2048];
     let start = Instant::now();
-    loop {
-        if response.len() > 12288 || start.elapsed() > Duration::from_secs(6) {
-            break;
+    let mut reader = |buf: &mut [u8]| {
+        let left = Duration::from_secs(6)
+            .checked_sub(start.elapsed())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        stream
+            .get_ref()
+            .set_read_timeout(Some(left.min(Duration::from_secs(3))))?;
+        stream.read(buf)
+    };
+    let answer = engine::read_meta_answer(&mut reader)?;
+    for (ip, ttl) in job.addresses(&answer) {
+        if let Ok(mut edge) = connect(engine, job, &tls, ip, &job.host) {
+            let status = if job.manual && engine.lock().unwrap().meta_current(job) {
+                crate::network::head_status(&mut edge, &job.host).ok()
+            } else {
+                None
+            };
+            return Ok((
+                ip,
+                ttl.saturating_sub(start.elapsed().as_secs() as u32),
+                status,
+            ));
         }
-        let n = stream.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        response.extend_from_slice(&chunk[..n]);
-        let Some(end) = response.windows(4).position(|w| w == b"\r\n\r\n") else {
-            continue;
-        };
-        let header = std::str::from_utf8(&response[..end])
-            .map_err(io::Error::other)?
-            .to_ascii_lowercase();
-        if !header.starts_with("http/1.1 200 ")
-            || !header
-                .lines()
-                .any(|line| line == "content-type: application/dns-message")
-        {
-            break;
-        }
-        let Some(len) = header
-            .lines()
-            .find_map(|s| s.strip_prefix("content-length: ")?.parse::<usize>().ok())
-            .filter(|n| *n <= 4096)
-        else {
-            break;
-        };
-        let Some(answer) = response.get(end + 4..end + 4 + len) else {
-            continue;
-        };
-        for (ip, ttl) in job.addresses(answer) {
-            if connect(engine, job, &tls, ip, &job.host).is_ok() {
-                return Ok((ip, ttl.saturating_sub(start.elapsed().as_secs() as u32)));
-            }
-        }
-        break;
     }
     Err(io::ErrorKind::InvalidData.into())
 }

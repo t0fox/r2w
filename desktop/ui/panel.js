@@ -977,7 +977,7 @@ function verified() {
 }
 function metaRows() {
   return [
-    ['Имена с проверенным TLS', num(verified())],
+    ['Адреса с проверенным TLS', num(verified())],
     ['Ответы по сервисам Meta', num(stats.meta)],
     ['Восстановлено адресов', num(stats.meta_repaired)],
   ];
@@ -1039,7 +1039,12 @@ function protectorPanel() {
                 : 'В очереди',
     );
   });
-  rows('meta-details', metaRows());
+  const sum = (field) => (s.protection || []).reduce((n, v) => n + (v[field] || 0), 0);
+  rows('meta-details', [
+    ...metaRows(),
+    ['Ответы HTTP при ручной проверке', num(sum('http_replies'))],
+    ['Из них HTTP 4xx и 5xx', num(sum('http_errors'))],
+  ]);
 }
 function voicePanel() {
   const s = service;
