@@ -137,6 +137,8 @@ check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn stable_plan_id("
 check("engine/src/boxes.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))
 
 catalog = "crates/r2o-controller/src/catalog.rs"
+check("engine/src/win.rs", fragment(catalog, "const MAX_CATALOG_BYTES: u64", ";")
+      .replace("MAX_CATALOG_BYTES: u64", "STATE_LIMIT: usize") + ";")
 check("engine/src/boxes.rs", fragment(catalog, "pub struct Fingerprint", "pub struct Plan {").rsplit("#[derive", 1)[0].strip())
 check("engine/src/boxes.rs", fragment(catalog, "fn same_signal(", "fn validate_group_key("))
 check("engine/src/boxes.rs", fragment(discovery, "fn volume_bucket(", "impl RankedOwnPlan {")

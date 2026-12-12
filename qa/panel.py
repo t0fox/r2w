@@ -146,9 +146,25 @@ assert json.loads((shots / "catalog.json").read_text(encoding="utf-8"))["wins"] 
 assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distribution"] == [
     ["box-00000001", 1, 2], ["box-00000002", 0, 1]]
 assert (shots / "stored-plan.png").stat().st_size > 5000
+# В одной общей коробке больше целей, чем в прежнем лимите всего каталога.
+large_rows = []
+for i in range(683):
+    row = binding(i)
+    row["target"].update(network="ethernet", shape=1)
+    large_rows.append(row)
+large = base / "large-box.json"
+large.write_text(json.dumps(dict(snapshot, catalog=large_rows, experience=[])), encoding="utf-8")
+shots = base / "large-box"
+subprocess.run([exe, "--ui-test", shots, large, "default"], cwd=base, timeout=60, check=True)
+large_report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
+large_filters = json.loads((shots / "filters.json").read_text(encoding="utf-8"))
+assert large_report[2]["summary"][1:] == ["1", "3", "683"], large_report[2]
+assert large_filters["distribution"] == [["box-без-приметы", 683, 3]], large_filters
+assert large_filters["new"] + large_filters["old"] == 682 and large_filters["removed"], large_filters
+assert (shots / "box-folded.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
 if "--scroll" in sys.argv[2:]:

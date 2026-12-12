@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 const BACKEND: u16 = 1;
-const WEEK: u64 = 7 * 86400;
+pub(crate) const WEEK: u64 = 7 * 86400;
 pub(crate) const MAX: usize = 512;
 
 // Список публичных суффиксов встроен в программу и неизменен за время сеанса.
@@ -272,13 +272,7 @@ impl Catalog {
         self.rows.retain(|b| {
             b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
         });
-        self.rows.truncate(MAX);
-        self.boxes.retain(|b| {
-            b.updated == 0
-                || now.checked_sub(b.updated).is_some_and(|age| age <= WEEK)
-                || self.rows.iter().any(|row| b.owns(row))
-        });
-        self.restore_boxes();
+        self.restore_boxes_at(Some(now));
     }
     pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
         &b.target == t
@@ -407,10 +401,12 @@ impl Catalog {
         // программы в той же коробке сохраняем историю точной привязки.
         row.report.first = row.at;
         row.report.confirmations = 1;
+        let mut moved = false;
         self.rows.retain(|b| {
             if b.target != row.target {
                 return true;
             }
+            moved |= b.report.box_id != row.report.box_id;
             if b.report.box_id == row.report.box_id {
                 row.report.signal = row.report.signal.or(b.report.signal);
             }
@@ -431,8 +427,10 @@ impl Catalog {
             false
         });
         self.rows.insert(0, row);
-        self.rows.truncate(MAX);
-        self.discard_empty_boxes();
+        // Новая цель не может оставить старую коробку без привязок.
+        if moved {
+            self.discard_empty_boxes(None);
+        }
     }
 }
 pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec<Recipe> {

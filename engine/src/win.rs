@@ -26,9 +26,12 @@ const NAME: &str = r"\\.\pipe\R2W.Desktop.v1";
 // FILE_GENERIC_WRITE также разрешил бы создавать серверный экземпляр канала.
 const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
 const _: () = assert!(CLIENT_ACCESS == 0x12008b && CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE == 0);
-// Отпечатки записываются один раз на коробку. Учитываем восемь примет
-// и длинные имена даже при 512 независимых коробках.
-const SIZE: usize = 2 * 1024 * 1024;
+// Предел файла совпадает с MAX_CATALOG_BYTES контроллера R2O. Буфер
+// канала Windows остаётся небольшим, длинный ответ передаём по частям.
+const STATE_LIMIT: usize = 64 * 1024 * 1024;
+const PIPE_BUFFER: usize = 2 * 1024 * 1024;
+// Помимо каталога в снимке есть история, журнал и текущие соединения.
+const SNAPSHOT_LIMIT: usize = STATE_LIMIT + PIPE_BUFFER;
 const WAIT: Duration = Duration::from_millis(10);
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()
@@ -166,7 +169,7 @@ fn request_peer(name: &str, pid: u32, command: Command) -> io::Result<Snapshot> 
             continue;
         }
         let start = buf.len();
-        if start + n as usize > SIZE {
+        if start + n as usize > SNAPSHOT_LIMIT {
             return Err(invalid());
         }
         buf.resize(start + n as usize, 0);
@@ -222,7 +225,7 @@ impl Server {
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
                 1,
-                SIZE as u32,
+                PIPE_BUFFER as u32,
                 MAX_REQUEST as u32,
                 100,
                 &attrs,
@@ -275,6 +278,32 @@ impl Server {
         }
         Err(io::ErrorKind::TimedOut.into())
     }
+    // В байтовом PIPE_NOWAIT запись может заполнить лишь свободную часть
+    // буфера. Клиент читает до перевода строки и подтверждает весь снимок.
+    fn send_snapshot(&mut self, mut data: &[u8]) -> io::Result<()> {
+        if data.len() > SNAPSHOT_LIMIT {
+            return Err(invalid());
+        }
+        let start = Instant::now();
+        let mut progress = start;
+        while !data.is_empty() {
+            if progress.elapsed() >= Duration::from_millis(400)
+                || start.elapsed() >= Duration::from_secs(3)
+            {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self.0.write(&data[..data.len().min(PIPE_BUFFER)]) {
+                Ok(0) => sleep(Duration::from_millis(1)),
+                Ok(n) => {
+                    data = &data[n..];
+                    progress = Instant::now();
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => sleep(Duration::from_millis(1)),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
     pub fn poll(&mut self, answer: impl FnOnce(Command) -> Snapshot) -> io::Result<()> {
         let h = self.0.as_raw_handle();
         unsafe {
@@ -306,10 +335,7 @@ impl Server {
             let command: Command = serde_json::from_slice(&self.receive(400)?)?;
             let mut data = serde_json::to_vec(&answer(command))?;
             data.push(b'\n');
-            if data.len() > SIZE {
-                return Err(invalid());
-            }
-            self.0.write_all(&data)?;
+            self.send_snapshot(&data)?;
             let _ = self.receive(400);
             Ok(())
         })();
@@ -322,22 +348,42 @@ impl Server {
 // Восемь доменов по 253 байта, оболочка команды JSON и перевод строки.
 const MAX_REQUEST: usize = 2304;
 pub struct Disk(pub PathBuf);
+
+fn state_size(size: u64) -> io::Result<usize> {
+    if size > STATE_LIMIT as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Размер настроек и каталога превышает 64 МиБ",
+        ));
+    }
+    Ok(size as usize)
+}
+
 impl Storage for Disk {
     fn load(&self) -> io::Result<Config> {
         match File::open(&self.0) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e),
             Ok(f) => {
-                let mut c: Config = serde_json::from_reader(f.take(SIZE as u64))?;
+                let size = state_size(f.metadata()?.len())?;
+                // Файл мог вырасти после чтения метаданных. Дополнительный
+                // байт отличает превышение лимита от полного документа.
+                let mut bytes = Vec::with_capacity(size + 1);
+                f.take(STATE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+                state_size(bytes.len() as u64)?;
+                let mut c: Config = serde_json::from_slice(&bytes)?;
+                drop(bytes);
                 c.catalog.prune(now());
                 Ok(c)
             }
         }
     }
     fn store(&self, c: &Config) -> io::Result<()> {
+        let bytes = serde_json::to_vec(c)?;
+        state_size(bytes.len() as u64)?;
         let tmp = self.0.with_extension("new");
         let mut f = File::create(&tmp)?;
-        f.write_all(&serde_json::to_vec(c)?)?;
+        f.write_all(&bytes)?;
         f.sync_all()?;
         drop(f);
         replace(&tmp, &self.0)

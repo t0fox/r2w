@@ -298,13 +298,29 @@ impl SavedPlan {
     }
 }
 
+type OwnerKey<'a> = (&'a str, u32, u16, &'a str);
+
+fn owner_key(row: &Binding) -> OwnerKey<'_> {
+    let target = &row.target;
+    (
+        &target.network,
+        target.interface,
+        target.backend,
+        &row.report.box_id,
+    )
+}
+
 impl BoxRecord {
+    fn key(&self) -> OwnerKey<'_> {
+        (&self.network, self.interface, self.backend, &self.id)
+    }
+
     pub fn in_scope(&self, t: &Target) -> bool {
         self.network == t.network && self.interface == t.interface && self.backend == t.backend
     }
 
     pub fn owns(&self, b: &Binding) -> bool {
-        self.id == b.report.box_id && self.in_scope(&b.target)
+        self.key() == owner_key(b)
     }
 
     fn record_plan(&mut self, b: &Binding, added: u64, successes: u32, estimated: bool) {
@@ -507,61 +523,49 @@ impl crate::Catalog {
         }
     }
 
-    pub(crate) fn discard_empty_boxes(&mut self) {
-        let members: std::collections::HashSet<_> = self
-            .rows
-            .iter()
-            .map(|b| {
-                (
-                    &b.target.network,
-                    b.target.interface,
-                    b.target.backend,
-                    &b.report.box_id,
-                )
-            })
-            .collect();
-        // Как в prune_empty_boxes R2O, измеренный отпечаток переживает
-        // переход последней цели. При вытеснении первыми уходят самые старые
-        // коробки без действующих привязок.
-        let live = |b: &BoxRecord| members.contains(&(&b.network, b.interface, b.backend, &b.id));
-        self.boxes
-            .retain(|b| live(b) || !b.fingerprint.signals.is_empty());
-        if self.boxes.len() > crate::discovery::MAX {
-            self.boxes
-                .sort_by_key(|b| (!live(b), std::cmp::Reverse(b.updated)));
-            self.boxes.truncate(crate::discovery::MAX);
-        }
+    pub(crate) fn discard_empty_boxes(&mut self, now: Option<u64>) {
+        // Измеренная коробка без текущих целей остаётся до истечения срока.
+        // Индекс нужен только на время очистки, служебные поля в JSON не попадают.
+        let members: std::collections::HashSet<_> = self.rows.iter().map(owner_key).collect();
+        self.boxes.retain(|b| {
+            let recent = now.is_none_or(|now| {
+                b.updated == 0
+                    || now
+                        .checked_sub(b.updated)
+                        .is_some_and(|age| age <= crate::discovery::WEEK)
+            });
+            (!b.fingerprint.signals.is_empty() && recent) || members.contains(&b.key())
+        });
     }
 
     pub fn restore_boxes(&mut self) {
-        self.discard_empty_boxes();
+        self.restore_boxes_at(None);
+    }
+
+    pub(crate) fn restore_boxes_at(&mut self, now: Option<u64>) {
+        self.discard_empty_boxes(now);
         self.boxes.retain(|b| !b.id.is_empty() && b.id.len() <= 64);
         for b in &mut self.boxes {
             b.fingerprint.signals.truncate(MAX_SIGNALS);
         }
-        if !self
-            .rows
-            .iter()
-            .all(|b| b.report.plan_id.len() == 32 && self.boxes.iter().any(|owner| owner.owns(b)))
-        {
+        let (mut grouped, missing) = self.rows_by_owner();
+        if missing {
+            drop(grouped);
             self.restore_membership();
+            grouped = self.rows_by_owner().0;
         }
         // В старом каталоге хранились только счётчики привязок. Восстанавливаем
         // нижнюю границу один раз, не прибавляя её заново после перезапуска.
-        for owner in &mut self.boxes {
+        for (owner, rows) in self.boxes.iter_mut().zip(grouped) {
             let mut ids = std::collections::HashSet::new();
             owner.plans.retain(|p| {
                 p.id.len() == 32
                     && p.id.bytes().all(|c| c.is_ascii_hexdigit())
                     && ids.insert(p.id.clone())
             });
-            let previous = owner.plans.len();
-            for b in &self.rows {
-                if !owner.owns(b)
-                    || owner.plans[..previous]
-                        .iter()
-                        .any(|p| p.id == b.report.plan_id)
-                {
+            for i in rows {
+                let b = &self.rows[i];
+                if ids.contains(&b.report.plan_id) {
                     continue;
                 }
                 let successes = if b.report.confirmations != 0 {
@@ -575,6 +579,29 @@ impl crate::Catalog {
                 owner.record_plan(b, first_seen(b), successes, true);
             }
         }
+    }
+
+    // Временный индекс по всей области привязки исключает повторный обход
+    // всех целей для каждой коробки и сохраняет порядок строк на диске.
+    fn rows_by_owner(&self) -> (Vec<Vec<usize>>, bool) {
+        let owners: std::collections::HashMap<_, _> = self
+            .boxes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.key(), i))
+            .collect();
+        let mut grouped = vec![Vec::new(); self.boxes.len()];
+        let mut missing = false;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.report.plan_id.len() == 32
+                && let Some(&j) = owners.get(&owner_key(row))
+            {
+                grouped[j].push(i);
+            } else {
+                missing = true;
+            }
+        }
+        (grouped, missing)
     }
 
     fn restore_membership(&mut self) {
@@ -595,7 +622,7 @@ impl crate::Catalog {
             self.rows.push(b.clone());
         }
         self.rows = rows;
-        self.discard_empty_boxes();
+        self.discard_empty_boxes(None);
     }
 }
 
@@ -708,6 +735,29 @@ mod tests {
         assert_eq!(c.boxes[0].plans[1].successes, 1);
         c.prune(start + 7 * 86400 + 1);
         assert!(c.boxes.is_empty());
+    }
+
+    #[test]
+    fn large_box_preserves_every_binding_and_the_oldest_target_on_reload() {
+        let start = crate::now();
+        let mut catalog = crate::Catalog::default();
+        for n in 0..683 {
+            catalog.save(binding(&format!("host-{n}.example"), start), 1);
+        }
+        assert_eq!(catalog.rows.len(), 683);
+        let mut restored: crate::Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        restored.prune(start);
+        assert_eq!(restored.rows.len(), 683);
+        assert_eq!(restored.boxes.len(), 1);
+        assert_eq!(restored.boxes[0].plans[0].successes, 683);
+        let oldest = binding("host-0.example", start);
+        assert_eq!(restored.exact(&oldest.target, start), Some(oldest.recipe));
+        restored.repeat_success(oldest, 1);
+        assert_eq!(restored.rows[0].report.confirmations, 2);
+        assert_eq!(restored.boxes[0].plans[0].successes, 684);
+        restored.prune(start + 7 * 86400 + 1);
+        assert!(restored.rows.is_empty() && restored.boxes.is_empty());
     }
 
     #[test]
