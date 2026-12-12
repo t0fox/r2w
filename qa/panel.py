@@ -45,7 +45,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  experience:!brief&&filled?catalog.map(r=>({...r,average_ms:r.ms,successes:4,rejected_at:0})):[],
  dc_checks:test.checked?Array.from({length:10},(_,i)=>({dc:Math.floor(i/2)+1,media:!!(i%2),stage:i===3?'timeout':'ok',ms:65+i})):[],
  catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
- log:['1773999890  Обработка отключена'],memory:portable&&!enabled?0:18700000,cpu:.2,meta_enabled:test.meta,meta_disabled:test.disabled||0,protection:Array.from({length:7},(_,i)=>({seen:1,verified:i===4?0:1,failed:0,checking:i===4})),telegram:test.telegram,telegram_cf:!!test.cf,telegram_activity:{active:test.active||0,confirmed:test.confirmed||0},
+ log:['1773999890  Обработка отключена'],memory:portable&&!enabled?0:18700000,cpu:.2,meta_enabled:test.meta,meta_disabled:test.disabled||0,protection:Array.from({length:7},(_,i)=>({seen:1,verified:i===4?0:1,failed:0,checking:i===4,http_replies:i===0?1:0,http_errors:i===0?1:0})),telegram:test.telegram,telegram_cf:!!test.cf,telegram_activity:{active:test.active||0,confirmed:test.confirmed||0},
  telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',
  error:test.connection==='denied'?'Отказано в доступе. (os error 5)':''}};
 }}};
@@ -220,6 +220,29 @@ with sync_playwright() as pw:
     assert '3 / 1' in page.inner_text('#tls-outcomes')
     assert '43' in page.inner_text('#tls-outcomes')
     click("#client-tls summary")
+    assert page.evaluate("""() => {
+      const now = Date.now();
+      document.getElementById('range').value = '24';
+      historyRows = Array.from({length: 5760}, (_,i) => [now - (5759-i)*15000, 1048576*(i+1), i%100]);
+      graph();
+      const svg = document.querySelector('#chart svg'), path = svg.querySelector('path');
+      const cursor = document.getElementById('cursor');
+      const old = document.getElementById('caption').textContent;
+      const observer = new MutationObserver(()=>{});
+      observer.observe(svg, {childList:true, attributes:true, subtree:true});
+      for(let i=0;i<100;i++) graph();
+      const stable = observer.takeRecords().length === 0;
+      cursor.value = 0;
+      cursor.dispatchEvent(new Event('input'));
+      const ok = cursor.max === "5759" && stable && path === document.querySelector('#chart path') &&
+        old !== document.getElementById('caption').textContent;
+      observer.disconnect();
+      historyRows = [];
+      pin = null;
+      graph();
+      return ok && !document.querySelector('#chart svg');
+    }""")
+    print("5760 samples, 100 ticks, stable history graph")
     click("#collect")
     click("#refresh")
     click("#export")
@@ -246,6 +269,7 @@ with sync_playwright() as pw:
         page.wait_for_function("label=>document.querySelector('#voice-state').textContent===label",arg=label)
         assert "две минуты" in page.inner_text("#voice-guide")
     go("protector")
+    assert "HTTP 4xx и 5xx" in page.inner_text('#meta-details')
     click("#product-1")
     assert not page.is_checked("#product-1")
     click("#meta-on")

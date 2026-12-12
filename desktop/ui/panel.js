@@ -1215,16 +1215,23 @@ function recordMemory() {
   historyRows.push([now, ...[{ memory, cpu }, ...data].flatMap((p) => [p.memory || null, p.cpu ?? null])]);
   saves('memoryHistory', historyRows);
 }
+let graphCache;
 function graph() {
-  const points = historyRows.filter((r) => r[0] >= Date.now() - Number($('range').value) * 3600000);
+  const now = Date.now(),
+    spanMs = Number($('range').value) * 3600000;
   const cpu = $('series').value === 'cpu',
     format = cpu ? pct : mb;
   const column = 1 + 2 * $('process').selectedIndex + Number(cpu);
+  if (graphCache?.history === historyRows && graphCache.column === column &&
+      graphCache.spanMs === spanMs && now >= graphCache.at && now <= graphCache.until) return;
+  const points = historyRows.filter((r) => r[0] >= now - spanMs);
+  graphCache = { history: historyRows, column, spanMs, at: now, until: points.length ? points[0][0] + spanMs : Infinity };
   const chart = $('chart'),
     input = $('cursor');
   $('purge').disabled = !historyRows.length;
   input.hidden = !points.length;
   if (!points.length) {
+    input.oninput = null;
     put(chart, 'История за этот период пока пуста.');
     put('caption', '');
     return;
@@ -1238,10 +1245,7 @@ function graph() {
         );
   input.max = points.length - 1;
   input.value = index;
-  input.oninput = () => {
-    pin = Number(input.value) === points.length - 1 ? null : points[input.value][0];
-    graph();
-  };
+
   const max = Math.max(1, ...points.map((r) => r[column] || 0));
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 640 116');
@@ -1266,18 +1270,22 @@ function graph() {
   );
   line.setAttribute('vector-effect', 'non-scaling-stroke');
   svg.append(line);
-  if (points[index][column] != null) {
-    const dot = document.createElementNS(svg.namespaceURI, 'circle');
-    dot.setAttribute('cx', x(index));
-    dot.setAttribute('cy', y(index));
-    dot.setAttribute('r', '4');
-    svg.append(dot);
+  const dot = document.createElementNS(svg.namespaceURI, 'circle');
+  dot.setAttribute('r', '4');
+  svg.append(dot);
+  function select(i) {
+    dot.style.display = points[i][column] == null ? 'none' : '';
+    dot.setAttribute('cx', x(i));
+    dot.setAttribute('cy', y(i));
+    put('caption', time(points[i][0] / 1000) + ' · ' + format(points[i][column]) + ' · Замеров ' + points.length);
   }
+  input.oninput = () => {
+    const i = Number(input.value);
+    pin = i === points.length - 1 ? null : points[i][0];
+    select(i);
+  };
+  select(index);
   chart.replaceChildren(svg);
-  put(
-    'caption',
-    time(points[index][0] / 1000) + ' · ' + format(points[index][column]) + ' · Замеров ' + points.length,
-  );
 }
 for (const k of ['series', 'process', 'range'])
   $(k).onchange = () => {
@@ -1454,7 +1462,10 @@ function render(data) {
   const first = !state,
     prev = state?.update;
   const full = !!data.catalog;
-  if (!full) data.catalog = state?.catalog;
+  if (!full) {
+    data.catalog = state?.catalog;
+    for (const key of ['minimize', 'updates', 'autostart']) data[key] ??= state?.[key];
+  }
   state = data;
   service = data.service;
   blocked = !['ready', 'stopped'].includes(data.connection);

@@ -187,11 +187,13 @@ async fn control(
         }
         static RESOURCES:std::sync::LazyLock<Mutex<resources::Resources>>=std::sync::LazyLock::new(Default::default);
         let resources=sample.unwrap_or(true).then(|| RESOURCES.lock().unwrap().read(s.process_times));
-        let catalog=if matches!(op,Command::Overview|Command::Monitor) {serde_json::Value::Null} else {catalog::view(&s.catalog)};
+        let full = !matches!(op,Command::Overview|Command::Monitor);
+        let catalog = full.then(|| catalog::view(&s.catalog));
         let (cpu,mem)=if resources.is_some() { METER.lock().unwrap().read() } else { Default::default() };
         Ok(serde_json::json!({"portable":PORTABLE,"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
-            "minimize":setting("minimize",None).unwrap_or(true),
-            "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
+            "minimize":full.then(||setting("minimize",None).unwrap_or(true)),
+            "updates":full.then(||setting("updates",None).unwrap_or_default()),
+            "autostart":full.then(||setting("autostart",None).unwrap_or_default()),
             "update":MESSAGE.lock().unwrap().clone()}))
     }).await.map_err(|e|e.to_string())?
 }

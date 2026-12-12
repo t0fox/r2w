@@ -236,8 +236,28 @@ impl Drop for Session {
         }
     }
 }
+// Короткий опрос выключенного движка не требует чтения сотен привязок.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp(u64, std::time::SystemTime);
+fn stamp(file: &Disk) -> Option<Stamp> {
+    match fs::metadata(&file.0) {
+        Ok(meta) => Some(Stamp(meta.len(), meta.modified().ok()?)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Some(Stamp(0, std::time::UNIX_EPOCH)),
+        Err(_) => None,
+    }
+}
 fn idle(op: Command) -> io::Result<Snapshot> {
-    let mut c = disk()?.load()?;
+    static LAST: Mutex<Option<(Stamp, Snapshot)>> = Mutex::new(None);
+    let disk = disk()?;
+    let before = stamp(&disk);
+    let brief = matches!(op, Command::Overview | Command::Monitor);
+    if brief
+        && let Some((saved, snapshot)) = LAST.lock().unwrap().as_ref()
+        && Some(*saved) == before
+    {
+        return Ok(snapshot.clone());
+    }
+    let mut c = disk.load()?;
     match op {
         Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op),
         Command::TelegramCf(enabled) => c.telegram_cf = enabled,
@@ -256,25 +276,33 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     ) {
         persist(&c)?;
     }
-    Ok(Snapshot {
-        catalog_revision: "idle".into(),
+    let after = stamp(&disk);
+    let mut snapshot = Snapshot {
+        catalog_revision: after.map_or_else(
+            || "idle".into(),
+            |Stamp(len, time)| {
+                let modified = time
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                format!("idle-{len}-{modified}")
+            },
+        ),
         version: VERSION.into(),
         meta_enabled: c.meta_enabled,
         telegram: c.telegram,
         telegram_cf: c.telegram_cf,
         meta_disabled: c.meta_disabled,
-        experience: if matches!(op, Command::Overview | Command::Monitor) {
-            Vec::new()
-        } else {
-            c.catalog.experience
-        },
-        catalog: if matches!(op, Command::Overview | Command::Monitor) {
-            Vec::new()
-        } else {
-            c.catalog.rows
-        },
         ..Default::default()
-    })
+    };
+    *LAST.lock().unwrap() = after
+        .filter(|_| before == after)
+        .map(|key| (key, snapshot.clone()));
+    if !brief {
+        snapshot.experience = c.catalog.experience;
+        snapshot.catalog = c.catalog.rows;
+    }
+    Ok(snapshot)
 }
 pub fn request(op: Command) -> io::Result<Snapshot> {
     let mut slot = SESSION.lock().unwrap();
