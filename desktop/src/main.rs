@@ -320,6 +320,13 @@ fn move_timer() {
         }
     })
 }
+fn track_motion(ui: &Panel) {
+    let d = ui.global::<D>();
+    d.on_moving(|| {
+        let _ = slint::invoke_from_event_loop(move_timer);
+    });
+    d.on_cursor(|x, archive| with_view(|v| v.cursor(x, archive)));
+}
 fn open() {
     if APP.with_borrow(|app| {
         if let Some(v) = &app.view {
@@ -384,10 +391,7 @@ fn open() {
     });
     d.on_filter_changed(|| with_view(View::render));
     d.on_filter_targets(|| with_view(|v| v.filter_targets()));
-    d.on_moving(|| {
-        let _ = slint::invoke_from_event_loop(move_timer);
-    });
-    d.on_cursor(|x, archive| with_view(|v| v.cursor(x, archive)));
+    track_motion(&ui);
     d.on_apply(|| with_view(View::apply));
     d.on_dismiss(|| with_view(View::dismiss));
     d.on_find(|| with_view(View::commands));

@@ -1,0 +1,163 @@
+{
+  "system": "Windows 11 Pro x64 26300",
+  "hz": 280,
+  "interval_ms": 100,
+  "sample_ms": 2130,
+  "wheel_ms": 1700,
+  "fixture_rows": 512,
+  "pages": {
+    "0": "Обзор",
+    "7": "Диагностика",
+    "3": "Telegram"
+  },
+  "before": {
+    "sha256": "ac2846e45323aa065073f14099d899b961c432cc42d6acc5c81db8d783d1c843",
+    "runs": [
+      {
+        "page": 0,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 1,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      },
+      {
+        "page": 7,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 2,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      },
+      {
+        "page": 3,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 1,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      },
+      {
+        "page": 0,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 1,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      },
+      {
+        "page": 7,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 1,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      },
+      {
+        "page": 0,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 1,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      },
+      {
+        "page": 7,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 1,
+        "median_ms": 1700.0,
+        "p95_ms": 1700.0,
+        "max_ms": 1700.0
+      }
+    ]
+  },
+  "after": {
+    "sha256": "fa57181efe48ff8424e4767463e33296b10aa16a8b7e108195f6bb5c739c5c63",
+    "runs": [
+      {
+        "page": 0,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 548,
+        "median_ms": 3.03,
+        "p95_ms": 4.63,
+        "max_ms": 8.88
+      },
+      {
+        "page": 7,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 549,
+        "median_ms": 3.05,
+        "p95_ms": 4.7,
+        "max_ms": 11.03
+      },
+      {
+        "page": 3,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 584,
+        "median_ms": 3.04,
+        "p95_ms": 4.67,
+        "max_ms": 8.55
+      },
+      {
+        "page": 0,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 556,
+        "median_ms": 3.03,
+        "p95_ms": 4.61,
+        "max_ms": 7.88
+      },
+      {
+        "page": 7,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 547,
+        "median_ms": 3.08,
+        "p95_ms": 4.7,
+        "max_ms": 8.28
+      },
+      {
+        "page": 0,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 555,
+        "median_ms": 3.05,
+        "p95_ms": 4.64,
+        "max_ms": 6.02
+      },
+      {
+        "page": 7,
+        "width": 1180,
+        "height": 780,
+        "steps": 18,
+        "changes": 545,
+        "median_ms": 3.06,
+        "p95_ms": 4.73,
+        "max_ms": 7.55
+      }
+    ]
+  }
+}

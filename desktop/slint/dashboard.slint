@@ -135,7 +135,9 @@ component RamCard inherits Card {
 }
 export component Overview inherits ScrollView {
     content-width: self.visible-width;
-    changed content-y => {D.hero-visible = self.content-y > -195px; D.moving();}
+    // Повторная отправка задачи на каждое смещение мешает Windows отрисовать кадр.
+    private property <bool> wave-visible: self.content-y > -195px;
+    changed wave-visible => { D.hero-visible = self.wave-visible; D.moving(); }
     VerticalLayout {
         width: root.visible-width; padding: 2px; spacing: 18px;
         Hero {}

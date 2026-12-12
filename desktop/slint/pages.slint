@@ -17,7 +17,8 @@ component Services inherits Card {
         text: root.tg ? D.tg : root.voice ? D.voice : D.meta-label;
     }
     Label {
-        x: 81px; y: 46px; height: 49px; width: parent.width - 352px; color: D.sub; font-size: 13px;
+        x: 81px; y: 46px; height: 49px; width: parent.width - (root.voice ? 282px : 352px);
+        color: D.sub; font-size: 13px;
         text: root.tg ? D.tg-note : root.voice ? D.voice-note : "Проверка адресов и ответов HTTP по продуктам"; wrap: word-wrap;
     }
     if !root.voice: Label {x: parent.width - 244px; y: 26px; height: 29px; text: root.tg ? "Локальный прокси" : "Защита Meta"; font-weight: 700;}
@@ -27,7 +28,11 @@ component Services inherits Card {
     }
     if root.tg: Label {x: parent.width - 244px; y: 58px; height: 29px; text: "Резерв Cloudflare"; color: D.sub;}
     if root.tg: Switch {x: parent.width - 64px; y: 61px; checked: D.cf; enabled: D.ready && !D.busy; clicked => {D.action("cf");}}
-    if root.voice: Btn { x: parent.width - 222px; y: 34px; text: "Скопировать сводку"; clicked => {D.action("copy");} }
+    if root.voice: Btn {
+        width: self.preferred-width; height: self.preferred-height;
+        x: parent.width - self.width - 19px; y: (104px - self.height) / 2;
+        text: "Скопировать сводку"; clicked => {D.action("copy");}
+    }
     Rectangle {x: 18px; width: parent.width - 36px; y: 104px; height: 1px; background: D.line;}
     Strip {y: 108px; data: D.counters; compact: true;}
 }
@@ -140,7 +145,10 @@ export component Pages inherits Rectangle {
         if D.page > 2 && D.page != 8: scroll := ScrollView {
             private property <int> active: D.page * 10 + D.filter;
             changed active => { self.content-y = 0px; }
-            changed content-y => { D.hero-visible = self.content-y > -420px; D.moving(); }
+            private property <bool> globe-visible: D.page == 3 && self.content-y > -420px;
+            changed globe-visible => {
+                if D.page == 3 { D.hero-visible = self.globe-visible; D.moving(); }
+            }
             content-width: self.visible-width;
             VerticalLayout { width: scroll.visible-width; spacing: 3px;
                 if D.page == 3: Routes {}

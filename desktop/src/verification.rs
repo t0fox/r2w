@@ -23,8 +23,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         snapshot: snapshot.clone(),
         index: Some(index),
     });
+    if args.get(3).is_some_and(|s| s == "scroll") {
+        return scroll(v, args.get(4).ok_or("Нет страницы")?.parse()?);
+    }
     let size = match args.get(3).map(String::as_str) {
         Some("small") => (720., 520.),
+        Some("default") => (1180., 780.),
         Some("large") => (1440., 960.),
         _ => (1280., 832.),
     };
@@ -40,6 +44,57 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     slint::run_event_loop_until_quit()?;
     Ok(())
 }
+// Воспроизводим обновления графиков на тестовом снимке без запроса к службе.
+fn scroll(mut v: View, page: i32) -> Result<(), Box<dyn std::error::Error>> {
+    if !matches!(page, 0 | 3 | 7) {
+        return Err("Неизвестная страница проверки прокрутки".into());
+    }
+    v.ui.global::<D>().set_motion(true);
+    v.navigate(page);
+    track_motion(&v.ui);
+    APP.with_borrow_mut(|app| {
+        app.view = Some(v);
+        app.poll
+            .start(TimerMode::Repeated, Duration::from_secs(1), || {
+                with_view(View::render)
+            });
+    });
+    move_timer();
+    slint::Timer::single_shot(Duration::from_millis(3300), || {
+        hide();
+        quit();
+    });
+    slint::run_event_loop_until_quit()?;
+    Ok(())
+}
+
+fn check_voice_button(ui: &Panel) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use std::{cell::Cell, rc::Rc};
+    let copies = Rc::new(Cell::new(0));
+    let calls = copies.clone();
+    ui.global::<D>().on_action(move |id| {
+        assert_eq!(id, "copy");
+        calls.set(calls.get() + 1);
+    });
+    let window = ui.window();
+    let width = window.size().to_logical(window.scale_factor()).width;
+    let click = |y| {
+        let position = slint::LogicalPosition::new(width - 128., y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    // Правая часть счётчиков не должна нажимать кнопку над ними.
+    click(239.);
+    assert_eq!(copies.get(), 0);
+    click(147.);
+    assert_eq!(copies.get(), 1);
+    window.dispatch_event(WindowEvent::PointerExited);
+    ui.global::<D>().on_action(|_| {});
+}
+
 fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std::error::Error>> {
     let mut report = vec![];
     let mut checks = 0;
@@ -54,6 +109,9 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 assert_eq!(d.get_counts().row_count(), 6);
             }
             let shot = v.ui.window().take_snapshot()?;
+            if page == 4 {
+                check_voice_button(&v.ui);
+            }
             let file = std::fs::File::create_new(dir.join(format!("{mode}-{page}.png")))?;
             let mut out =
                 png::Encoder::new(std::io::BufWriter::new(file), shot.width(), shot.height());

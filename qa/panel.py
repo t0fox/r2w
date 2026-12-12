@@ -121,3 +121,5 @@ assert not (data/"WebView2").exists()
 result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
+if "--scroll" in sys.argv[2:]:
+    subprocess.run([sys.executable, "-B", root / "qa/scroll.py", exe, maximum], check=True, timeout=45)
