@@ -1,5 +1,5 @@
 # Отправляем нажатия только собственному тестовому окну. Обработка сети остаётся выключенной.
-param([string]$Source='build/portable/R2W.exe')
+param([string]$Source='build/portable/R2W.exe', [switch]$MeasureMotion)
 $ErrorActionPreference='Stop'
 if (Get-Process R2W,R2W-Engine,r2w-desktop -ErrorAction SilentlyContinue) {throw 'Нужен отдельный экземпляр R2W'}
 $dir=New-Item -ItemType Directory -Path "build/actions-$([guid]::NewGuid().ToString('N'))"
@@ -80,6 +80,52 @@ function Stop-PanelWindow {
         $stop=Start-Process $exe -WindowStyle Hidden -PassThru -ArgumentList --shutdown-ui
         if (!$stop.WaitForExit(15000) -or !$app.WaitForExit(15000) -or $app.ExitCode) {throw 'Ошибка выхода'}
     }
+}
+if ($MeasureMotion) {
+    $app=Start-PanelWindow
+    $cores=[Environment]::ProcessorCount
+    $report=[ordered]@{
+        sha256=(Get-FileHash $exe).Hash
+        logical_processors=$cores
+        width=1180
+        height=780
+        runs=@()
+    }
+    try {
+        $active=$true
+        foreach ($animated in $true,$false,$false,$true) {
+            if ($animated -ne $active) {
+                Invoke-PanelClick 1113 134
+                $active=!(Get-Content $settings -Raw | ConvertFrom-Json).still
+                if ($active -ne $animated) {throw 'Не переключилась анимация'}
+            }
+            Start-Sleep 2
+            # Снимки меняют нагрузку. Сверяем только область волны до замера CPU.
+            $a=Save-PanelRegion wave1 808 155 284 127
+            Start-Sleep -Milliseconds 330
+            $b=Save-PanelRegion wave2 808 155 284 127
+            if (($a -ne $b) -ne $animated) {throw "Изменение кадра не соответствует режиму анимации $animated"}
+            $app.Refresh()
+            $before=$app.TotalProcessorTime
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            Start-Sleep 12
+            $app.Refresh()
+            $cpu=($app.TotalProcessorTime-$before).TotalSeconds
+            $elapsed=$timer.Elapsed.TotalSeconds
+            if ($app.HasExited -or $app.MainWindowTitle -ne 'R2W Portable') {throw 'Нет видимого окна'}
+            $report.runs+=[ordered]@{
+                motion=$animated
+                changed=($a -ne $b)
+                seconds=$elapsed
+                cpu_s=$cpu
+                cpu_percent=100*$cpu/($elapsed*$cores)
+                working_set=$app.WorkingSet64
+            }
+            Write-Output $report.runs[-1]
+        }
+        $report | ConvertTo-Json -Depth 4 | Set-Content build/motion.json -Encoding utf8NoBOM
+    } finally {Stop-PanelWindow}
+    return
 }
 foreach ($first in $true,$false) {
     $app=Start-PanelWindow
