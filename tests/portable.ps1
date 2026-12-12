@@ -50,17 +50,20 @@ try {
     if ((Test-Path "$runtime\R2W-Engine.exe") -or (Test-Path "$runtime\WinDivert.dll")) {throw 'Portable runtime cleanup failed'}
     $saved=Get-Content $state -Raw | ConvertFrom-Json
     $count=$saved.catalog.rows.Count
+    $history=$saved.catalog.experience.Count
+    if (!$history -or $history -gt 64) {throw 'Expected bounded portable learning history'}
     if (!$count -or $saved.enabled) {throw "No portable client results or unsafe auto-start ($count)"}
     $app=Start-Panel $true
     Start-Sleep 6
     $child=Get-Process R2W-Engine -ErrorAction Stop
     if ((Get-Content $state -Raw|ConvertFrom-Json).catalog.rows.Count -lt $count) {throw 'Lost portable catalog'}
+    if ((Get-Content $state -Raw|ConvertFrom-Json).catalog.experience.Count -lt $history) {throw 'Lost learning history'}
     $app.Kill()
     $app.WaitForExit()
     if (!$child.WaitForExit(10000)) {throw 'Portable worker did not exit after GUI loss'}
     Assert-Standalone
     Write-Host "Portable catalog $count persisted, owner-loss shutdown passed"
-    [ordered]@{bindings=$count;size=(Get-Item $exe).Length;driverPending=(Test-Path "$runtime\WinDivert64.sys");service=$false} | ConvertTo-Json | Set-Content build/portable-test.json
+    [ordered]@{bindings=$count;experience=$history;size=(Get-Item $exe).Length;driverPending=(Test-Path "$runtime\WinDivert64.sys");service=$false} | ConvertTo-Json | Set-Content build/portable-test.json
 } finally {
     if ($app -and !$app.HasExited) {Stop-Panel}
 }

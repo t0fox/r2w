@@ -143,7 +143,7 @@ impl Recipe {
                     || quic
                     || t.transport == 6 && t.shape == SHAPE_HTTP
             }
-            Self::QuicSplit => quic && self.plan().is_some(),
+            Self::QuicSplit => quic && !t.prefix && self.plan().is_some(),
             _ => tcp && matches!(t.profile, 1 | 2) && self.plan().is_some(),
         }
     }
@@ -200,22 +200,27 @@ pub struct Binding {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Catalog {
     pub rows: Vec<Binding>,
+    #[serde(default)]
+    pub experience: Vec<crate::Entry>,
 }
 impl Catalog {
     pub fn prune(&mut self, now: u64) {
+        self.prune_history(now);
         self.rows.retain(|b| {
             b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
         });
         self.rows.truncate(MAX);
     }
+    pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
+        &b.target == t
+            && b.recipe.compatible(t)
+            && !self.paused(t, b.recipe, now)
+            && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
+    }
     pub fn exact(&self, t: &Target, now: u64) -> Option<Recipe> {
         self.rows
             .iter()
-            .find(|b| {
-                &b.target == t
-                    && b.recipe.compatible(t)
-                    && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
-            })
+            .find(|b| self.usable(b, t, now))
             .map(|b| b.recipe)
     }
     // A neighbouring target is a candidate only. It never counts as a cache hit.
@@ -231,6 +236,8 @@ impl Catalog {
                 let other = &row.target;
                 row.recipe != Recipe::Direct
                     && row.recipe.compatible(t)
+                    && !self.paused(other, row.recipe, at)
+                    && !self.paused(t, row.recipe, at)
                     && other.transport == t.transport
                     && other.network == t.network
                     && other.backend == t.backend
@@ -245,7 +252,8 @@ impl Catalog {
             })
             .map(|row| row.recipe)
     }
-    pub(crate) fn save(&mut self, row: Binding) {
+    pub(crate) fn save(&mut self, row: Binding, attempt: usize) {
+        self.learn(&row, attempt);
         self.rows.retain(|b| b.target != row.target);
         self.rows.insert(0, row);
         self.rows.truncate(MAX);

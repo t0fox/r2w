@@ -55,6 +55,7 @@ fn rtc_filter_follows_upstream_signaling_ports() {
             ok,
             "reply {port}"
         );
+        assert_eq!(matches(&WATCH, false, false, port, &[]), ok, "ACK {port}");
         assert!(!matches(&ACTIVE, false, true, port, &[23, 3, 3, 0, 1, 1]));
     }
 }

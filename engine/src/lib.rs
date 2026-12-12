@@ -1,5 +1,7 @@
 //! Windows policy around the pinned upstream protocol implementation.
 mod discovery;
+mod learning;
+pub use learning::Entry;
 mod path;
 mod protector;
 pub use discovery::*;
@@ -51,6 +53,7 @@ pub enum Command {
     MetaOff,
     MetaProduct(u8, bool),
     MetaCheck,
+    TelegramCheck,
     TelegramOn,
     TelegramOff,
 }
@@ -87,6 +90,17 @@ pub struct Stats {
     pub rtc_stage: u8,
     pub tls_alerts: u64,
     pub family_trials: u64,
+    pub ranked: u64,
+    pub strikes: u64,
+    pub fallbacks: u64,
+    pub reassembled: u64,
+    pub early: u64,
+    pub retries: u64,
+    pub started: u64,
+    pub probe_ok: u64,
+    pub probe_fail: u64,
+    pub pending_checks: usize,
+    pub learned: usize,
     pub voice_requests: u64,
     pub voice_replies: u64,
     pub voice_stun: u64,
@@ -99,6 +113,13 @@ pub struct Stats {
     pub last_ms: Option<u64>,
     pub warm_ms: Option<u64>,
     pub cold_ms: Option<u64>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DcCheck {
+    pub dc: u8,
+    pub media: bool,
+    pub stage: String,
+    pub ms: u64,
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Snapshot {
@@ -117,6 +138,8 @@ pub struct Snapshot {
     pub memory: u64,
     pub stats: Stats,
     pub catalog: Vec<Binding>,
+    #[serde(default)]
+    pub experience: Vec<Entry>,
     pub log: Vec<String>,
     #[serde(default)]
     pub activity: Vec<Observation>,
@@ -130,6 +153,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub meta_disabled: u8,
     pub telegram_status: String,
+    #[serde(default)]
+    pub dc_checks: Vec<DcCheck>,
     #[serde(default)]
     pub protection: Vec<Protection>,
 }

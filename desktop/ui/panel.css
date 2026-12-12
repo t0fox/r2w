@@ -1500,3 +1500,31 @@ dialog::backdrop {
     min-width: 0;
   }
 }
+
+.probe-metrics {
+  display:grid;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  padding:12px 0;
+  margin-bottom:14px;
+}
+.probe-metrics > div {display:grid;gap:6px;min-width:0;padding:0 14px}
+.probe-metrics > div + div {border-left:1px solid var(--line)}
+.probe-metrics span, .learn-item small, .dc-table thead {color:var(--ink-3);font-size:12px}
+.probe-metrics strong {color:var(--acc);font-variant-numeric:tabular-nums}
+.learned {border-block:1px solid var(--line);margin:0 0 12px}
+.learned > summary {cursor:pointer;font-weight:700;padding:12px 0}
+#rank-total {margin-left:8px;color:var(--acc)}
+#rank-list {max-height:300px;overflow:auto;scrollbar-gutter:stable}
+.learn-item {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 5px;border-top:1px solid var(--line-soft)}
+.learn-item > div {min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
+.learn-item span {text-align:right;color:var(--acc);flex-shrink:0}
+.dc-table {width:100%;margin:12px 0;border-spacing:0;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}
+.dc-table td,.dc-table th {text-align:right;padding:8px 4px;border-bottom:1px solid var(--line-soft);overflow-wrap:anywhere}
+.dc-table th:first-child {text-align:left;width:20%}
+.dc-table [data-state=ok] {color:var(--acc)}
+.dc-table [data-state=pending] {color:var(--ink-3)}
+.dc-table [data-state=timeout], .learn-item span[data-paused] {color:var(--amber,var(--ink-2))}
+@media(max-width:850px) {
+  .probe-metrics {grid-template-columns:repeat(2,minmax(0,1fr));row-gap:14px}
+  .probe-metrics > div:nth-child(3) {border-left:0}
+}

@@ -188,13 +188,16 @@ impl Engine {
                 self.stats.voice_stage = 3;
             }
             if matches!(m.request, Request::Discovery(_)) {
-                self.config.catalog.save(Binding {
-                    target: m.target.clone(),
-                    recipe: m.recipe,
-                    evidence: Evidence::Application,
-                    at: now(),
-                    ms: m.reply.unwrap(),
-                });
+                self.config.catalog.save(
+                    Binding {
+                        target: m.target.clone(),
+                        recipe: m.recipe,
+                        evidence: Evidence::Application,
+                        at: now(),
+                        ms: m.reply.unwrap(),
+                    },
+                    1,
+                );
                 self.catalog_revision += 1;
                 self.dirty = true;
             }

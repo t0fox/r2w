@@ -2,6 +2,7 @@ mod divert;
 mod network;
 mod protector;
 mod telegram;
+mod tg_check;
 use engine::{
     Command, Engine, Ipc, Routing, SERVICE, Snapshot, Storage, VERSION,
     win::{Disk, Local, Meter, Server},
@@ -63,13 +64,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(
             cmd @ ("--status" | "--enable" | "--disable" | "--clear" | "--telegram-on"
-            | "--telegram-off" | "--meta-on" | "--meta-off" | "--stop"),
+            | "--telegram-check" | "--telegram-off" | "--meta-on" | "--meta-off" | "--stop"),
         ) => {
             let op = match cmd {
                 "--enable" => Command::Enable,
                 "--disable" => Command::Disable,
                 "--clear" => Command::Clear,
                 "--telegram-on" => Command::TelegramOn,
+                "--telegram-check" => Command::TelegramCheck,
                 "--telegram-off" => Command::TelegramOff,
                 "--meta-on" => Command::MetaOn,
                 "--meta-off" => Command::MetaOff,
@@ -135,6 +137,7 @@ struct Service {
     backend: Option<divert::Backend>,
     tg: Option<telegram::Telegram>,
     checking: Option<thread::JoinHandle<()>>,
+    followup: Option<thread::JoinHandle<()>>,
     error: String,
     write_error: String,
     probe: Arc<Mutex<String>>,
@@ -207,7 +210,11 @@ impl Service {
         }
     }
     fn request(&mut self, cmd: Command) -> Snapshot {
-        if cmd == Command::Probe {
+        if cmd == Command::TelegramCheck {
+            if let Some(tg) = &self.tg {
+                tg.check(&self.engine);
+            }
+        } else if cmd == Command::Probe {
             let mut state = self.probe.lock().unwrap();
             if *state != "Проверка…" && self.backend.is_some() {
                 *state = "Проверка…".into();
@@ -277,6 +284,11 @@ impl Service {
                 .take(if brief { 1 } else { 80 })
                 .cloned()
                 .collect(),
+            experience: if brief || cmd == Command::Monitor {
+                Vec::new()
+            } else {
+                e.config.catalog.experience.clone()
+            },
             catalog: if brief || cmd == Command::Monitor {
                 Vec::new()
             } else {
@@ -291,6 +303,14 @@ impl Service {
             meta_disabled: e.config.meta_disabled,
             protection: e.protection(),
             telegram: e.config.telegram,
+            dc_checks: if brief {
+                Vec::new()
+            } else {
+                self.tg
+                    .as_ref()
+                    .map(|t| t.report.lock().unwrap().clone())
+                    .unwrap_or_default()
+            },
             telegram_status: self
                 .tg
                 .as_ref()
@@ -327,6 +347,7 @@ fn run(
         backend: None,
         tg: None,
         checking: None,
+        followup: None,
         error: String::new(),
         write_error: String::new(),
         probe: Default::default(),
@@ -380,6 +401,16 @@ fn run(
             {
                 let engine = app.engine.clone();
                 app.checking = Some(thread::spawn(move || protector::verify(engine, job)));
+            }
+            if app.backend.is_some()
+                && app
+                    .followup
+                    .as_ref()
+                    .is_none_or(thread::JoinHandle::is_finished)
+                && let Some(job) = app.engine.lock().unwrap().next_check(check)
+            {
+                let engine = app.engine.clone();
+                app.followup = Some(thread::spawn(move || network::recheck(engine, job)));
             }
             if app.last_save.elapsed() >= Duration::from_secs(10) {
                 app.save()

@@ -500,6 +500,11 @@ let frozen = null;
 function livePage() {
   if (!ready || !service.enabled || frozen?.network !== service.network) frozen = null;
   const data = frozen || service;
+  const counters = data.stats || {};
+  put('search-ranked',ready ? num(counters.ranked || 0) : '—');
+  put('search-fallbacks',ready ? num(counters.fallbacks || 0) : '—');
+  put('search-checks',ready ? num(counters.started || 0) + (counters.pending_checks ? ' · ' + counters.pending_checks + ' в работе' : '') : '—');
+  put('search-tls',ready ? num(counters.probe_ok || 0) : '—');
   $('freeze').disabled = !service.enabled;
   $('freeze').setAttribute('aria-pressed', !!frozen);
   put('freeze', frozen ? 'Продолжить показ' : 'Пауза отображения');
@@ -770,7 +775,24 @@ function catalog() {
   put('filter-count', ready ? rows.length + ' из ' + registry.length : '—');
   put('families-meta', ready ? num(groups.size) : '—');
   $('filter-clear').hidden = !q;
-  $('clear').disabled = !ready || !registry.length;
+  $('clear').disabled = !ready || (!registry.length && !ratings.length);
+  const ranked = ratings.filter(r => matches(r.target, r.recipe));
+  $('rankings').hidden = !ranked.length;
+  put('rank-total', num(ranked.length));
+  const now = Math.floor(Date.now()/1000);
+  list('rank-list', ranked.map(r => {
+    const age = Math.max(0, now - r.rejected_at);
+    const paused = r.rejected_at && age <= 600;
+    const label = paused ? 'Отказ TLS · ' + Math.ceil((600-age)/60) + ' мин'
+      : num(r.successes) + ' подтв. · ' + ms(r.average_ms);
+    const item = el('div', 'learn-item');
+    const info = el('div');
+    info.append(el('strong','',r.target.host),el('small','',r.target.endpoint + ' · ' + r.recipe));
+    const badge = el('span', 'mono',label);
+    if(paused) badge.dataset.paused = 'true';
+    item.append(info,badge);
+    return item;
+  }), 'Нет истории');
   const empty = registry.length
     ? 'По заданным условиям ничего нет.'
     : 'Подтверждённые цели появятся после первых подключений.';
@@ -1053,10 +1075,29 @@ function adapters() {
     ],
     tg,
   );
+  const checks = s.dc_checks || [];
+  const waiting = checks.filter(c=>c.stage === 'pending').length;
+  $('dc-check').disabled = !tg || !!waiting;
+  put('dc-check', waiting ? 'Проверяем · ' + (10-waiting) + '/10' : 'Проверить DC1–DC5');
   rows('telegram-details', [
     ['Локальный порт', tg ? 'Открыт' : '—'],
-    ['Обмен сообщениями', 'Нет измерений'],
+    ['Подтверждено MTProto', checks.length ? checks.filter(c=>c.stage==='ok').length + ' из 10' : 'Нет измерений'],
   ]);
+  const table = $('dc-results');
+  for(let i=1;i<=5;i++) {
+    if (table.children.length < i) {
+      const row = el('tr');
+      row.append(el('th','','DC'+i),el('td'),el('td'));
+      table.append(row);
+    }
+    for (const media of [false,true]) {
+      const result = checks.find(c=>c.dc===i && c.media===media);
+      const cell = table.children[i-1].children[media ? 2 : 1];
+      const stage = result?.stage || 'none';
+      if(cell.dataset.state !== stage)cell.dataset.state=stage;
+      put(cell, stage === 'ok' ? ms(result.ms) : ({pending:'Проверяем…',invalid:'Не подтверждён',timeout:'Тайм-аут',unavailable:'Нет ответа'})[stage] || '—');
+    }
+  }
 }
 function updates() {
   if (state.portable) {
@@ -1270,11 +1311,13 @@ const help = {
 let revision,
   totals,
   catalogHistory = [],
+  ratings = [],
   snapshotNumber = 0,
   lastFull = 0;
 function indexCatalog(data) {
   revision = service.catalog_revision;
   catalogHistory = service.outcomes || [];
+  ratings = ready ? service.experience || [] : [];
   lastFull = Date.now();
   snapshotNumber++;
   registry = [];
@@ -1391,7 +1434,7 @@ function poll() {
     (screen !== 'boxes' && (service.network !== lastNetwork || (changed && Date.now() - lastFull >= 12000)))
   )
     return request();
-  return request(['live', 'logs', 'diagnostics'].includes(screen) ? 'monitor' : 'overview');
+  return request(['live', 'logs', 'diagnostics', 'telegram'].includes(screen) ? 'monitor' : 'overview');
 }
 let lastNetwork,
   refreshAfter = false;
@@ -1450,6 +1493,7 @@ $('stop').onclick = () =>
   );
 $('probe').onclick = () => request('probe');
 $('refresh').onclick = () => request();
+$('dc-check').onclick = () => request('telegram_check');
 $('telegram-on').onchange = () => request($('telegram-on').checked ? 'telegram_on' : 'telegram_off');
 $('meta-on').onchange = () => request($('meta-on').checked ? 'meta_on' : 'meta_off');
 $('meta-check').onclick = () => request('meta_check');

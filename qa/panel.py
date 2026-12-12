@@ -27,6 +27,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  if(op==='disable')test.enabled=false;
  if(op==='stop'){test.enabled=false;test.connection='stopped'}
  if(op==='clear')test.empty=true;
+ if(op==='telegram_check')test.checked=true;
  for(const k of ['meta','telegram'])if(op===k+'_on'||op===k+'_off')test[k]=op===k+'_on';
  if(op?.meta_product)test.disabled=1<<op.meta_product[0];
  if(key==='export')return 'report.json';
@@ -38,6 +39,8 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  return {portable,version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,minimize:test.minimize??true,connection:test.connection,
  resources:{system:88.1,svc:portable&&!enabled?null:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans},
  service:{enabled,running:portable?enabled:running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
+ experience:!brief&&filled?catalog.map(r=>({...r,average_ms:r.ms,successes:4,rejected_at:0})):[],
+ dc_checks:test.checked?Array.from({length:10},(_,i)=>({dc:Math.floor(i/2)+1,media:!!(i%2),stage:i===3?'timeout':'ok',ms:65+i})):[],
  catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
  log:['1773999890  Обработка отключена'],memory:portable&&!enabled?0:18700000,cpu:.2,meta_enabled:test.meta,meta_disabled:test.disabled||0,protection:Array.from({length:7},(_,i)=>({seen:1,verified:i===4?0:1,failed:0,checking:i===4})),telegram:test.telegram,
  telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',
@@ -109,6 +112,7 @@ with sync_playwright() as pw:
     go("now")
     click("#shortcuts a[href='#boxes-list-title']")
     page.wait_for_timeout(600)
+    assert page.locator("#rank-list .learn-item").count()==4
     assert page.locator("#boxes-body>.box-card").count()==3
     click("#boxes-body summary")
     page.wait_for_timeout(350)
@@ -195,6 +199,11 @@ with sync_playwright() as pw:
     click("#refresh")
     click("#export")
     go("telegram")
+    click("#dc-check")
+    assert page.locator("#dc-results tr").count()==5
+    assert "Тайм-аут" in page.inner_text("#dc-results")
+    assert "9 из 10" in page.inner_text("#telegram-details")
+    snap("telegram-results")
     click("#telegram-on")
     go("voice")
     assert "Обмен RTP" in page.inner_text("#voice-state")

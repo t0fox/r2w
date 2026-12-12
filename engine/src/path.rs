@@ -23,14 +23,22 @@ struct Key {
     transport: u8,
     interface: u32,
 }
+struct Trial {
+    attempt: usize,
+    tried: u16,
+    last: Instant,
+    last_flow: u64,
+}
 struct Flow {
     id: u64,
+    superseded: bool,
     attempt: usize,
     target: Target,
     recipe: Recipe,
     warm: bool,
     start: Instant,
     acked: bool,
+    first_seq: u32,
     end: u32,
     next: u32,
     http: Option<Box<HttpResponseParser>>,
@@ -55,7 +63,21 @@ impl Flow {
         }
     }
 }
+mod followup;
+pub use followup::Check;
 mod voice;
+struct Opening {
+    ack: u32,
+    start: Instant,
+    connected: bool,
+    hint: Option<(Binding, u64)>,
+}
+struct PartialQuic {
+    at: Instant,
+    id: (u32, Vec<u8>),
+    assembly: Box<quic::R2oQuicAssembly>,
+}
+
 use voice::Media;
 #[derive(Default)]
 pub struct Engine {
@@ -64,12 +86,17 @@ pub struct Engine {
     pub network: String,
     pub dirty: bool,
     pub catalog_revision: u64,
+    // The diagnosing adapter owns the strong reference only for the lifetime
+    // of a check. Cancellation drops it even if the worker has been aborted.
+    pub diagnostic_hosts: std::sync::Weak<Vec<String>>,
     flows: HashMap<Key, Flow>,
-    syn: HashMap<Key, (u32, Instant)>,
+    syn: HashMap<Key, Opening>,
+    checks: followup::Followup,
+    partials: HashMap<Key, PartialQuic>,
     latest_rtc: u64,
     voice_serial: u64,
     next_id: u64,
-    failed: HashMap<Target, (usize, Instant)>,
+    failed: HashMap<Target, Trial>,
     generation: u64,
     pub(crate) protector: Protector,
     media: HashMap<Key, Media>,
@@ -81,6 +108,8 @@ impl Engine {
     pub fn live_stats(&self) -> Stats {
         Stats {
             active: self.flows.len(),
+            learned: self.config.catalog.experience.len(),
+            pending_checks: self.checks.pending(),
             ..self.stats.clone()
         }
     }
@@ -122,6 +151,8 @@ impl Engine {
         self.network = context;
         self.flows.clear();
         self.syn.clear();
+        self.checks = Default::default();
+        self.partials.clear();
         self.outcomes.clear();
         self.protector.reset();
         self.media.clear();
@@ -132,31 +163,55 @@ impl Engine {
     pub fn clear(&mut self) {
         self.reset(self.network.clone());
         self.catalog_revision += 1;
-        self.config.catalog.rows.clear();
+        self.config.catalog.clear();
         self.dirty = true;
         self.record("Каталог очищен");
     }
     pub fn exclude_probe(&mut self, local_port: u16, peer: SocketAddr) {
         self.own.insert((local_port, peer), Instant::now());
     }
-    fn reject(&mut self, f: Flow, at: Instant) {
-        if f.generation != self.generation || f.target.shape == SHAPE_HTTP {
+    fn reject(&mut self, f: Flow, at: Instant, alert: bool) {
+        if f.superseded || f.generation != self.generation || f.target.shape == SHAPE_HTTP {
             return;
         }
-        if self.failed.len() >= MAX_FLOWS {
-            self.failed.clear()
+        if self.failed.len() >= MAX_FLOWS && !self.failed.contains_key(&f.target) {
+            self.failed
+                .retain(|_, state| at.saturating_duration_since(state.last).as_secs() < 30);
+            if self.failed.len() >= MAX_FLOWS {
+                return;
+            }
         }
-        let entry = self.failed.entry(f.target).or_insert((0, at));
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = at;
+        self.checks.schedule(&f, at);
+        let entry = self.failed.entry(f.target.clone()).or_insert(Trial {
+            attempt: 0,
+            tried: 0,
+            last: at,
+            last_flow: 0,
+        });
+        if f.id <= entry.last_flow {
+            return;
+        }
+        entry.last_flow = f.id;
+        entry.attempt = entry.attempt.saturating_add(1);
+        entry.tried |= f.recipe.bit();
+        entry.last = at;
+        if alert {
+            self.config.catalog.strike(&f.target, f.recipe, now());
+            self.stats.strikes += 1;
+            self.catalog_revision += 1;
+            self.dirty = true;
+        }
     }
     pub fn tick(&mut self, at: Instant) {
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
         self.protector.tick(at);
+        self.checks.prune(at);
         self.syn
-            .retain(|_, (_, t)| at.duration_since(*t) < Duration::from_secs(30));
+            .retain(|_, t| at.saturating_duration_since(t.start) < Duration::from_secs(30));
+        self.partials
+            .retain(|_, part| at.saturating_duration_since(part.at) < Duration::from_secs(5));
         self.failed
-            .retain(|_, (_, t)| at.duration_since(*t).as_secs() < 90);
+            .retain(|_, t| at.saturating_duration_since(t.last).as_secs() < 90);
         self.voice_tick(at);
         let lost: Vec<_> = self
             .flows
@@ -166,7 +221,7 @@ impl Engine {
         for f in lost {
             self.observe(&f, at, "timeout");
             self.stats.timeouts += 1;
-            self.reject(f, at)
+            self.reject(f, at, false)
         }
         self.stats.active = self.flows.len();
     }
@@ -197,22 +252,39 @@ impl Engine {
         } else {
             self.stats.cold_ms = Some(ms)
         }
+        // An older socket may time out after its replacement already succeeded.
+        // Keep listening to it for positives, but do not penalise this success.
+        for other in self.flows.values_mut() {
+            if other.id < f.id && other.recipe == f.recipe && other.target == f.target {
+                other.superseded = true;
+            }
+        }
         self.failed.remove(&f.target);
+        self.checks.cancel(&f.target);
+        // Record warm latency as well. Limit disk writes and full catalog IPC
+        // once a recipe has eight fresh observations.
         if f.warm
-            && self.config.catalog.rows.iter().any(|b| {
-                b.target == f.target && b.recipe == f.recipe && now().saturating_sub(b.at) < 3600
+            && self.config.catalog.experience.iter().any(|entry| {
+                entry.target == f.target
+                    && entry.recipe == f.recipe
+                    && entry.successes >= 8
+                    && now().saturating_sub(entry.success_at) < 60
+                    && !entry.suspended(now())
             })
         {
             return;
         }
         self.catalog_revision += 1;
-        self.config.catalog.save(Binding {
-            target: f.target,
-            recipe: f.recipe,
-            evidence,
-            at: now(),
-            ms,
-        });
+        self.config.catalog.save(
+            Binding {
+                target: f.target,
+                recipe: f.recipe,
+                evidence,
+                at: now(),
+                ms,
+            },
+            f.attempt,
+        );
         self.dirty = true;
     }
     pub fn process(&mut self, packet: &[u8], out: bool, interface: u32, io: &mut impl PacketIo) {
@@ -286,10 +358,12 @@ impl Engine {
         }
         if !out {
             if let Some(t) = tcp.as_ref().filter(|t| t.flags & 0x16 == 0x12) {
-                if self.syn.get(&k).is_some_and(|(ack, time)| {
-                    *ack == t.acknowledgment && at.duration_since(*time) < Duration::from_secs(30)
-                }) {
-                    self.syn.remove(&k);
+                if let Some(opening) = self.syn.get_mut(&k)
+                    && !opening.connected
+                    && opening.ack == t.acknowledgment
+                    && at.saturating_duration_since(opening.start) < Duration::from_secs(30)
+                {
+                    opening.connected = true;
                     self.stats.connected += 1;
                 }
                 return None;
@@ -303,7 +377,7 @@ impl Engine {
                     if t.sequence == f.next {
                         let f = self.flows.remove(&k)?;
                         self.observe(&f, at, "reset");
-                        self.reject(f, at);
+                        self.reject(f, at, false);
                     }
                     return None;
                 }
@@ -324,7 +398,7 @@ impl Engine {
                     let f = self.flows.remove(&k)?;
                     self.stats.tls_alerts += 1;
                     self.observe(&f, at, "alert");
-                    self.reject(f, at);
+                    self.reject(f, at, true);
                     return None;
                 }
                 if let Some(http) = &mut f.http {
@@ -360,9 +434,48 @@ impl Engine {
         if let Some(t) = &tcp {
             if t.flags & 2 != 0 {
                 if t.flags & 0x14 == 0 && self.syn.len() < MAX_FLOWS {
-                    self.syn.insert(k, (t.sequence.wrapping_add(1), at));
+                    let ack = t.sequence.wrapping_add(1);
+                    if self
+                        .syn
+                        .get(&k)
+                        .is_some_and(|s| s.ack == ack && !s.connected)
+                    {
+                        self.stats.retries += 1;
+                        return None;
+                    }
+                    // Warm the address lookup without delaying the SYN. Never
+                    // trust an IP hint until the complete client scope agrees.
+                    let hint = self
+                        .config
+                        .catalog
+                        .rows
+                        .iter()
+                        .find(|row| {
+                            row.target.endpoint == peer
+                                && row.target.network == self.network
+                                && row.target.interface == interface
+                                && row.target.transport == 6
+                        })
+                        .map(|row| (row.clone(), self.catalog_revision));
+                    self.syn.insert(
+                        k,
+                        Opening {
+                            ack,
+                            start: at,
+                            connected: false,
+                            hint,
+                        },
+                    );
                 }
-                self.flows.remove(&k);
+                // WATCH and ACTIVE use different queues. A delayed SYN from
+                // this same connection must not erase a hello already received.
+                if self
+                    .flows
+                    .get(&k)
+                    .is_some_and(|f| f.first_seq != t.sequence.wrapping_add(1))
+                {
+                    self.flows.remove(&k);
+                }
                 return None;
             }
             if t.flags & !0x18 != 0 || t.flags & 0x10 == 0 || data.is_empty() {
@@ -443,10 +556,46 @@ impl Engine {
             if !quic::r2o_quic_is_initial(data) {
                 return None;
             }
-            let host = quic::initial_client_hello_sni(data)?;
-            qid = Some(quic::r2o_quic_initial_flight_id(data)?);
-            Target::new(&self.network, interface, peer, &host, SHAPE_QUIC, 0)?
+            let id = quic::r2o_quic_initial_flight_id_structural(data)?;
+            let (host, assembled) = if let Some(host) = quic::initial_client_hello_sni(data) {
+                self.partials.remove(&k);
+                (host, false)
+            } else {
+                let mut part = self
+                    .partials
+                    .remove(&k)
+                    .filter(|v| {
+                        v.id == id && at.saturating_duration_since(v.at) < Duration::from_secs(5)
+                    })
+                    .unwrap_or_else(|| PartialQuic {
+                        at,
+                        id: id.clone(),
+                        assembly: Box::default(),
+                    });
+                let host = part.assembly.feed(data)?;
+                if !part.assembly.complete() {
+                    if self.partials.len() < 32 {
+                        self.partials.insert(k, part);
+                    }
+                    return None;
+                }
+                (host?, true)
+            };
+            qid = Some(id);
+            let mut t = Target::new(&self.network, interface, peer, &host, SHAPE_QUIC, 0)?;
+            t.prefix = assembled;
+            if assembled {
+                self.stats.reassembled += 1;
+            }
+            t
         };
+        if self
+            .diagnostic_hosts
+            .upgrade()
+            .is_some_and(|hosts| hosts.contains(&target.host))
+        {
+            return None;
+        }
         if target.transport == 17 || target.endpoint.port() == 443 {
             self.protector.learn(&self.config, &target.host, at);
         }
@@ -463,11 +612,54 @@ impl Engine {
         });
         let choices = prior.as_ref().map(|old| vec![old.recipe]);
         let timestamp = now();
-        let cached = self.config.catalog.exact(&target, timestamp);
+        let cached = if let Some(opening) = self.syn.remove(&k)
+            && opening.ack == input.seq
+            && let Some((row, revision)) = opening.hint
+            && revision == self.catalog_revision
+            && self.config.catalog.usable(&row, &target, timestamp)
+        {
+            self.stats.early += 1;
+            Some(row.recipe)
+        } else {
+            self.config.catalog.exact(&target, timestamp)
+        };
         let candidate = cached.or_else(|| self.config.catalog.family_candidate(&target, timestamp));
-        let step = self.failed.get(&target).map_or(0, |f| f.0);
+        let step = self.failed.get(&target).map_or(0, |f| f.attempt);
+        let choices = choices.unwrap_or_else(|| {
+            let mut list = candidates(&target, candidate, 0);
+            list.retain(|r| !self.config.catalog.paused(&target, *r, timestamp));
+            let tried = if let Some(state) = self.failed.get_mut(&target) {
+                if list.iter().all(|r| r.bit() & state.tried != 0) {
+                    state.tried = 0;
+                }
+                state.tried
+            } else {
+                0
+            };
+            let before = list.first().copied();
+            self.config
+                .catalog
+                .rank(&target, timestamp, &mut list, tried, cached);
+            if self.checks.prefer_direct(&target, at)
+                && tried & Recipe::Direct.bit() == 0
+                && !self
+                    .config
+                    .catalog
+                    .paused(&target, Recipe::Direct, timestamp)
+                && let Some(i) = list.iter().position(|v| *v == Recipe::Direct)
+            {
+                list[..=i].rotate_right(1);
+            }
+            if tried != 0 {
+                self.stats.fallbacks += 1;
+            }
+            if list.first().copied() != before {
+                self.stats.ranked += 1;
+            }
+            list
+        });
         let mut chosen = Recipe::Direct;
-        for recipe in choices.unwrap_or_else(|| candidates(&target, candidate, step)) {
+        for recipe in choices {
             if recipe == Recipe::Direct {
                 break;
             }
@@ -515,12 +707,14 @@ impl Engine {
             k,
             Flow {
                 id: self.next_id,
+                superseded: false,
                 attempt: step.saturating_add(1),
                 target,
                 recipe: chosen,
                 warm,
                 start: at,
                 acked: false,
+                first_seq: input.seq,
                 end,
                 next,
                 http,

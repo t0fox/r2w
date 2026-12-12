@@ -214,6 +214,7 @@ async fn export(app: AppHandle) -> Result<String, String> {
         s.network.clear();
         s.activity.clear();
         s.outcomes.clear();
+        s.experience.clear();
         let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
         let f = std::fs::File::create_new(&path)?;
         serde_json::to_writer_pretty(f, &s)?;

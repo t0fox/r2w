@@ -41,6 +41,28 @@ try {
     Install-Desktop
     if (!(Read-State).enabled) {throw 'Update lost driver'}
     Write-Host 'Update with enabled driver passed'
+    & $svc --telegram-on | Out-Null
+    $until = [DateTime]::UtcNow.AddSeconds(12)
+    while ((Read-State).telegram_status -notlike 'SOCKS5*') {
+        if ([DateTime]::UtcNow -gt $until) {throw 'Telegram listener failed to start'}
+        Start-Sleep -Milliseconds 250
+    }
+    & $svc --telegram-check | Out-Null
+    $until = [DateTime]::UtcNow.AddSeconds(48)
+    do {
+        Start-Sleep -Milliseconds 500
+        $results = (Read-State).dc_checks
+        if ([DateTime]::UtcNow -gt $until) {throw 'Telegram check failed to complete'}
+    } while ($results.stage -contains 'pending')
+    if ($results.Count -ne 10) {throw 'Missing Telegram checks'}
+    foreach ($media in @($false, $true)) {
+        $routes = @($results | Where-Object { $_.media -eq $media })
+        if (($routes.dc -join ',') -ne '1,2,3,4,5') {throw 'Wrong DC map'}
+        if ($routes | Where-Object { $_.stage -notin @('ok','timeout','invalid','unavailable') }) {throw 'Invalid stage'}
+        Write-Host "Telegram DC1-5 media=$media states=$($routes.stage -join ',') ms=$($routes.ms -join ',')"
+    }
+    & $svc --telegram-off | Out-Null
+    if ((Read-State).dc_checks.Count) {throw 'Stale DC results after stop'}
     & $svc --disable | Out-Null
     if ((Read-State).enabled) {throw 'Failed to disable'}
     & curl.exe -q -fsS --max-time 10 -o NUL https://example.com/

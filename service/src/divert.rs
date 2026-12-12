@@ -66,7 +66,7 @@ static WATCH: LazyLock<CString> = LazyLock::new(|| {
     CString::new(format!("!loopback and !impostor and (\
         (tcp and ((outbound and (tcp.DstPort == 80 or (({dst}) and tcp.Syn))) or \
         (inbound and (tcp.SrcPort == 80 or (({src}) and \
-        (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or \
+        (tcp.Syn or tcp.Rst or (tcp.Ack and tcp.PayloadLength == 0) or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or \
         (udp and udp.SrcPort != 53 and udp.DstPort != 53 and (\
         (inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or \
         (inbound and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00020046) or \

@@ -85,7 +85,6 @@ impl Routing for Adapters {
 // Only initiated from the diagnostic button, for a previously seen TLS path.
 // Re-resolve the exact SNI with Windows and bind before connect to isolate the probe.
 pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
-    use socket2::{Domain, Socket, Type};
     let t = {
         let e = engine.lock().unwrap();
         e.config
@@ -100,6 +99,36 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
             .map(|b| b.target.clone())
             .ok_or_else(|| io::Error::other("Сначала откройте HTTPS-сайт"))?
     };
+    let mut stream = session(&engine, &t, None)?;
+    write!(
+        stream,
+        "HEAD / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        t.host
+    )?;
+    let mut buf = [0; 4096];
+    let n = stream.read(&mut buf)?;
+    if !buf[..n].starts_with(b"HTTP/1.") || n < 12 {
+        return Err(io::Error::other("Нет HTTP-статуса"));
+    }
+    Ok(format!(
+        "Отдельная проба · TLS · HTTP {}",
+        String::from_utf8_lossy(&buf[9..12])
+    ))
+}
+
+// Only validate a direct TLS handshake with the same origin. Never replay
+// cookies, paths, application payloads or client certificate credentials.
+pub fn recheck(engine: Arc<Mutex<Engine>>, job: engine::Check) {
+    let ok = session(&engine, &job.target, Some(&job)).is_ok();
+    engine.lock().unwrap().end_check(job, ok);
+}
+
+fn session(
+    engine: &Mutex<Engine>,
+    t: &engine::Target,
+    job: Option<&engine::Check>,
+) -> io::Result<native_tls::TlsStream<TcpStream>> {
+    use socket2::{Domain, Socket, Type};
     let addr = t.endpoint;
     if !(t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr) {
         return Err(io::Error::other("DNS вернул другой адрес"));
@@ -116,7 +145,7 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
     let port = s.local_addr()?.as_socket().unwrap().port();
     {
         let mut e = engine.lock().unwrap();
-        if e.network != t.network {
+        if e.network != t.network || job.is_some_and(|job| !e.check_current(job)) {
             return Err(io::Error::other("Сеть изменилась"));
         }
         e.exclude_probe(port, addr);
@@ -126,21 +155,8 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
     s.set_read_timeout(Some(deadline))?;
     s.set_write_timeout(Some(deadline))?;
     let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
-    let mut stream = tls
+    let stream = tls
         .connect(&t.host, TcpStream::from(s))
         .map_err(io::Error::other)?;
-    write!(
-        stream,
-        "HEAD / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        t.host
-    )?;
-    let mut buf = [0; 4096];
-    let n = stream.read(&mut buf)?;
-    if !buf[..n].starts_with(b"HTTP/1.") || n < 12 {
-        return Err(io::Error::other("Нет HTTP-статуса"));
-    }
-    Ok(format!(
-        "Отдельная проба · TLS · HTTP {}",
-        String::from_utf8_lossy(&buf[9..12])
-    ))
+    Ok(stream)
 }

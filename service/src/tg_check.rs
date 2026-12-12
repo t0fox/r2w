@@ -1,0 +1,153 @@
+//! Adapted from r2o-telegram/src/dc_discovery.rs and diagnostics.rs, AGPL-3.0.
+//! Fixed DC map and a new unauthenticated req_pq_multi through our own SOCKS
+//! listener. Neither the user's Telegram session nor any account data is read.
+use engine::DcCheck;
+use std::{
+    io,
+    net::Ipv4Addr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tg_ws_proxy_rs::{
+    config,
+    crypto::{self, ProtoTag},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::mpsc,
+};
+
+pub type Results = Arc<Mutex<Vec<DcCheck>>>;
+
+fn validate(data: &[u8], nonce: [u8; 16]) -> bool {
+    if data.len() < 76 || data[..8] != [0; 8] {
+        return false;
+    }
+    let id = i64::from_le_bytes(data[8..16].try_into().unwrap());
+    let body = u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize;
+    if id <= 0
+        || id & 3 != 1
+        || body != data.len() - 20
+        || data[20..24] != 0x05162463u32.to_le_bytes()
+        || data[24..40] != nonce
+    {
+        return false;
+    }
+    let n = usize::from(data[56]);
+    if !(1..=8).contains(&n) {
+        return false;
+    }
+    let vector = (57 + n).next_multiple_of(4);
+    if data[vector..vector + 4] != 0x1cb5c415u32.to_le_bytes() {
+        return false;
+    }
+    let count = u32::from_le_bytes(data[vector + 4..vector + 8].try_into().unwrap()) as usize;
+    (1..=64).contains(&count) && data.len() == vector + 8 + 8 * count
+}
+
+async fn exchange(dc: u8, media: bool) -> io::Result<bool> {
+    let dst = config::default_dc_ip(u32::from(dc))
+        .and_then(|v| v.parse::<Ipv4Addr>().ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, 11443)).await?;
+    socket.write_all(&[5, 1, 0]).await?;
+    let mut method = [0; 2];
+    socket.read_exact(&mut method).await?;
+    if method != [5, 0] {
+        return Ok(false);
+    }
+    let mut connect = [5, 1, 0, 1, 0, 0, 0, 0, 1, 187];
+    connect[4..8].copy_from_slice(&dst.octets());
+    socket.write_all(&connect).await?;
+    let mut reply = [0; 10];
+    socket.read_exact(&mut reply).await?;
+    if reply[..4] != [5, 0, 0, 1] {
+        return Ok(false);
+    }
+
+    let index = if media { -i16::from(dc) } else { i16::from(dc) };
+    let init = crypto::generate_relay_init(ProtoTag::Intermediate, index);
+    let (mut send, mut receive) = crypto::build_raw_ciphers(&init);
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| io::ErrorKind::Other)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let id = (now.as_secs() << 32) | (((u64::from(now.subsec_nanos()) << 32) / 1_000_000_000) & !3);
+    let mut request = [0u8; 44];
+    request[..4].copy_from_slice(&40u32.to_le_bytes());
+    request[12..20].copy_from_slice(&id.to_le_bytes());
+    request[20..24].copy_from_slice(&20u32.to_le_bytes());
+    request[24..28].copy_from_slice(&0xbe7e8ef1u32.to_le_bytes());
+    request[28..].copy_from_slice(&nonce);
+    crypto::apply_keystream(&mut send, &mut request);
+    socket.write_all(&init).await?;
+    socket.write_all(&request).await?;
+    let mut size = [0; 4];
+    socket.read_exact(&mut size).await?;
+    crypto::apply_keystream(&mut receive, &mut size);
+    let n = u32::from_le_bytes(size) as usize;
+    if !(76..=588).contains(&n) {
+        return Ok(false);
+    }
+    let mut data = vec![0; n];
+    socket.read_exact(&mut data).await?;
+    crypto::apply_keystream(&mut receive, &mut data);
+    Ok(validate(&data, nonce))
+}
+
+pub async fn listen(mut work: mpsc::Receiver<std::sync::Arc<Vec<String>>>, report: Results) {
+    while let Some(_scope) = work.recv().await {
+        // Run one pair per DC. Dropping the server runtime cancels pending checks.
+        for dc in 1..=5 {
+            let one = |media| async move {
+                let started = Instant::now();
+                let result =
+                    tokio::time::timeout(Duration::from_secs(8), exchange(dc, media)).await;
+                DcCheck {
+                    dc,
+                    media,
+                    stage: match result {
+                        Ok(Ok(true)) => "ok",
+                        Err(_) => "timeout",
+                        Ok(Ok(false)) => "invalid",
+                        Ok(Err(_)) => "unavailable",
+                    }
+                    .into(),
+                    ms: started.elapsed().as_millis() as u64,
+                }
+            };
+            let (a, b) = tokio::join!(one(false), one(true));
+            let start = (usize::from(dc) - 1) * 2;
+            report.lock().unwrap()[start..start + 2].clone_from_slice(&[a, b]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_matching_complete_res_pq_counts() {
+        let mut d = vec![0; 76];
+        d[8] = 5;
+        d[16] = 56;
+        d[20..24].copy_from_slice(&0x05162463u32.to_le_bytes());
+        d[24..40].fill(3);
+        d[56..58].copy_from_slice(&[1, 5]);
+        d[60..64].copy_from_slice(&0x1cb5c415u32.to_le_bytes());
+        d[64] = 1;
+        d[68] = 1;
+        assert!(validate(&d, [3; 16]));
+        assert!(!validate(&d, [4; 16]));
+        for size in 0..76 {
+            assert!(!validate(&d[..size], [3; 16]));
+        }
+        for pos in [0, 8, 16, 20, 24, 56, 60, 64] {
+            d[pos] ^= 127;
+            assert!(!validate(&d, [3; 16]));
+            d[pos] ^= 127;
+        }
+    }
+}

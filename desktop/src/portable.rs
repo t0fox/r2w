@@ -212,6 +212,7 @@ impl Session {
                 meta_disabled: s.meta_disabled,
                 catalog: engine::Catalog {
                     rows: s.catalog.clone(),
+                    experience: s.experience.clone(),
                 },
             };
             persist(&config)?;
@@ -235,7 +236,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     match op {
         Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op),
         Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
-        Command::Clear => c.catalog.rows.clear(),
+        Command::Clear => c.catalog.clear(),
         Command::Status
         | Command::Overview
         | Command::Monitor
@@ -255,6 +256,11 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         meta_enabled: c.meta_enabled,
         telegram: c.telegram,
         meta_disabled: c.meta_disabled,
+        experience: if matches!(op, Command::Overview | Command::Monitor) {
+            Vec::new()
+        } else {
+            c.catalog.experience
+        },
         catalog: if matches!(op, Command::Overview | Command::Monitor) {
             Vec::new()
         } else {

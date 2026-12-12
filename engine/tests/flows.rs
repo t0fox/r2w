@@ -566,3 +566,192 @@ fn rtp_progress_matches_upstream_with_wrap_duplicates_and_invalid_headers() {
     }
     assert_eq!(e.stats.voice, 1);
 }
+
+#[test]
+fn experience_survives_reload_without_promoting_other_paths() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let request = frame(false, true, 443, false, HELLO);
+    let response = frame(false, false, 443, false, &server());
+    for _ in 0..3 {
+        e.process(&request, true, 1, &mut sink);
+        e.process(&response, false, 1, &mut sink);
+    }
+    assert_eq!(e.config.catalog.experience[0].successes, 3);
+    let first = e.config.catalog.rows[0].clone();
+    e.process(&request, true, 1, &mut sink);
+    let mut alert = frame(false, false, 443, false, &[21, 3, 3, 0, 2, 2, 40]);
+    alert[28..32].copy_from_slice(
+        &(u32::MAX - 30)
+            .wrapping_add(HELLO.len() as u32)
+            .to_be_bytes(),
+    );
+    e.process(&alert, false, 1, &mut sink);
+    let mut restored = init();
+    restored.config = serde_json::from_slice(&serde_json::to_vec(&e.config).unwrap()).unwrap();
+    assert!(
+        restored
+            .config
+            .catalog
+            .exact(&first.target, now())
+            .is_none()
+    );
+    assert_eq!(
+        restored.config.catalog.exact(&first.target, now() + 601),
+        Some(first.recipe)
+    );
+    restored.process(&request, true, 1, &mut sink);
+    assert_ne!(restored.activity()[0].recipe, first.recipe);
+    restored.process(&response, false, 1, &mut sink);
+    assert_eq!(restored.config.catalog.experience.len(), 2);
+    assert_eq!(restored.config.catalog.rows.len(), 1);
+    restored.clear();
+    assert!(restored.config.catalog.experience.is_empty());
+    let mut legacy: Config = serde_json::from_str(r#"{"catalog":{"rows":[]}}"#).unwrap();
+    legacy.catalog.prune(now());
+    assert!(legacy.catalog.experience.is_empty());
+}
+
+#[test]
+fn quic_flights_are_reassembled_only_on_the_original_path() {
+    let data = include_bytes!("fixtures/quic_v1_initial.bin");
+    let name = String::from_utf8(quic::initial_client_hello_sni(data).unwrap()).unwrap();
+    let (a, b) = quic::r2o_quic_hello_split(data, &name).unwrap();
+    for v6 in [true, false] {
+        for (one, two) in [(&a, &b), (&b, &a)] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let first = frame(v6, true, 443, true, one);
+            let last = frame(v6, true, 443, true, two);
+            e.process(&first, true, 1, &mut sink);
+            e.process(&last, true, 2, &mut sink);
+            assert!(e.activity().is_empty());
+            e.process(&last, true, 1, &mut sink);
+            assert_eq!(sink.0, [first, last.clone(), last]);
+            assert_eq!(e.stats.reassembled, 1);
+            assert_eq!(e.activity()[0].host, name);
+            assert_eq!(e.activity()[0].recipe, Recipe::Direct);
+            assert!(e.config.catalog.rows.is_empty());
+        }
+    }
+}
+
+#[test]
+fn isolated_check_needs_fresh_client_success_and_is_cancelled_by_network_change() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    let mut sink = Capture::default();
+    let mut req = frame(false, true, 443, false, &hello_named("demo.example.org"));
+    req[16..20].copy_from_slice(&[93, 184, 216, 34]);
+    e.process(&req, true, 1, &mut sink);
+    let later = Instant::now() + Duration::from_secs(6);
+    e.tick(later);
+    let c = e.next_check(later).unwrap();
+    assert!(e.next_check(later).is_none());
+    assert!(e.check_current(&c));
+    e.end_check(c, true);
+    assert_eq!(e.stats.probe_ok, 1);
+    assert!(e.config.catalog.rows.is_empty());
+    assert!(e.config.catalog.experience.is_empty());
+    e.process(&req, true, 1, &mut sink);
+    assert_eq!(e.activity()[0].recipe, Recipe::Direct);
+    assert_eq!(e.stats.cached, 0);
+    let mut answer = frame(false, false, 443, false, &server());
+    answer[12..16].copy_from_slice(&[93, 184, 216, 34]);
+    e.process(&answer, false, 1, &mut sink);
+    assert_eq!(e.config.catalog.rows[0].recipe, Recipe::Direct);
+    e.reset("B".into());
+    e.process(&req, true, 1, &mut sink);
+    e.tick(later);
+    let c = e.next_check(later).unwrap();
+    e.clear();
+    assert!(!e.check_current(&c));
+    e.end_check(c, true);
+    assert_eq!(e.stats.probe_ok, 0);
+    req[16..20].copy_from_slice(&[10, 0, 0, 3]);
+    e.process(&req, true, 1, &mut sink);
+    e.tick(later);
+    assert!(e.next_check(later).is_none());
+}
+
+#[test]
+fn retries_exhaust_available_candidates_before_repeating() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let req = frame(true, true, 443, false, HELLO);
+    let mut tried = vec![];
+    for _ in 0..4 {
+        e.process(&req, true, 1, &mut sink);
+        let recipe = e.activity()[0].recipe;
+        assert!(!tried.contains(&recipe));
+        tried.push(recipe);
+        e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+    }
+    assert!(tried.contains(&Recipe::Direct));
+    assert!(e.config.catalog.experience.is_empty());
+    assert_eq!(e.stats.fallbacks, 3);
+}
+
+#[test]
+fn older_socket_cannot_undo_a_confirmed_retry() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let request = frame(false, true, 443, false, HELLO);
+    let mut other = request.clone();
+    other[20..22].copy_from_slice(&32101u16.to_be_bytes());
+    e.process(&request, true, 1, &mut cap);
+    e.process(&other, true, 1, &mut cap);
+    let mut response = frame(false, false, 443, false, &server());
+    response[22..24].copy_from_slice(&32101u16.to_be_bytes());
+    e.process(&response, false, 1, &mut cap);
+    assert_eq!(e.stats.protocol, 1);
+    e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+    assert_eq!(e.stats.timeouts, 1);
+    e.process(&request, true, 1, &mut cap);
+    assert_eq!(e.stats.cached, 1);
+    assert_eq!(e.stats.fallbacks, 0);
+}
+
+#[test]
+fn early_candidate_must_match_the_actual_hello_and_survive_watch_delay() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let mut syn = frame(false, true, 443, false, &[]);
+    syn[33] = 2;
+    syn[24..28].copy_from_slice(&(u32::MAX - 31).to_be_bytes());
+    let request = frame(false, true, 443, false, HELLO);
+    let response = frame(false, false, 443, false, &server());
+    e.process(&request, true, 1, &mut cap);
+    e.process(&syn, true, 1, &mut cap);
+    e.process(&response, false, 1, &mut cap);
+    assert_eq!(e.stats.protocol, 1);
+    syn[20..22].copy_from_slice(&32101u16.to_be_bytes());
+    let mut next = request.clone();
+    next[20..22].copy_from_slice(&32101u16.to_be_bytes());
+    e.process(&syn, true, 1, &mut cap);
+    e.process(&next, true, 1, &mut cap);
+    assert_eq!(e.stats.early, 1);
+    let other = frame(false, true, 443, false, &hello_named("other.example"));
+    e.process(&syn, true, 2, &mut cap);
+    e.process(&other, true, 1, &mut cap);
+    assert_eq!(e.stats.early, 1);
+    assert_eq!(e.stats.cached, 1);
+}
+
+#[test]
+fn diagnostic_route_cannot_populate_client_history() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let scope = std::sync::Arc::new(vec!["diagnostic.example".to_string()]);
+    e.diagnostic_hosts = std::sync::Arc::downgrade(&scope);
+    let req = frame(false, true, 443, false, &hello_named("diagnostic.example"));
+    let reply = frame(false, false, 443, false, &server());
+    e.process(&req, true, 1, &mut cap);
+    e.process(&reply, false, 1, &mut cap);
+    assert!(e.config.catalog.experience.is_empty());
+    assert_eq!(cap.0, vec![req.clone(), reply.clone()]);
+    drop(scope);
+    e.process(&req, true, 1, &mut cap);
+    e.process(&reply, false, 1, &mut cap);
+    assert_eq!(e.config.catalog.experience.len(), 1);
+}

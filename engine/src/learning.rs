@@ -1,0 +1,183 @@
+//! Bounded Windows adapter for r2o-controller/discovery/outcomes.rs (AGPL-3.0-only).
+//! Bindings and measurements remain separate. Only client evidence earns a rank.
+use crate::{Binding, Catalog, Evidence, Recipe, Target};
+use serde::{Deserialize, Serialize};
+const CAPACITY: usize = 64;
+const DAY: u64 = 86400;
+const MAX_AGE: u64 = 7 * DAY;
+const STRIKE_TTL: u64 = 10 * 60;
+const REPEATED_EVIDENCE_RANK: u32 = 1 << 17;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entry {
+    pub target: Target,
+    pub recipe: Recipe,
+    pub successes: u16,
+    pub success_at: u64,
+    pub average_ms: u16,
+    pub average_probes: u8,
+    pub rejected_at: u64,
+    pub application: bool,
+    #[serde(skip)]
+    cost_fraction: u8,
+}
+impl Entry {
+    pub fn suspended(&self, now: u64) -> bool {
+        self.rejected_at != 0
+            && now
+                .checked_sub(self.rejected_at)
+                .is_some_and(|age| age <= STRIKE_TTL)
+    }
+    fn valid(&self, now: u64) -> bool {
+        self.recipe.compatible(&self.target)
+            && (self.suspended(now) || self.successes > 0 && fresh(self.success_at, now))
+    }
+    fn score(&self, now: u64) -> u32 {
+        if self.successes == 0 || !fresh(self.success_at, now) || self.suspended(now) {
+            0
+        } else {
+            evidence_rank(self, now)
+        }
+    }
+    fn record_cost(&mut self, ms: u16, probes: u8, now: u64) {
+        if self.successes != 0 && fresh(self.success_at, now) {
+            let previous_weight = i32::from(self.successes.min(3));
+            let (ms, time_fraction) = blend_cost(
+                self.average_ms,
+                ms,
+                self.cost_fraction >> 4,
+                previous_weight,
+            );
+            let (probes, probe_fraction) = blend_cost(
+                u16::from(self.average_probes),
+                u16::from(probes),
+                self.cost_fraction,
+                previous_weight,
+            );
+            self.average_ms = ms;
+            self.average_probes = probes as u8;
+            self.cost_fraction = (time_fraction << 4) | probe_fraction;
+            self.successes = self.successes.saturating_add(1);
+        } else {
+            self.average_ms = ms;
+            self.average_probes = probes;
+            self.cost_fraction = 0;
+            self.successes = 1;
+        }
+    }
+}
+
+// Между успешными наблюдениями сохраняются четыре дробных бита.
+// Первые четыре наблюдения имеют равный вес. Дальше доля нового измерения — четверть.
+fn blend_cost(average: u16, sample: u16, fraction: u8, previous_weight: i32) -> (u16, u8) {
+    let offset = i32::from(((fraction << 4) as i8) >> 4);
+    let previous = (i32::from(average) * 16 + offset).max(0);
+    let weight = previous_weight + 1;
+    let weighted = (previous * previous_weight + i32::from(sample) * 16 + weight / 2) / weight;
+    (((weighted + 8) / 16) as u16, (weighted & 15) as u8)
+}
+
+fn fresh(at: u64, now: u64) -> bool {
+    at != 0 && at <= now && now - at <= MAX_AGE
+}
+
+fn evidence_rank(entry: &Entry, now: u64) -> u32 {
+    let age = ((now - entry.success_at) / DAY) as u32;
+    // Доверие уменьшается вдвое каждые три дня. Учитываем до восьми подтверждений.
+    let samples = usize::from(entry.successes.min(8)) >> (age / 3);
+    if samples < 2 {
+        return 8 - age;
+    }
+
+    // Условная стоимость дополнительной пробы, одного дня и неопределённости
+    // по малой выборке. Все надбавки выражены в единицах времени.
+    const PROBE_COST: u32 = 25;
+    const AGE_COST: u32 = 25;
+    const UNCERTAINTY: [u32; 9] = [0, 0, 80, 54, 40, 32, 27, 23, 20];
+    let cost = u32::from(entry.average_ms)
+        + u32::from(entry.average_probes) * PROBE_COST
+        + age * AGE_COST
+        + UNCERTAINTY[samples];
+    REPEATED_EVIDENCE_RANK * 2 - cost
+}
+
+impl Catalog {
+    pub(crate) fn prune_history(&mut self, now: u64) {
+        self.experience.retain(|entry| entry.valid(now));
+        self.experience.truncate(CAPACITY);
+    }
+    fn touch(&mut self, target: &Target, recipe: Recipe) -> &mut Entry {
+        let entries = &mut self.experience;
+        let entry = if let Some(i) = entries
+            .iter()
+            .position(|v| &v.target == target && v.recipe == recipe)
+        {
+            entries.remove(i)
+        } else {
+            Entry {
+                target: target.clone(),
+                recipe,
+                successes: 0,
+                success_at: 0,
+                average_ms: 0,
+                average_probes: 0,
+                rejected_at: 0,
+                application: false,
+                cost_fraction: 0,
+            }
+        };
+        entries.insert(0, entry);
+        entries.truncate(CAPACITY);
+        &mut entries[0]
+    }
+    pub(crate) fn learn(&mut self, b: &Binding, attempt: usize) {
+        let record = self.touch(&b.target, b.recipe);
+        record.record_cost(
+            b.ms.min(u16::MAX as u64) as u16,
+            attempt.clamp(1, 255) as u8,
+            b.at,
+        );
+        record.success_at = b.at;
+        record.application = b.evidence == Evidence::Application;
+        record.rejected_at = 0;
+    }
+    pub(crate) fn strike(&mut self, t: &Target, recipe: Recipe, at: u64) {
+        self.touch(t, recipe).rejected_at = at;
+    }
+    pub(crate) fn paused(&self, t: &Target, recipe: Recipe, at: u64) -> bool {
+        self.experience
+            .iter()
+            .any(|e| e.recipe == recipe && &e.target == t && e.suspended(at))
+    }
+    // Rank the whole compatible list, including previous verified alternatives.
+    // Stable ordering retains the declared fallback order when evidence is tied.
+    pub(crate) fn rank(
+        &self,
+        t: &Target,
+        at: u64,
+        plans: &mut [Recipe],
+        tried: u16,
+        cache: Option<Recipe>,
+    ) {
+        let mut scores = [0; 16];
+        for entry in self.experience.iter().filter(|v| &v.target == t) {
+            scores[entry.recipe as usize] = entry.score(at);
+        }
+        plans.sort_by_key(|r| {
+            (
+                tried & r.bit() != 0,
+                cache != Some(*r),
+                std::cmp::Reverse(scores[*r as usize]),
+            )
+        });
+    }
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.experience.clear();
+    }
+}
+impl Recipe {
+    pub(crate) fn bit(self) -> u16 {
+        1 << (self as u8)
+    }
+}

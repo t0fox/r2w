@@ -55,3 +55,9 @@ the CPU graph in desktop/ui/cpu-history.js use R2O 63d11775e6dce8b04e76b739c148c
 (crates/r2o-datapath/src/r2o_voice.rs and crates/r2o-panel/assets/panel.js,
 panel.css, index.html). AGPL-3.0-only. The Windows adapter supplies process
 measurements and flow identity.
+
+R2W's bounded history in engine/src/learning.rs incorporates record_cost,
+blend_cost, fresh and evidence_rank from crates/r2o-controller/src/discovery/outcomes.rs
+at the R2O revision above (t0fox, AGPL-3.0-only). The Telegram DC check in
+service/src/tg_check.rs adapts crates/r2o-telegram/src/dc_discovery.rs and
+diagnostics.rs for the Windows SOCKS listener using tg-ws-proxy-rs.

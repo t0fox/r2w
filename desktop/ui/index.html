@@ -454,12 +454,15 @@
               <div class="screen-head-copy">
                 <span class="kicker">Discovery</span>
                 <h2>Активные поиски</h2>
-                <p>
-                  Откройте нужный сайт или приложение. R2W проверяет план на самом подключении и ждёт ответ
-                  сервера.
-                </p>
+                <p>Учитываем ответы приложений. После сбоя отдельно проверяем доступность сервера по TLS.</p>
               </div>
             </header>
+            <section id="search-summary" class="card probe-metrics" aria-label="Результаты Discovery">
+              <div><span>Изменён порядок</span><strong id="search-ranked">—</strong></div>
+              <div><span>Следующий план</span><strong id="search-fallbacks">—</strong></div>
+              <div><span>Фоновые проверки</span><strong id="search-checks">—</strong></div>
+              <div><span>Подтверждён TLS</span><strong id="search-tls">—</strong></div>
+            </section>
             <div class="tools">
               <input
                 type="search"
@@ -614,6 +617,10 @@
                 </svg>
               </summary>
               <p class="empty" id="recipes-summary" role="status">Получаем данные от контроллера…</p>
+              <details id="rankings" class="learned" hidden>
+                <summary>Опыт подключений <span class="mono" id="rank-total"></span></summary>
+                <div id="rank-list"></div>
+              </details>
               <div id="recipes-list" hidden>
                 <div
                   class="experience-tabs catalog-overview-metrics"
@@ -727,12 +734,16 @@
               </ol>
             </section>
             <section class="card block">
-              <h3>Диагностика Telegram</h3>
+              <header class="card-head">
+                <h3>Маршруты Telegram</h3>
+                <button id="dc-check" class="btn">Проверить DC1–DC5</button>
+              </header>
               <div id="telegram-details"></div>
-              <p>
-                Готовность локального порта не подтверждает доставку сообщений или загрузку медиа. Управление
-                MTProto, Workers, CF Proxy и проверка DC1–DC5 недоступны в этом адаптере.
-              </p>
+              <table class="dc-table" aria-label="Результаты MTProto">
+                <thead><tr><th>Центр</th><th>Сообщения</th><th>Медиа</th></tr></thead>
+                <tbody id="dc-results"></tbody>
+              </table>
+              <p>Для каждого маршрута нужен ответ MTProto через локальный SOCKS5. Проверка не входит в аккаунт и не отправляет сообщения.</p>
             </section>
           </section>
           <section

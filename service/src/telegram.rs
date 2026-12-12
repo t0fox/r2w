@@ -7,11 +7,49 @@ use tg_ws_proxy_rs::{config::Config, server};
 use tokio::sync::oneshot;
 pub struct Telegram {
     pub state: Arc<Mutex<String>>,
+    pub report: crate::tg_check::Results,
+    requests: tokio::sync::mpsc::Sender<Arc<Vec<String>>>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Telegram {
+    pub fn check(&self, state: &Mutex<engine::Engine>) {
+        if !self.state.lock().unwrap().starts_with("SOCKS5 ·") {
+            return;
+        }
+        let mut engine = state.lock().unwrap();
+        let mut report = self.report.lock().unwrap();
+        if report.iter().any(|r| r.stage == "pending") {
+            return;
+        }
+        let domains = Arc::new(
+            (1..=5)
+                .flat_map(|dc| {
+                    [false, true]
+                        .into_iter()
+                        .flat_map(move |media| tg_ws_proxy_rs::ws_client::ws_domains(dc, media))
+                })
+                .collect::<Vec<_>>(),
+        );
+        engine.diagnostic_hosts = Arc::downgrade(&domains);
+        if self.requests.try_send(domains).is_ok() {
+            report.clear();
+            for dc in 1..=5 {
+                for media in [false, true] {
+                    report.push(engine::DcCheck {
+                        dc,
+                        media,
+                        stage: "pending".into(),
+                        ms: 0,
+                    });
+                }
+            }
+        }
+    }
     pub fn start() -> Self {
+        let report = crate::tg_check::Results::default();
+        let data = report.clone();
+        let (requests, jobs) = tokio::sync::mpsc::channel(1);
         let state = Arc::new(Mutex::new("Запуск…".into()));
         let status = state.clone();
         let (stop, rx) = oneshot::channel();
@@ -36,6 +74,7 @@ impl Telegram {
                     return;
                 }
             };
+            rt.spawn(crate::tg_check::listen(jobs, data));
             let r = rt.block_on(server::run_with_listen(
                 cfg.with_defaults(),
                 async {
@@ -53,6 +92,8 @@ impl Telegram {
             rt.shutdown_timeout(Duration::from_secs(1));
         });
         Self {
+            report,
+            requests,
             state,
             stop: Some(stop),
             worker: Some(worker),

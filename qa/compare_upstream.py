@@ -87,6 +87,10 @@ check("desktop/ui/cpu-history.js", fragment(assets + "panel.js",
 check("desktop/ui/upstream.css", fragment(assets + "panel.css",
       ".cpu-history {", ".discovery-cpu-details {"))
 
+outcomes = "crates/r2o-controller/src/discovery/outcomes.rs"
+check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struct Outcomes {"))
+check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))
+
 if args.against:
     head = git("rev-parse", "--verify", "--end-of-options",
                args.against + "^{commit}").decode().strip()
