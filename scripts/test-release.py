@@ -1,6 +1,5 @@
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -33,6 +32,20 @@ class DesktopRelease(unittest.TestCase):
                 r.choose_run([dict(self.run, **change)], self.commit)
         with self.assertRaises(ValueError):
             r.choose_run([self.run, dict(self.run, run_number=13, conclusion="failure")], self.commit)
+
+    def test_wait_for_smoke_and_cache_finalization(self):
+        running = dict(self.run,status="in_progress",conclusion=None)
+        with patch.object(r,"pages",side_effect=[
+            [{"workflow_runs":[running]}], [{"workflow_runs":[self.run]}],
+            [{"jobs":[self.job]}], [{"artifacts":[self.item]}]
+        ]), patch.object(r.time,"sleep") as pause:
+            info, artifact = r.ci(self.commit, wait=True)
+            pause.assert_called_once_with(20)
+            self.assertEqual(info["run_number"],12)
+            self.assertEqual(artifact,self.item)
+        with patch.object(r,"pages",return_value=[{"workflow_runs":[running]}]):
+            with self.assertRaises(r.PendingBuild):
+                r.ci(self.commit)
 
     def test_smoke_attempt_and_artifact(self):
         self.assertEqual(self.item,r.select_artifact(self.run, [self.job], [self.item]))

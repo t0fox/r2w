@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import zipfile
 
@@ -77,6 +78,10 @@ def build_sha(head, requested=""):
     return candidate
 
 
+class PendingBuild(ValueError):
+    pass
+
+
 def choose_run(runs, commit):
     candidates = [r for r in runs if r["head_sha"] == commit and r["head_branch"] == "main"
                   and r["event"] in ("push", "workflow_dispatch")
@@ -85,7 +90,9 @@ def choose_run(runs, commit):
                   and r["repository"]["full_name"] == REPO]
     require(candidates, "No main Windows build. Run Windows Desktop on main first")
     current = max(candidates, key=lambda r: r["run_number"])
-    require(current["status"] == "completed" and current["conclusion"] == "success",
+    if current["status"] != "completed":
+        raise PendingBuild(f'Waiting for Windows build {current["id"]} ({current["status"]})')
+    require(current["conclusion"] == "success",
             "The newest Windows build has not succeeded")
     return current
 
@@ -109,9 +116,18 @@ def select_artifact(run, jobs, artifacts):
     return item
 
 
-def ci(commit):
-    runs = pages(f"actions/workflows/windows.yml/runs?head_sha={commit}")
-    run = choose_run([r for p in runs for r in p["workflow_runs"]], commit)
+def ci(commit, wait=False):
+    deadline = time.monotonic() + 720
+    while True:
+        runs = pages(f"actions/workflows/windows.yml/runs?head_sha={commit}")
+        try:
+            run = choose_run([r for p in runs for r in p["workflow_runs"]], commit)
+            break
+        except PendingBuild as pending:
+            if not wait or time.monotonic() >= deadline:
+                raise
+            print(pending, flush=True)
+            time.sleep(20)
     path = f'actions/runs/{run["id"]}'
     jobs = pages(path + '/jobs?filter=all')
     artifacts = pages(path + '/artifacts')
@@ -228,7 +244,7 @@ def previous_catalog(releases, current, version):
 def package():
     head = os.environ["GITHUB_SHA"]
     commit = build_sha(head, os.getenv("REQUESTED_BUILD_SHA"))
-    info, item = ci(commit)
+    info, item = ci(commit, wait=True)
     archive = api(f'actions/artifacts/{item["id"]}/zip', raw=True)
     version = tomllib.loads(git("show", commit+":Cargo.toml"))["workspace"]["package"]["version"]
     require(version.endswith(".0"), "Version must be major.minor.0")
