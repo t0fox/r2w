@@ -1,6 +1,6 @@
 # R2W Desktop
 
-**[Сайт R2W](https://r2w.generousgleam8.chatgpt.site/)** · [Выпуски на GitHub](https://github.com/t0fox/r2w/releases) · [Инструкция по выпуску](docs/release.md)
+**[Сайт R2W](https://t0fox.github.io/r2w/)** · [Выпуски на GitHub](https://github.com/t0fox/r2w/releases) · [Инструкция по выпуску](docs/release.md)
 
 Экспериментальное приложение для Windows 11 x64. Служба обрабатывает трафик этого компьютера. Панель Tauri управляет службой, показывает результаты подбора и освобождает окно WebView2 при закрытии.
 

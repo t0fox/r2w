@@ -24,7 +24,8 @@ changelog = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changelog)
 
 REPO = "t0fox/r2w"
-SITE = "https://r2w.generousgleam8.chatgpt.site"
+SITE = "https://t0fox.github.io/r2w"
+LEGACY_SITE = "https://r2w.generousgleam8.chatgpt.site"
 EXE = "R2W-Desktop-x64.exe"
 SOURCE = "r2w-source.tar.xz"
 PUBLIC = Path("desktop/release-public.pem")
@@ -35,7 +36,7 @@ FILES = {EXE, SOURCE, *SIGNED, *(s + ".sig" for s in SIGNED)}
 HEX = re.compile("[0-9a-f]{40}")
 INPUTS = (".", ":(exclude)README.md", ":(exclude)docs/*.md", ":(exclude)docs/*.png",
           ":(exclude)docs/results", ":(exclude)scripts", ":(exclude)website", ":(exclude)qa",
-          ":(exclude).changes", ":(exclude).github/workflows/release.yml")
+          ":(exclude).changes", ":(exclude).github/workflows/release.yml", ":(exclude).github/workflows/pages.yml")
 
 
 def require(ok, message):
@@ -363,12 +364,12 @@ def mirror():
         packet.write_bytes((directory/EXE).read_bytes()+(directory/SOURCE).read_bytes())
         curl = ["curl", "--retry", "3", "--max-time", "180", "--fail", "--silent", "--show-error"]
         require(command(*curl, *headers, "-H", "Content-Type: application/octet-stream",
-                        "--data-binary", "@"+str(packet), SITE+"/api/publish") == b"OK",
+                        "--data-binary", "@"+str(packet), LEGACY_SITE+"/api/publish") == b"OK",
                 "Site did not accept the signed release")
         for file in ("r2w.json", "r2w.json.sig", EXE, SOURCE):
-            require(command(*curl, SITE+"/latest/"+file) == (directory/file).read_bytes(),
+            require(command(*curl, LEGACY_SITE+"/latest/"+file) == (directory/file).read_bytes(),
                     f"Public download differs: {file}")
-        require(json.loads(command(*curl, SITE+"/api/release")) == m, "Page is not current")
+        require(json.loads(command(*curl, LEGACY_SITE+"/api/release")) == m, "Page is not current")
         OUT.mkdir(exist_ok=True, parents=True)
         for file in FILES:
             shutil.copyfile(directory/file, OUT/file)

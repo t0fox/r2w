@@ -1,12 +1,12 @@
 # Выпуск R2W Desktop
 
-[Страница загрузки](https://r2w.generousgleam8.chatgpt.site/) · [Сборки Windows](https://github.com/t0fox/r2w/actions/workflows/windows.yml) · [Подписанный выпуск R2W](https://github.com/t0fox/r2w/actions/workflows/release.yml)
+[Страница загрузки](https://t0fox.github.io/r2w/) · [Сборки Windows](https://github.com/t0fox/r2w/actions/workflows/windows.yml) · [Подписанный выпуск R2W](https://github.com/t0fox/r2w/actions/workflows/release.yml)
 
 R2W означает Rust to Windows. Общая схема выпуска перенесена из [R2O, Rust to OpenWrt](https://github.com/t0fox/r2o/tree/0306f634862ad758a7191d7a0c95fc40a501a5ea). У Desktop свой пакет, канал и идентификатор продукта.
 
 ## Тестовые сборки
 
-[R2W Desktop 0.1.8](https://github.com/t0fox/r2w/releases/tag/v0.1.8-preview.1) доступна участникам закрытого репозитория в GitHub Releases. Пометка Latest в GitHub показывает версию в боковой панели репозитория. Теги вида `v0.1.8-preview.1` исключены из подписанного каталога и не служат границей для заметок первого подписанного выпуска. Сайт и встроенное обновление получают только подписанные стабильные версии.
+[R2W Desktop 0.1.8](https://github.com/t0fox/r2w/releases/tag/v0.1.8-preview.1) доступна в GitHub Releases. Пометка Latest в GitHub показывает версию в боковой панели репозитория. Теги вида `v0.1.8-preview.1` исключены из подписанного каталога и не служат границей для заметок первого подписанного выпуска. Сайт и встроенное обновление получают только подписанные стабильные версии.
 
 ## Перед первым подписанным выпуском
 

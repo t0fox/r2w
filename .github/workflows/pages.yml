@@ -1,0 +1,71 @@
+name: Сайт R2W
+on:
+  push:
+    branches: [main]
+    paths: ['website/**', '.github/workflows/pages.yml', 'scripts/pages.py']
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Собрать независимую статическую страницу
+        working-directory: website
+        run: |
+          cmp release-public.pem ../desktop/release-public.pem
+          node build.mjs --pages
+          node test.mjs
+      - name: Включить загрузку только для подписанного выпуска
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/pages.py
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - id: upload
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # версия v5.0.0
+        with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
+          path: website/dist/pages
+      - name: Дождаться регистрации артефакта Pages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          : "${ARTIFACT_ID:?Загрузка не вернула ID артефакта Pages}"
+          for attempt in {1..10}; do
+            if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                -f name="$PAGES_ARTIFACT_NAME" --jq '.artifacts[] | select(.expired == false).id' |
+                grep -Fxq "$ARTIFACT_ID"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 10 ]; then sleep 3; fi
+          done
+          echo "::error::Артефакт Pages $ARTIFACT_ID не появился после загрузки"
+          exit 1
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # версия v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}

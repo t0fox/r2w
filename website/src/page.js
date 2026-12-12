@@ -10,12 +10,13 @@ el('about').onclick = () => show(false)
 el('release').onclick = () => show(true)
 el('close').onclick = () => dialog.close()
 dialog.onclick = e => { if (e.target === dialog) dialog.close() }
+const pages = document.documentElement.hasAttribute('data-pages')
 let loading = false
 async function refresh(){
   if(loading || document.hidden) return
   loading = true
   try {
-    const response = await fetch('/api/release',{cache:'no-store',signal:AbortSignal.timeout(8000)})
+    const response = await fetch(pages ? './release.json' : '/api/release',{cache:'no-store',signal:AbortSignal.timeout(8000)})
     if(!response.ok) throw Error()
     const release = await response.json()
     const link = el('download')
@@ -24,7 +25,9 @@ async function refresh(){
       link.querySelector('small').textContent = 'Скоро'
       return
     }
-    const prefix = '/files/'+release.release_id+'/'
+    if(!/^r2w-\d{8}-\d{4}-[a-f0-9]{7}-\d+(-\d+)?$/.test(release.release_id)) throw Error()
+    const base = pages ? 'https://github.com/t0fox/r2w/releases/download/' : '/files/'
+    const prefix = base + release.release_id + '/'
     el('status').textContent = 'v'+release.version+' · '+(release.size/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ'
     el('date').textContent = 'v'+release.version+' · '+new Date(release.date).toLocaleDateString('ru-RU',{dateStyle:'long'})
     document.querySelector('code').textContent = release.sha256

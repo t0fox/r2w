@@ -1,4 +1,4 @@
-import {readFileSync,writeFileSync,mkdirSync,copyFileSync} from 'node:fs'
+import {readFileSync,writeFileSync,mkdirSync,copyFileSync,rmSync} from 'node:fs'
 import {createPublicKey} from 'node:crypto'
 const read = path => readFileSync(path,'utf8')
 const assets = {}
@@ -23,3 +23,18 @@ mkdirSync('dist/server',{recursive:true})
 mkdirSync('dist/.openai',{recursive:true})
 writeFileSync('dist/server/index.js', worker)
 copyFileSync('.openai/hosting.json','dist/.openai/hosting.json')
+
+// A standalone static export. It has no dependency on the legacy worker.
+if (process.argv.includes('--pages')) {
+  const out = 'dist/pages'
+  rmSync(out,{recursive:true,force:true})
+  mkdirSync(out,{recursive:true})
+  for(const [path,[,data]] of Object.entries(assets)) {
+    const name=path==='/'?'index.html':path==='/LICENSE'?'LICENSE.txt':path.slice(1)
+    let bytes=Buffer.from(data,'base64')
+    if(path==='/') bytes=bytes.toString().replace('<html lang="ru">','<html lang="ru" data-pages>').replace('href="./LICENSE"','href="./LICENSE.txt"')
+    writeFileSync(out+'/'+name, bytes)
+  }
+  writeFileSync(out+'/release.json','null')
+  writeFileSync(out+'/.nojekyll','')
+}
