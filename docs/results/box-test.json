@@ -1,0 +1,42 @@
+{
+  "sha256": "82ac20d7bb7985e2fa1b045113eb841bff529866c4aba04d12b68e117d36168c",
+  "frames": 60,
+  "catalog_frames": 21,
+  "catalog": {
+    "evidence": "обмен прошёл",
+    "first": "node1.example1.org",
+    "history": 64,
+    "protocol": "TLS 1.2 с TCP-метками · IPv4",
+    "rejection": true,
+    "targets": 204,
+    "wins": "2"
+  },
+  "maximum": {
+    "evidence": "сервер ответил",
+    "first": "n0.example.org",
+    "history": 0,
+    "protocol": "QUIC · IPv4",
+    "rejection": false,
+    "targets": 512,
+    "wins": "—"
+  },
+  "sizes": [
+    [
+      "normal",
+      1280,
+      832
+    ],
+    [
+      "small",
+      720,
+      520
+    ],
+    [
+      "large",
+      1440,
+      960
+    ]
+  ],
+  "bindings": 306,
+  "history": 5760
+}

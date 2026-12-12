@@ -82,7 +82,7 @@
 `cargo test --release --locked -p r2w-engine` проверяет решения адаптера на кадрах IPv4/IPv6. В задании Windows тесты фильтров вызывают WinDivertHelperEvalFilter из поставляемой DLL без отправки синтетических кадров в сеть. Реальный трафик проверяется отдельно.
 
 В [Windows Desktop](https://github.com/t0fox/r2w/actions/workflows/windows.yml) параметр extended добавляет проверку исходников и тестов R2O, запуск Chrome и восстановление после сбоя на отдельных виртуальных машинах. В main такой же прогон запускается при наличии `[full-test]` в сообщении коммита. [Результаты и ограничения](validation.md).
-## Интерфейс Slint 0277975 на основе R2W a5e01c3 и R2O 4ec4003
+## Интерфейс Slint bc6fbb0 на основе R2W a5e01c3 и R2O 4ec4003
 
 Дизайн взят из [r2o-panel/assets](https://github.com/t0fox/r2o/tree/4ec4003021680dc908f7f8697009008b5b6adbd2/crates/r2o-panel/assets). На Windows клиент работает с прежними командами и структурой Snapshot. Папки engine и service при переносе интерфейса не менялись.
 
