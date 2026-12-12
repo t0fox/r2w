@@ -158,7 +158,7 @@ jobs:
 
   preview-panel:
     needs: package
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private && github.event.before == '42c175a3d57ce2812ca10a9044160802f768a31b'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private && github.event.before == 'b88fd9553f5888883c79d19bbef7d19da82c4254'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -209,7 +209,7 @@ jobs:
               '**Тестовая версия.** Установщик без подписи издателя Authenticode. Эта сборка не публикуется в подписанном канале автообновлений.\n\n'
               f'[Сайт R2W]({r.SITE}/) · [Проверка Windows](https://github.com/{r.REPO}/actions/runs/{plan["ci"]["run_id"]}) · [Отчёт](https://github.com/{r.REPO}/blob/main/docs/validation.md)\n\n'
               f'SHA-256 установщика `{expected}`')
-          payload = dict(name='R2W Desktop 0.1.11 · Тестовая версия для Windows 11 x64',tag_name=tag,target_commitish=plan['ci']['sha'],draft=True,prerelease=False,body=body)
+          payload = dict(name='R2W Desktop 0.1.11 · Тестовая версия для Windows 11 x64',tag_name=tag,target_commitish=plan['head'],draft=True,prerelease=False,body=body)
           draft = r.api('releases','--method','POST','--input','-',data=r.encode(payload))
           rid = draft['id']
           for name in files:
