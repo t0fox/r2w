@@ -22,6 +22,21 @@ struct Key {
     peer: SocketAddr,
     transport: u8,
     interface: u32,
+    // A UDP socket may carry several independent QUIC connections.
+    // Length-prefixed client SCID, also the DCID of a server Initial.
+    client_cid: [u8; 21],
+}
+fn client_cid(data: &[u8], outbound: bool) -> Option<[u8; 21]> {
+    let offset = if outbound {
+        6 + usize::from(*data.get(5)?)
+    } else {
+        5
+    };
+    let mut id = [0; 21];
+    let size = usize::from(*data.get(offset)?) + 1;
+    id.get_mut(..size)?
+        .copy_from_slice(data.get(offset..offset + size)?);
+    Some(id)
 }
 struct Trial {
     attempt: usize,
@@ -32,6 +47,7 @@ struct Trial {
 struct Flow {
     id: u64,
     superseded: bool,
+    address_only: bool,
     attempt: usize,
     target: Target,
     recipe: Recipe,
@@ -138,6 +154,8 @@ impl Engine {
                 "protocol" => 2,
                 "reset" => 3,
                 "alert" => 4,
+                "closed" => 6,
+                "cancelled" => 7,
                 _ => 5,
             };
         }
@@ -158,6 +176,8 @@ impl Engine {
         self.protector.reset();
         self.media.clear();
         self.failed.clear();
+        self.own.clear();
+        self.latest_rtc = 0;
         self.stats = Stats::default();
         self.generation += 1;
     }
@@ -172,7 +192,11 @@ impl Engine {
         self.own.insert((local_port, peer), Instant::now());
     }
     fn reject(&mut self, f: Flow, at: Instant, alert: bool) {
-        if f.superseded || f.generation != self.generation || f.target.shape == SHAPE_HTTP {
+        if f.superseded
+            || f.address_only
+            || f.generation != self.generation
+            || f.target.shape == SHAPE_HTTP
+        {
             return;
         }
         if self.failed.len() >= MAX_FLOWS && !self.failed.contains_key(&f.target) {
@@ -182,7 +206,6 @@ impl Engine {
                 return;
             }
         }
-        self.checks.schedule(&f, at);
         let entry = self.failed.entry(f.target.clone()).or_insert(Trial {
             attempt: 0,
             tried: 0,
@@ -192,6 +215,7 @@ impl Engine {
         if f.id <= entry.last_flow {
             return;
         }
+        self.checks.schedule(&f, at);
         entry.last_flow = f.id;
         entry.attempt = entry.attempt.saturating_add(1);
         entry.tried |= f.recipe.bit();
@@ -266,10 +290,19 @@ impl Engine {
         } else {
             self.stats.cold_ms = Some(ms)
         }
-        // An older socket may time out after its replacement already succeeded.
-        // Keep listening to it for positives, but do not penalise this success.
+        // ServerHello alone cannot prove Finished for a nameless endpoint.
+        // A late positive remains visible without replacing a newer decision.
+        if f.address_only
+            || f.superseded
+            || self
+                .failed
+                .get(&f.target)
+                .is_some_and(|s| s.last_flow > f.id)
+        {
+            return;
+        }
         for other in self.flows.values_mut() {
-            if other.id < f.id && other.recipe == f.recipe && other.target == f.target {
+            if other.id < f.id && other.target == f.target {
                 other.superseded = true;
             }
         }
@@ -329,13 +362,14 @@ impl Engine {
         let src = SocketAddr::new(v.src.as_ip_addr(), sport);
         let dst = SocketAddr::new(v.dst.as_ip_addr(), dport);
         let (local, peer) = if out { (src, dst) } else { (dst, src) };
-        let k = Key {
+        let mut k = Key {
             local,
             peer,
             transport: v.protocol,
             interface,
+            client_cid: [0; 21],
         };
-        if self.own.contains_key(&(local.port(), peer)) {
+        if v.protocol == 6 && self.own.contains_key(&(local.port(), peer)) {
             return None;
         }
         let tcp = v.tcp_segment(p);
@@ -365,10 +399,16 @@ impl Engine {
         if v.protocol == 17
             && (peer.port() != 443
                 || (data.len() == 74 && data[0] == 0)
-                || self.media.contains_key(&k))
+                || (data.first().is_some_and(|b| *b < 192) && self.media.contains_key(&k)))
         {
             self.voice(k, p, data, out, at, io);
             return None;
+        }
+        if v.protocol == 17 {
+            if !quic::r2o_quic_is_initial(data) {
+                return None;
+            }
+            k.client_cid = client_cid(data, out)?;
         }
         if !out {
             if let Some(t) = tcp.as_ref().filter(|t| t.flags & 0x16 == 0x12) {
@@ -388,7 +428,7 @@ impl Engine {
             }
             let evidence = if let Some(t) = tcp {
                 if t.flags & 4 != 0 {
-                    if t.sequence == f.next {
+                    if t.sequence == f.next && (t.flags & 0x10 == 0 || t.acknowledgment == f.end) {
                         let f = self.flows.remove(&k)?;
                         self.observe(&f, at, "reset");
                         self.reject(f, at, false);
@@ -418,25 +458,38 @@ impl Engine {
                 if let Some(http) = &mut f.http {
                     http.feed(data, t.flags & 1 != 0);
                     f.next = f.next.wrapping_add(data.len() as u32);
-                    if !http.is_complete()
-                        || http.is_invalid()
-                        || !(200..400).contains(&http.status())
-                    {
+                    let stage = if http.is_invalid() || http.is_halted() {
+                        "invalid"
+                    } else if http.is_complete() && !(200..400).contains(&http.status()) {
+                        "http_error"
+                    } else if !http.is_complete() && t.flags & 1 != 0 {
+                        "closed"
+                    } else if !http.is_complete() {
+                        return None;
+                    } else {
+                        "application"
+                    };
+                    if stage != "application" {
+                        let f = self.flows.remove(&k)?;
+                        self.observe(&f, at, stage);
                         return None;
                     }
                     Evidence::Application
                 } else {
                     let reply = tls::parse(data);
                     if !reply.is_server_hello || reply.record_end.is_none() || data.len() < 47 {
+                        if t.flags & 1 != 0 {
+                            let f = self.flows.remove(&k)?;
+                            self.observe(&f, at, "closed");
+                            self.reject(f, at, false);
+                        }
                         return None;
                     }
                     Evidence::Protocol
                 }
             } else {
                 let (version, id) = f.quic.as_ref()?;
-                if !quic::r2o_quic_is_initial(data)
-                    || !quic::r2o_quic_donor_response_matches(*version, id, data)
-                {
+                if !quic::r2o_quic_donor_response_matches(*version, id, data) {
                     return None;
                 }
                 Evidence::Protocol
@@ -446,6 +499,15 @@ impl Engine {
             return None;
         }
         if let Some(t) = &tcp {
+            if t.flags & 4 != 0 {
+                // A local abort gives no evidence about the remote recipe.
+                if self.flows.get(&k).is_some_and(|f| f.end == t.sequence)
+                    && let Some(f) = self.flows.remove(&k)
+                {
+                    self.observe(&f, at, "cancelled");
+                }
+                return None;
+            }
             if t.flags & 2 != 0 {
                 if t.flags & 0x14 == 0 && self.syn.len() < MAX_FLOWS {
                     let ack = t.sequence.wrapping_add(1);
@@ -503,6 +565,7 @@ impl Engine {
         let mut input = PacketInput::new(data, 0);
         let mut qid = None;
         let mut http = None;
+        let mut address_only = false;
         let mut next = 0;
         let mut expected = data.len();
         let target = if let Some(t) = tcp {
@@ -533,43 +596,58 @@ impl Engine {
                 if !hello.is_client_hello {
                     return None;
                 }
-                let range = match hello.record_end {
-                    Some(end) => tls::complete_sni(&data[..end])?,
-                    None if hello.extensions_truncated => {
-                        // Require a coherent upstream ClientHello prefix and a complete
-                        // SNI. Only the server ACK for the *whole record* can count.
-                        expected = tls::ClientHelloRecordSplit::at_prefix(data)?.end;
-                        hello.sni_range?
-                    }
-                    None => return None,
-                };
-                // Match the upstream RTC WebSocket endpoint on BOTH host and port.
-                // A TLS service merely sharing a Discord port must pass untouched.
-                if peer.port() != 443
-                    && !tls::is_discord_rtc_websocket(&data[range.clone()], peer.port())
+                if peer.port() == 443
+                    && hello.sni_range.is_none()
+                    && valid_no_sni_client_hello(data)
                 {
-                    return None;
-                }
-                input.have_sni = true;
-                input.sni_off = range.start;
-                input.sni_len = range.len();
-                input.is_tls13 = hello.is_tls13;
-                let shape = if hello.ech_offer {
-                    SHAPE_ECH_TCP
-                } else if hello.is_tls13 {
-                    SHAPE_MODERN
+                    address_only = true;
+                    Target::address(
+                        &self.network,
+                        interface,
+                        peer,
+                        if hello.is_tls13 {
+                            SHAPE_MODERN
+                        } else {
+                            SHAPE_LEGACY
+                        },
+                        profile,
+                    )
                 } else {
-                    SHAPE_LEGACY
-                };
-                let mut t =
-                    Target::new(&self.network, interface, peer, &data[range], shape, profile)?;
-                t.prefix = hello.record_end.is_none();
-                t
+                    let range = match hello.record_end {
+                        Some(end) => tls::complete_sni(&data[..end])?,
+                        None if hello.extensions_truncated => {
+                            // Require a coherent upstream ClientHello prefix and a complete
+                            // SNI. Only the server ACK for the *whole record* can count.
+                            expected = tls::ClientHelloRecordSplit::at_prefix(data)?.end;
+                            hello.sni_range?
+                        }
+                        None => return None,
+                    };
+                    // Match the upstream RTC WebSocket endpoint on BOTH host and port.
+                    // A TLS service merely sharing a Discord port must pass untouched.
+                    if peer.port() != 443
+                        && !tls::is_discord_rtc_websocket(&data[range.clone()], peer.port())
+                    {
+                        return None;
+                    }
+                    input.have_sni = true;
+                    input.sni_off = range.start;
+                    input.sni_len = range.len();
+                    input.is_tls13 = hello.is_tls13;
+                    let shape = if hello.ech_offer {
+                        SHAPE_ECH_TCP
+                    } else if hello.is_tls13 {
+                        SHAPE_MODERN
+                    } else {
+                        SHAPE_LEGACY
+                    };
+                    let mut t =
+                        Target::new(&self.network, interface, peer, &data[range], shape, profile)?;
+                    t.prefix = hello.record_end.is_none();
+                    t
+                }
             }
         } else {
-            if !quic::r2o_quic_is_initial(data) {
-                return None;
-            }
             let id = quic::r2o_quic_initial_flight_id_structural(data)?;
             let (host, assembled) = if let Some(host) = quic::initial_client_hello_sni(data) {
                 self.partials.remove(&k);
@@ -619,14 +697,23 @@ impl Engine {
         // changed the ranking in the meantime.
         let prior = self.flows.remove(&k).filter(|old| {
             old.target == target
+                && old.address_only == address_only
+                && old.first_seq == input.seq
                 && old.end == end
                 && old.next == next
                 && old.quic == qid
                 && old.http.is_none()
         });
-        let choices = prior.as_ref().map(|old| vec![old.recipe]);
+        let choices = if address_only {
+            Some(vec![Recipe::Direct])
+        } else {
+            prior.as_ref().map(|old| vec![old.recipe])
+        };
         let timestamp = now();
-        let cached = if let Some(opening) = self.syn.remove(&k)
+        let cached = if address_only {
+            self.syn.remove(&k);
+            None
+        } else if let Some(opening) = self.syn.remove(&k)
             && opening.ack == input.seq
             && let Some((row, revision)) = opening.hint
             && revision == self.catalog_revision
@@ -637,7 +724,11 @@ impl Engine {
         } else {
             self.config.catalog.exact(&target, timestamp)
         };
-        let candidate = cached.or_else(|| self.config.catalog.family_candidate(&target, timestamp));
+        let candidate = if address_only {
+            None
+        } else {
+            cached.or_else(|| self.config.catalog.family_candidate(&target, timestamp))
+        };
         let step = self.failed.get(&target).map_or(0, |f| f.attempt);
         let choices = choices.unwrap_or_else(|| {
             let mut list = candidates(&target, candidate, 0);
@@ -693,6 +784,7 @@ impl Engine {
             if old.recipe != chosen {
                 return None;
             }
+            self.stats.retries += 1;
             self.flows.insert(k, old);
             return Some(chosen != Recipe::Direct);
         }
@@ -709,19 +801,22 @@ impl Engine {
         }
         self.next_id = self.next_id.wrapping_add(1);
         if target.is_rtc() {
-            self.voice_serial = self.voice_serial.wrapping_add(1);
             self.latest_rtc = self.next_id;
             self.stats.rtc_port = Some(target.endpoint.port());
             self.stats.rtc_hello += 1;
             self.stats.rtc_stage = 1;
-            self.stats.voice_stage = 0;
-            self.stats.voice_ms = None;
+            // Сигнальный сокет стрима может открыться во время разговора.
+            if !matches!(self.stats.voice_stage, 1..=3) {
+                self.stats.voice_stage = 0;
+                self.stats.voice_ms = None;
+            }
         }
         self.flows.insert(
             k,
             Flow {
                 id: self.next_id,
                 superseded: false,
+                address_only,
                 attempt: step.saturating_add(1),
                 target,
                 recipe: chosen,

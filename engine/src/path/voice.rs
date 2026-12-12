@@ -22,7 +22,9 @@ pub(super) struct Media {
     recipe: Recipe,
     reply: Option<u64>,
     expired: bool,
-    progress: [RtpSequenceProgress; 2],
+    outgoing: RtpSequenceProgress,
+    incoming: [RtpSequenceProgress; 4],
+    next_stream: usize,
     serial: u64,
     confirmed: bool,
 }
@@ -175,7 +177,9 @@ impl Engine {
                     reply: None,
                     expired: false,
                     serial: self.voice_serial,
-                    progress: Default::default(),
+                    outgoing: Default::default(),
+                    incoming: Default::default(),
+                    next_stream: 0,
                     confirmed: false,
                 },
             );
@@ -215,7 +219,27 @@ impl Engine {
         {
             return;
         }
-        m.progress[out as usize].observe(header.ssrc, header.sequence);
+        // Участники и демонстрация экрана присылают чередующиеся SSRC.
+        // Счётчик каждого потока независим. Дубликат не продлевает активность.
+        let progress = if out {
+            &mut m.outgoing
+        } else {
+            let i = m
+                .incoming
+                .iter()
+                .position(|v| v.ssrc == Some(header.ssrc))
+                .unwrap_or_else(|| {
+                    let i = m.next_stream;
+                    m.next_stream = (i + 1) % m.incoming.len();
+                    i
+                });
+            &mut m.incoming[i]
+        };
+        let before = (progress.ssrc, progress.last_sequence);
+        progress.observe(header.ssrc, header.sequence);
+        if before == (progress.ssrc, progress.last_sequence) {
+            return;
+        }
         m.at = at;
         if out {
             self.stats.voice_out += 1;
@@ -223,9 +247,10 @@ impl Engine {
             self.stats.voice_in += 1;
         }
         if !m.confirmed
-            && m.progress
+            && m.outgoing.packets >= VOICE_RTP_PROOF_PACKETS
+            && m.incoming
                 .iter()
-                .all(|v| v.packets >= VOICE_RTP_PROOF_PACKETS)
+                .any(|v| v.packets >= VOICE_RTP_PROOF_PACKETS)
         {
             m.confirmed = true;
             self.stats.voice += 1;

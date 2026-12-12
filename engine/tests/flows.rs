@@ -64,6 +64,159 @@ fn server() -> Vec<u8> {
     body[..11].copy_from_slice(&[22, 3, 3, 0, 42, 2, 0, 0, 38, 3, 3]);
     body
 }
+
+#[test]
+fn address_only_hello_requires_clean_framing_and_never_promotes_server_hello() {
+    let mut hello = HELLO.to_vec();
+    let sni = r2o_core::tls::complete_sni(&hello).unwrap();
+    // Unknown extension, same length as the original server_name.
+    hello[sni.start - 9..sni.start - 7].copy_from_slice(&0xfafau16.to_be_bytes());
+    assert!(r2o_core::control::valid_no_sni_client_hello(&hello));
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let packet = frame(v6, true, 443, false, &hello);
+        e.process(&packet, true, 2, &mut sink);
+        assert_eq!(sink.0, [packet]);
+        let observed = e.latest().pop().unwrap();
+        assert_eq!(observed.host, observed.endpoint.ip().to_string());
+        e.process(
+            &frame(v6, false, 443, false, &server()),
+            false,
+            2,
+            &mut sink,
+        );
+        assert_eq!(e.stats.protocol, 1);
+        assert!(e.config.catalog.rows.is_empty() && e.config.catalog.experience.is_empty());
+        let mut bad = hello.clone();
+        bad[sni.start - 7] = 0xff;
+        e.process(&frame(v6, true, 443, false, &bad), true, 2, &mut sink);
+        assert!(e.latest().is_empty());
+    }
+}
+
+#[test]
+fn local_abort_fin_and_complete_http_error_are_not_timeouts() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let tcp = if v6 { 40 } else { 20 };
+        let req = frame(v6, true, 443, false, HELLO);
+        e.process(&req, true, 2, &mut sink);
+        let mut rst = frame(v6, true, 443, false, &[]);
+        rst[tcp + 13] = 4;
+        e.process(&rst, true, 2, &mut sink);
+        assert_eq!(e.live_stats().active, 1);
+        rst[tcp + 4..tcp + 8].copy_from_slice(
+            &(u32::MAX - 30)
+                .wrapping_add(HELLO.len() as u32)
+                .to_be_bytes(),
+        );
+        e.process(&rst, true, 2, &mut sink);
+        assert_eq!(e.outcomes[0].stage, "cancelled");
+        e.process(&req, true, 2, &mut sink);
+        assert_eq!(e.latest()[0].attempt, 1);
+        let mut fin = frame(v6, false, 443, false, &[]);
+        fin[tcp + 13] = 0x11;
+        e.process(&fin, false, 2, &mut sink);
+        assert_eq!(e.outcomes[0].stage, "closed");
+        e.process(
+            &frame(
+                v6,
+                true,
+                80,
+                false,
+                b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",
+            ),
+            true,
+            2,
+            &mut sink,
+        );
+        e.process(
+            &frame(
+                v6,
+                false,
+                80,
+                false,
+                b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n",
+            ),
+            false,
+            2,
+            &mut sink,
+        );
+        assert_eq!(e.outcomes[0].stage, "http_error");
+        e.tick(std::time::Instant::now() + std::time::Duration::from_secs(8));
+        assert_eq!(
+            (e.stats.timeouts, e.stats.application, e.stats.strikes),
+            (0, 0, 0)
+        );
+        assert!(e.config.catalog.rows.is_empty());
+    }
+}
+
+#[test]
+fn late_positive_cannot_overwrite_a_newer_success_or_cancel_its_failure() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let first = frame(false, true, 443, false, HELLO);
+    let mut second = first.clone();
+    second[20..22].copy_from_slice(&32101u16.to_be_bytes());
+    let late = frame(false, false, 443, false, &server());
+    let mut alert = frame(false, false, 443, false, &[21, 3, 3, 0, 2, 2, 40]);
+    alert[22..24].copy_from_slice(&32101u16.to_be_bytes());
+    alert[28..32].copy_from_slice(
+        &(u32::MAX - 30)
+            .wrapping_add(HELLO.len() as u32)
+            .to_be_bytes(),
+    );
+    for recovered in [false, true] {
+        e.clear();
+        e.process(&first, true, 1, &mut sink);
+        e.process(&second, true, 1, &mut sink);
+        e.process(&alert, false, 1, &mut sink);
+        if recovered {
+            let mut ok = late.clone();
+            ok[22..24].copy_from_slice(&32101u16.to_be_bytes());
+            e.process(&second, true, 1, &mut sink);
+            e.process(&ok, false, 1, &mut sink);
+        }
+        e.process(&late, false, 1, &mut sink);
+        assert_eq!(e.outcomes[0].stage, "protocol");
+        assert_eq!(e.config.catalog.rows.len(), usize::from(recovered));
+        if recovered {
+            assert_ne!(e.config.catalog.rows[0].recipe, Recipe::Middle);
+        }
+        e.process(&second, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].attempt, if recovered { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn independent_quic_connections_share_udp_socket_and_never_inherit_tcp_exclusions() {
+    let fixture = include_bytes!("fixtures/quic_v1_initial.bin");
+    let hello = quic::r2o_quic_initial_client_hello_from_datagrams(&[fixture]).unwrap();
+    let mut e = init();
+    e.exclude_probe(32100, "0.0.0.2:443".parse().unwrap());
+    let mut sink = Capture::default();
+    for id in [[1; 8], [2; 8]] {
+        let initial = quic::r2o_quic_initial_build(&hello, &id, 1200).unwrap();
+        let packet = frame(false, true, 443, true, &initial);
+        e.process(&packet, true, 1, &mut sink);
+        e.process(&packet, true, 1, &mut sink);
+    }
+    assert_eq!(e.activity().len(), 2);
+    assert_eq!(e.stats.retries, 2);
+    e.process(
+        &frame(false, false, 443, true, fixture),
+        false,
+        1,
+        &mut sink,
+    );
+    assert_eq!(e.stats.protocol, 0);
+    e.reset("B".into());
+    e.process(&frame(false, true, 443, false, HELLO), true, 1, &mut sink);
+    assert_eq!(e.latest()[0].transport, 6);
+}
 #[test]
 fn tcp_v4_v6_stream_ack_catalog_and_switch() {
     for v6 in [true, false] {
@@ -527,6 +680,52 @@ fn network_connect_counter_requires_a_matching_syn() {
     e.process(&ack, false, 4, &mut cap);
     assert_eq!(e.stats.connected, 1);
     assert_eq!(e.stats.protocol, 0);
+}
+
+#[test]
+fn interleaved_rtp_needs_progress_on_one_ssrc_and_survives_parallel_signaling() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    for reply in [false, true] {
+        e.process(
+            &frame(false, !reply, 51892, true, &discovery(reply)),
+            !reply,
+            1,
+            &mut sink,
+        );
+    }
+    let signal = frame(false, true, 443, false, &hello_named("rtc.discord.media"));
+    e.process(&signal, true, 1, &mut sink);
+    assert_eq!(e.stats.voice_stage, 2);
+    for seq in [1, 2, 2, 3] {
+        assert_eq!(e.stats.voice, 0);
+        for (out, ssrc) in [(true, 9), (false, 42), (false, 43)] {
+            let mut rtp = [0; 16];
+            rtp[0] = 128;
+            rtp[1] = 111;
+            rtp[3] = seq;
+            rtp[11] = ssrc;
+            e.process(&frame(false, out, 51892, true, &rtp), out, 1, &mut sink);
+        }
+    }
+    assert_eq!((e.stats.voice_stage, e.stats.voice), (3, 1));
+    assert_eq!((e.stats.voice_out, e.stats.voice_in), (3, 6));
+    let mut new_channel = discovery(false);
+    new_channel[7] = 25;
+    e.process(
+        &frame(false, true, 51892, true, &new_channel),
+        true,
+        1,
+        &mut sink,
+    );
+    e.process(
+        &frame(false, false, 51892, true, &discovery(true)),
+        false,
+        1,
+        &mut sink,
+    );
+    assert_eq!(e.stats.voice_stage, 1);
+    assert_eq!(e.stats.voice_replies, 1);
 }
 
 #[test]
