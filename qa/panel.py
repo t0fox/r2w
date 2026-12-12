@@ -73,7 +73,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
-    for page in ("worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
+    for page in ("worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
         assert (shots / (page+".png")).stat().st_size>5000
     for a,b in (("box-dark","box-folded"),("box-dark","target-dark"),("box-dark","plans")):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)
@@ -148,7 +148,7 @@ assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distrib
 assert (shots / "stored-plan.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
 if "--scroll" in sys.argv[2:]:

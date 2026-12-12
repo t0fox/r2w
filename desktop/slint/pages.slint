@@ -51,10 +51,23 @@ component Routes inherits Card {
         Label { y: 0px; height: 20px; text: "Мои CFWorker"; font-weight: 800; }
         Label { y: 24px; height: 36px; width: parent.width; color: D.sub; wrap: word-wrap; font-size: 13px;
             text: D.cf ? "До 8 своих доменов через запятую. Оставьте поле пустым, чтобы сразу использовать CFProxy." : "Включите «Через Cloudflare», чтобы использовать сохранённые домены."; }
-        Field {y: 69px; width: parent.width; height: 38px; search-icon: false; value <=> D.worker-hosts; hint: "имя.проект.workers.dev"; submit => {D.action("workers-save");}}
+        Field {
+            y: 69px; width: parent.width; height: 38px; search-icon: false;
+            editable: D.ready && !D.busy && D.worker-ready;
+            invalid: D.worker-error != "";
+            value <=> D.worker-hosts;
+            hint: D.worker-ready ? "имя.проект.workers.dev" : self.invalid ? "Ошибка загрузки" : "Читаю список доменов…";
+            private property <bool> mark-error: D.worker-focus;
+            changed mark-error => { if self.invalid { self.highlight(D.worker-start, D.worker-end); } }
+            edited => {D.worker-error = "";}
+            submit => {D.action("workers-save");}
+        }
+        if D.worker-error != "": Label {
+            y: 108px; height: 19px; width: parent.width; text: D.worker-error; color: D.bad; font-size: 12px;
+        }
         Switch {x: 0px; y: 134px; checked: !D.no-tcp; enabled: D.ready && !D.busy; clicked => {D.action("tcp-reserve");}}
         Label { x: 52px; y: 125px; width: parent.width - 190px; height: 40px; text: "Прямой TCP при отказе"; font-size: 13px; wrap: word-wrap; }
-        Btn { x: parent.width - 124px; y: 125px; width: 124px; height: 39px; text: "Сохранить"; primary: true; enabled: D.ready && !D.busy; clicked => {D.action("workers-save");} }
+        Btn { x: parent.width - 124px; y: 125px; width: 124px; height: 39px; text: "Сохранить"; primary: true; enabled: D.ready && !D.busy && D.worker-ready; clicked => {D.action("workers-save");} }
     }
     if D.diagram && !D.worker-edit: Card {
         y: 70px; x: 19px; width: parent.width - 38px; height: 292px; background: D.bg;
@@ -156,6 +169,10 @@ export component Pages inherits Rectangle {
         if D.page > 2 && D.page != 8: scroll := ScrollView {
             private property <int> active: D.page * 10 + D.filter;
             changed active => { self.content-y = 0px; }
+            private property <bool> worker-problem: D.page == 3 && D.worker-edit && D.worker-error != "";
+            changed worker-problem => {
+                if self.worker-problem { self.content-y = min(0px, self.visible-height - 246px); }
+            }
             private property <bool> globe-visible: D.page == 3 && self.content-y > -420px;
             changed globe-visible => {
                 if D.page == 3 { D.hero-visible = self.globe-visible; D.moving(); }

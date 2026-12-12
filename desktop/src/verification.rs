@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         }
     };
-    let (tx, _) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let ui = Panel::new()?;
     let mut v = View::new(ui, tx, 0, "");
     v.ui.global::<D>().set_motion(false);
@@ -26,6 +26,26 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if args.get(3).is_some_and(|s| s == "scroll") {
         return scroll(v, args.get(4).ok_or("Нет страницы")?.parse()?);
     }
+    // Первый опрос запущен до перехода. После старого ответа нужен
+    // ровно один текущий отчёт, даже если диагностику открывали дважды.
+    v.waiting = true;
+    v.navigate(7);
+    v.navigate(7);
+    v.waiting = false;
+    v.receive(Reply {
+        op: Command::Overview,
+        snapshot: snapshot.clone(),
+        index: None,
+    });
+    let requests = rx
+        .try_iter()
+        .filter_map(|job| match job {
+            Job::Query(op) => Some(op),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(requests, [Command::Monitor]);
+    v.waiting = false;
     let size = match args.get(3).map(String::as_str) {
         Some("small") => (720., 520.),
         Some("default") => (1180., 780.),
@@ -34,6 +54,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     v.ui.window()
         .set_size(slint::LogicalSize::new(size.0, size.1));
+    // Оставляем Slint время на обработку фокуса и прокрутки к ошибке.
+    v.navigate(3);
+    v.action("workers");
+    v.worker_reply(
+        v.worker_request.unwrap(),
+        Ok(snapshot.telegram_workers.clone()),
+    );
+    v.ui.global::<D>()
+        .set_worker_hosts("ok.example.org, ошибка, last.example.org".into());
+    let _ = v.ui.window().take_snapshot()?;
+    v.action("workers-save");
     slint::Timer::single_shot(Duration::from_millis(220), move || {
         if let Err(e) = capture(v, dir, snapshot) {
             eprintln!("{e}");
@@ -96,6 +127,7 @@ fn check_voice_button(ui: &Panel) {
 }
 
 fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std::error::Error>> {
+    snapshot(&v, &dir, "worker-invalid")?;
     let mut report = vec![];
     let mut checks = 0;
     for light in [false, true] {
@@ -120,12 +152,39 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 }
                 if !light {
                     v.action("workers");
+                    let old = v.worker_request.unwrap();
+                    assert!(!v.ui.global::<D>().get_worker_ready());
+                    v.action("workers");
+                    v.action("workers");
+                    let current = v.worker_request.unwrap();
+                    assert_ne!(old, current);
+                    v.worker_reply(old, Ok(engine::Workers::parse("old.example.org").unwrap()));
+                    assert!(v.ui.global::<D>().get_worker_hosts().is_empty());
+                    v.worker_reply(current, Err(io::ErrorKind::TimedOut.into()));
+                    assert!(!v.ui.global::<D>().get_worker_ready());
+                    assert!(!v.ui.global::<D>().get_worker_error().is_empty());
+                    v.action("workers-save");
+                    assert!(!v.ui.global::<D>().get_busy());
+                    v.action("workers");
+                    v.action("workers");
+                    v.worker_reply(v.worker_request.unwrap(), Ok(data.telegram_workers.clone()));
                     let d = v.ui.global::<D>();
                     assert!(d.get_worker_edit());
+                    assert!(d.get_worker_ready());
                     assert_eq!(
                         d.get_worker_hosts().as_str(),
                         data.telegram_workers.hosts().join(", ")
                     );
+                    d.set_worker_hosts("ok.example.org, ошибка, last.example.org".into());
+                    v.action("workers-save");
+                    let d = v.ui.global::<D>();
+                    assert!(!d.get_worker_error().is_empty());
+                    assert_eq!(
+                        &d.get_worker_hosts().as_str()
+                            [d.get_worker_start() as usize..d.get_worker_end() as usize],
+                        "ошибка"
+                    );
+                    d.set_worker_error("".into());
                     d.set_worker_hosts("my-worker.example.org".into());
                     v.render();
                     assert_eq!(
@@ -365,6 +424,13 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
     assert!(v.key(KeyCode::ArrowUp, false));
     assert_eq!(v.ui.global::<D>().get_choice(), 9);
     snapshot(&v, &dir, "search-end")?;
+    v.ui.global::<D>().set_search("Telegram".into());
+    v.commands();
+    assert_eq!(v.ui.global::<D>().get_choice(), 0);
+    assert_eq!(v.ui.global::<D>().get_choice_top(), 0);
+    v.ui.global::<D>().set_search("".into());
+    v.commands();
+    assert!(v.key(KeyCode::ArrowUp, false));
     assert!(v.key(KeyCode::ArrowDown, false));
     v.action("select");
     assert_eq!(v.ui.global::<D>().get_page(), 0);
@@ -384,6 +450,12 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
     v.action("freeze");
     v.navigate(7);
     v.action("purge");
+    let dialog = v.ui.global::<D>().get_dialog();
+    assert!(!dialog.is_empty());
+    v.key(KeyCode::KeyK, true);
+    v.action("palette");
+    assert!(!v.ui.global::<D>().get_palette());
+    assert_eq!(v.ui.global::<D>().get_dialog(), dialog);
     v.dismiss();
     assert!(v.ui.global::<D>().get_dialog().is_empty());
     if !data.catalog.is_empty() {

@@ -186,6 +186,7 @@ fn update_now() {
 }
 enum Job {
     Query(Command),
+    LoadWorkers(u64),
     Export,
     Write(PathBuf, Vec<u8>),
 }
@@ -197,6 +198,12 @@ struct Reply {
 fn worker(rx: mpsc::Receiver<Job>) {
     for job in rx {
         match job {
+            Job::LoadWorkers(id) => {
+                let result = ipc(Command::Overview).map(|s| s.telegram_workers);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_view(|v| v.worker_reply(id, result))
+                });
+            }
             Job::Query(op) => {
                 let response = ipc(op.clone()).map(|snapshot| {
                     let index = (!matches!(op, Command::Overview | Command::Monitor))

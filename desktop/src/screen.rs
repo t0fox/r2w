@@ -1227,5 +1227,11 @@ pub fn commands(d: &D, s: &Snapshot, index: &Index) {
         }
     }
     d.set_choice(0);
+    d.set_choice_top(0);
+    d.set_choice_height(
+        items
+            .first()
+            .map_or(0, |r| if r.note.is_empty() { 44 } else { 67 }),
+    );
     d.set_commands(model(items));
 }

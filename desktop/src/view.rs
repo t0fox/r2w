@@ -4,6 +4,33 @@ use screen::{Index, strings, sync, unit};
 use serde::{Deserialize, Serialize};
 use slint::Model;
 use std::{collections::BTreeSet, time::Instant};
+
+// Slint принимает смещения в байтах UTF-8. Проверяем тем же разбором,
+// что и при записи, включая ограничение числа различных доменов.
+fn invalid_worker_range(input: &str) -> (i32, i32) {
+    let mut start = 0;
+    let mut hosts = BTreeSet::new();
+    for (end, c) in input
+        .char_indices()
+        .chain(std::iter::once((input.len(), ',')))
+    {
+        if c != ',' && !c.is_whitespace() {
+            continue;
+        }
+        if start < end {
+            let Ok(entry) = engine::Workers::parse(&input[start..end]) else {
+                return (start as i32, end as i32);
+            };
+            hosts.extend(entry.hosts().iter().cloned());
+            if hosts.len() > 8 {
+                return (start as i32, end as i32);
+            }
+        }
+        start = end + c.len_utf8();
+    }
+    (0, input.len() as i32)
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Preferences {
@@ -28,6 +55,7 @@ pub struct View {
     pub ui: Panel,
     pub minimized: bool,
     pub waiting: bool,
+    refresh_diagnostics: bool,
     tx: mpsc::Sender<Job>,
     snapshot: Snapshot,
     index: Index,
@@ -40,6 +68,7 @@ pub struct View {
     toast_at: Instant,
     ready: bool,
     pending: usize,
+    pub(super) worker_request: Option<u64>,
     archive: graphics::Series,
     recent: graphics::Series,
     plot_at: u64,
@@ -65,6 +94,7 @@ impl View {
             tx,
             prefs,
             waiting: false,
+            refresh_diagnostics: false,
             minimized: false,
             snapshot: Snapshot::default(),
             index: Index::default(),
@@ -72,6 +102,7 @@ impl View {
             open: Default::default(),
             dialog: String::new(),
             pending: 0,
+            worker_request: None,
             ready: false,
             last: Instant::now(),
             clock: Instant::now(),
@@ -117,6 +148,9 @@ impl View {
             self.ui.global::<D>().set_busy(true);
         } else if self.waiting || self.pending > 0 {
             return;
+        }
+        if matches!(op, Command::Monitor | Command::Status) {
+            self.refresh_diagnostics = false;
         }
         self.last = Instant::now();
         self.waiting = true;
@@ -167,6 +201,9 @@ impl View {
         self.resources.read(&self.snapshot, false);
         self.unfreeze();
         self.render();
+        if self.refresh_diagnostics {
+            self.request(Command::Status);
+        }
     }
     pub fn receive(&mut self, reply: Reply) {
         let Reply {
@@ -217,6 +254,8 @@ impl View {
         }
         if !full && !same_revision && !browsing {
             self.request(Command::Status)
+        } else if self.refresh_diagnostics {
+            self.request(self.query())
         }
     }
     pub fn navigate(&mut self, page: i32) {
@@ -226,8 +265,12 @@ impl View {
         self.dismiss();
         let d = self.ui.global::<D>();
         self.close_box();
+        self.worker_request = None;
         d.set_worker_edit(false);
         d.set_page(page);
+        // Если ответ предыдущей страницы ещё в пути, запрашиваем отчёт
+        // сразу после него. Повторные переходы не создают очередь запросов.
+        self.refresh_diagnostics = page == 7 && (self.waiting || self.pending > 0);
         d.set_query("".into());
         d.set_filter(0);
         d.set_network(false);
@@ -467,7 +510,7 @@ impl View {
                 self.close_box()
             }
             KeyCode::Escape => self.dismiss(),
-            KeyCode::KeyK if ctrl => self.action("palette"),
+            KeyCode::KeyK if ctrl && d.get_dialog().is_empty() => self.action("palette"),
             KeyCode::ArrowDown | KeyCode::ArrowUp if d.get_palette() => {
                 let n = d.get_commands().row_count() as i32;
                 if n > 0 {
@@ -480,7 +523,11 @@ impl View {
                     d.set_choice(choice)
                 }
             }
-            KeyCode::Slash if !d.get_palette() && matches!(d.get_page(), 1 | 2 | 8) => {
+            KeyCode::Slash
+                if !d.get_palette()
+                    && d.get_dialog().is_empty()
+                    && matches!(d.get_page(), 1 | 2 | 8) =>
+            {
                 d.set_focus_query(!d.get_focus_query())
             }
             KeyCode::F5 => self.request(Command::Status),
@@ -488,6 +535,24 @@ impl View {
         }
         true
     }
+
+    pub(super) fn worker_reply(&mut self, id: u64, result: io::Result<engine::Workers>) {
+        let d = self.ui.global::<D>();
+        if self.worker_request != Some(id) || !d.get_worker_edit() || d.get_page() != 3 {
+            return;
+        }
+        self.worker_request = None;
+        match result {
+            Ok(workers) => {
+                d.set_worker_hosts(workers.hosts().join(", ").into());
+                d.set_worker_ready(true);
+            }
+            Err(_) => {
+                d.set_worker_error("Список недоступен. Закройте и снова откройте настройки.".into())
+            }
+        }
+    }
+
     pub fn action(&mut self, id: &str) {
         let d = self.ui.global::<D>();
         let s = &self.snapshot;
@@ -617,14 +682,38 @@ impl View {
             "cf" => self.request(Command::TelegramCf(!s.telegram_cf)),
             "tcp-reserve" => self.request(Command::TelegramNoTcp(!s.telegram_no_tcp)),
             "workers" => {
-                d.set_worker_hosts(s.telegram_workers.hosts().join(", ").into());
+                // Номер запроса уникален и после пересоздания окна из трея.
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                self.worker_request = None;
+                d.set_worker_ready(false);
+                d.set_worker_error("".into());
+                d.set_worker_hosts("".into());
                 d.set_worker_edit(!d.get_worker_edit());
+                if d.get_worker_edit() {
+                    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                    self.worker_request = Some(id);
+                    if self.tx.send(Job::LoadWorkers(id)).is_err() {
+                        self.worker_reply(id, Err(io::ErrorKind::NotConnected.into()));
+                    }
+                }
                 self.render()
             }
-            "workers-save" if !d.get_busy() && d.get_ready() => {
+            "workers-save"
+                if !d.get_busy()
+                    && d.get_ready()
+                    && d.get_worker_edit()
+                    && d.get_worker_ready() =>
+            {
                 match engine::Workers::parse(d.get_worker_hosts().as_str()) {
                     Ok(hosts) => self.request(Command::TelegramWorkers(hosts)),
-                    Err(reason) => self.toast(reason),
+                    Err(reason) => {
+                        let input = d.get_worker_hosts();
+                        let (start, end) = invalid_worker_range(input.as_str());
+                        d.set_worker_start(start);
+                        d.set_worker_end(end);
+                        d.set_worker_error(reason.into());
+                        d.set_worker_focus(!d.get_worker_focus());
+                    }
                 }
             }
             "product" => {
@@ -644,7 +733,7 @@ impl View {
             "export" => {
                 let _ = self.tx.send(Job::Export);
             }
-            "palette" => {
+            "palette" if d.get_dialog().is_empty() => {
                 self.dismiss();
                 let d = self.ui.global::<D>();
                 d.set_search("".into());
