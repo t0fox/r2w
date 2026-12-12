@@ -40,6 +40,24 @@ def measure(page, name, url):
         row["title"] = page.title()[:90]
         text = page.locator("body").inner_text(timeout=3000).strip()
         row["text_length"] = len(text)
+        # HTML и статус транспорта отделены от появления доступных элементов страницы.
+        row.update(page.evaluate("""() => {
+            const nav = performance.getEntriesByType('navigation')[0];
+            const visible = s => [...document.querySelectorAll(s)].filter(n =>
+                n.getClientRects().length && getComputedStyle(n).visibility === 'visible');
+            const links = visible('a[href]').filter(n => n.innerText.trim() &&
+                n.origin === location.origin && n.pathname !== location.pathname);
+            return {
+                protocol: nav?.nextHopProtocol,
+                connect_ms: nav ? Math.round(nav.connectEnd - nav.connectStart) : null,
+                first_byte_ms: nav ? Math.round(nav.responseStart) : null,
+                internal_links: new Set(links.map(a => a.pathname)).size,
+                controls: visible('button:not(:disabled),input:not(:disabled),[role=button]').length,
+                loaded_images: visible('img').filter(i => i.complete && i.naturalWidth > 0).length,
+                http3_resources: performance.getEntriesByType('resource')
+                    .filter(r => r.nextHopProtocol?.startsWith('h3')).length
+            };
+        }"""))
         flags = ["captcha", "just a moment", "verify you are human", "access denied",
                  "not a bot", "not a robot", "unusual traffic", "before you continue",
                  "подтвердите", "вы не робот", "проверка браузера"]
