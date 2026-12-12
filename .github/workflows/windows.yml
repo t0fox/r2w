@@ -1,6 +1,11 @@
 name: Windows Desktop
 on:
   workflow_dispatch:
+    inputs:
+      extended:
+        type: boolean
+        description: Run Chrome and crash-recovery checks on separate VMs
+        default: false
   push:
     paths:
       - '**.rs'
@@ -33,16 +38,71 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build installer
         run: ./packaging/build.ps1
+      - name: Install, check IPC, update and remove
+        run: ./tests/smoke.ps1 -WithDriver
       - uses: actions/upload-artifact@v4
         with:
           name: R2O-Desktop-x64
           path: dist/*
           if-no-files-found: error
-      - name: Install, check IPC, update and remove
-        run: ./tests/smoke.ps1 -WithDriver
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-smoke
           path: build/*.json
           if-no-files-found: ignore
+
+  recovery:
+    if: github.event_name == 'workflow_dispatch' && inputs.extended
+    needs: release
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: R2O-Desktop-x64
+          path: dist
+      - run: ./qa/recovery.ps1
+
+  browser:
+    if: github.event_name == 'workflow_dispatch' && inputs.extended
+    needs: release
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: R2O-Desktop-x64
+          path: dist
+      - name: Visit public pages in fresh Chrome sessions
+        shell: pwsh
+        run: |
+          python -m pip install --quiet playwright
+          if ($LASTEXITCODE) {throw 'playwright install'}
+          $setup = Start-Process 'dist/R2O-Desktop-x64.exe' -ArgumentList /S -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode) {throw "Setup failed $($setup.ExitCode)"}
+          $root = "$env:ProgramFiles\R2O Desktop"
+          $svc = "$root\app\r2o-service.exe"
+          try {
+            & $svc --enable | Out-Null
+            & $svc --clear | Out-Null
+            python -X utf8 qa/windows_browser.py
+            if ($LASTEXITCODE) {throw 'browser measurement'}
+            python -X utf8 qa/compare.py
+            if ($LASTEXITCODE) {throw 'browser controls'}
+          } finally {
+            & $svc --disable | Out-Null
+            Start-Process "$root\Uninstall.exe" -ArgumentList /S -Wait
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-browser
+          path: build/*.json
+          if-no-files-found: warn

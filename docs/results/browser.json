@@ -1,0 +1,607 @@
+{
+  "start": {
+    "count": 0,
+    "stats": {
+      "packets": 0,
+      "local_errors": 0,
+      "applied": 0,
+      "ack": 0,
+      "connected": 0,
+      "protocol": 0,
+      "application": 0,
+      "active": 0,
+      "cached": 0,
+      "timeouts": 0,
+      "dns": 0,
+      "dns_blocked": 0,
+      "meta": 0,
+      "voice": 0,
+      "last_ms": null,
+      "warm_ms": null,
+      "cold_ms": null
+    },
+    "working_set": 8118272,
+    "cpu": 0.0
+  },
+  "rounds": [
+    [
+      {
+        "domain": "youtube.com",
+        "http": 200,
+        "dom_ms": 1859,
+        "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+        "text_length": 2635,
+        "challenge": true,
+        "login_prompt": true,
+        "playback": false,
+        "service": {
+          "count": 9,
+          "stats": {
+            "packets": 241,
+            "local_errors": 0,
+            "applied": 9,
+            "ack": 9,
+            "connected": 13,
+            "protocol": 9,
+            "application": 0,
+            "active": 0,
+            "cached": 0,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 20,
+            "warm_ms": null,
+            "cold_ms": 20
+          },
+          "working_set": 8339456,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "discord.com",
+        "http": 200,
+        "dom_ms": 2812,
+        "title": "Discord - Group Chat That\u2019s All Fun & Games",
+        "text_length": 2128,
+        "challenge": false,
+        "login_prompt": true,
+        "service": {
+          "count": 17,
+          "stats": {
+            "packets": 437,
+            "local_errors": 0,
+            "applied": 17,
+            "ack": 17,
+            "connected": 30,
+            "protocol": 17,
+            "application": 0,
+            "active": 0,
+            "cached": 0,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 12,
+            "warm_ms": null,
+            "cold_ms": 12
+          },
+          "working_set": 8343552,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+        "service": {
+          "count": 18,
+          "stats": {
+            "packets": 453,
+            "local_errors": 0,
+            "applied": 18,
+            "ack": 18,
+            "connected": 32,
+            "protocol": 18,
+            "application": 0,
+            "active": 0,
+            "cached": 0,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 20,
+            "warm_ms": null,
+            "cold_ms": 20
+          },
+          "working_set": 8359936,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "rutracker.org",
+        "http": null,
+        "error": "Page.goto: Timeout 25000ms exceeded.",
+        "service": {
+          "count": 19,
+          "stats": {
+            "packets": 626,
+            "local_errors": 0,
+            "applied": 19,
+            "ack": 19,
+            "connected": 47,
+            "protocol": 19,
+            "application": 0,
+            "active": 0,
+            "cached": 0,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 19,
+            "warm_ms": null,
+            "cold_ms": 19
+          },
+          "working_set": 8351744,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "rutor.info",
+        "http": 200,
+        "dom_ms": 2110,
+        "title": "rutor.info :: \u0421\u0432\u043e\u0431\u043e\u0434\u043d\u044b\u0439 \u0442\u043e\u0440\u0440\u0435\u043d\u0442 \u0442\u0440\u0435\u043a\u0435\u0440",
+        "text_length": 14819,
+        "challenge": false,
+        "login_prompt": false,
+        "service": {
+          "count": 27,
+          "stats": {
+            "packets": 737,
+            "local_errors": 0,
+            "applied": 31,
+            "ack": 31,
+            "connected": 64,
+            "protocol": 31,
+            "application": 0,
+            "active": 0,
+            "cached": 1,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 171,
+            "warm_ms": 121,
+            "cold_ms": 171
+          },
+          "working_set": 8437760,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "nnmclub.to",
+        "http": 200,
+        "dom_ms": 1640,
+        "title": "\u0422\u043e\u0440\u0440\u0435\u043d\u0442-\u0442\u0440\u0435\u043a\u0435\u0440 :: NNM-Club",
+        "text_length": 21789,
+        "challenge": false,
+        "login_prompt": false,
+        "service": {
+          "count": 31,
+          "stats": {
+            "packets": 922,
+            "local_errors": 0,
+            "applied": 36,
+            "ack": 36,
+            "connected": 80,
+            "protocol": 36,
+            "application": 0,
+            "active": 0,
+            "cached": 2,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 19,
+            "warm_ms": 20,
+            "cold_ms": 19
+          },
+          "working_set": 8437760,
+          "cpu": 0.0
+        }
+      }
+    ],
+    [
+      {
+        "domain": "youtube.com",
+        "http": 200,
+        "dom_ms": 1422,
+        "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+        "text_length": 2865,
+        "challenge": true,
+        "login_prompt": true,
+        "playback": false,
+        "service": {
+          "count": 37,
+          "stats": {
+            "packets": 1238,
+            "local_errors": 0,
+            "applied": 43,
+            "ack": 43,
+            "connected": 98,
+            "protocol": 43,
+            "application": 0,
+            "active": 0,
+            "cached": 3,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 19,
+            "warm_ms": 20,
+            "cold_ms": 19
+          },
+          "working_set": 8454144,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "discord.com",
+        "http": 200,
+        "dom_ms": 2828,
+        "title": "Discord - Group Chat That\u2019s All Fun & Games",
+        "text_length": 2128,
+        "challenge": false,
+        "login_prompt": true,
+        "service": {
+          "count": 44,
+          "stats": {
+            "packets": 1462,
+            "local_errors": 0,
+            "applied": 51,
+            "ack": 51,
+            "connected": 121,
+            "protocol": 51,
+            "application": 0,
+            "active": 0,
+            "cached": 3,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 19,
+            "warm_ms": 20,
+            "cold_ms": 19
+          },
+          "working_set": 8560640,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+        "service": {
+          "count": 46,
+          "stats": {
+            "packets": 1480,
+            "local_errors": 0,
+            "applied": 53,
+            "ack": 53,
+            "connected": 123,
+            "protocol": 53,
+            "application": 0,
+            "active": 0,
+            "cached": 3,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 19,
+            "warm_ms": 20,
+            "cold_ms": 19
+          },
+          "working_set": 8511488,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "rutracker.org",
+        "http": null,
+        "error": "Page.goto: Timeout 25000ms exceeded.",
+        "service": {
+          "count": 47,
+          "stats": {
+            "packets": 1650,
+            "local_errors": 0,
+            "applied": 54,
+            "ack": 54,
+            "connected": 138,
+            "protocol": 54,
+            "application": 0,
+            "active": 0,
+            "cached": 3,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 22,
+            "warm_ms": 20,
+            "cold_ms": 22
+          },
+          "working_set": 8753152,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "rutor.info",
+        "http": 200,
+        "dom_ms": 1906,
+        "title": "rutor.info :: \u0421\u0432\u043e\u0431\u043e\u0434\u043d\u044b\u0439 \u0442\u043e\u0440\u0440\u0435\u043d\u0442 \u0442\u0440\u0435\u043a\u0435\u0440",
+        "text_length": 14819,
+        "challenge": false,
+        "login_prompt": false,
+        "service": {
+          "count": 52,
+          "stats": {
+            "packets": 1782,
+            "local_errors": 0,
+            "applied": 63,
+            "ack": 63,
+            "connected": 159,
+            "protocol": 63,
+            "application": 0,
+            "active": 0,
+            "cached": 7,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 118,
+            "warm_ms": 120,
+            "cold_ms": 118
+          },
+          "working_set": 8761344,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "nnmclub.to",
+        "http": 200,
+        "dom_ms": 1250,
+        "title": "\u0422\u043e\u0440\u0440\u0435\u043d\u0442-\u0442\u0440\u0435\u043a\u0435\u0440 :: NNM-Club",
+        "text_length": 21789,
+        "challenge": false,
+        "login_prompt": false,
+        "service": {
+          "count": 57,
+          "stats": {
+            "packets": 1961,
+            "local_errors": 0,
+            "applied": 68,
+            "ack": 68,
+            "connected": 175,
+            "protocol": 68,
+            "application": 0,
+            "active": 0,
+            "cached": 7,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 20,
+            "warm_ms": 120,
+            "cold_ms": 20
+          },
+          "working_set": 8769536,
+          "cpu": 0.0
+        }
+      }
+    ],
+    [
+      {
+        "domain": "youtube.com",
+        "http": 200,
+        "dom_ms": 2594,
+        "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+        "text_length": 2701,
+        "challenge": true,
+        "login_prompt": true,
+        "playback": false,
+        "service": {
+          "count": 65,
+          "stats": {
+            "packets": 2220,
+            "local_errors": 0,
+            "applied": 77,
+            "ack": 77,
+            "connected": 191,
+            "protocol": 77,
+            "application": 0,
+            "active": 0,
+            "cached": 8,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 19,
+            "warm_ms": 19,
+            "cold_ms": 19
+          },
+          "working_set": 8769536,
+          "cpu": 0.7557409468038663
+        }
+      },
+      {
+        "domain": "discord.com",
+        "http": 200,
+        "dom_ms": 2875,
+        "title": "Discord - Group Chat That\u2019s All Fun & Games",
+        "text_length": 2128,
+        "challenge": false,
+        "login_prompt": true,
+        "service": {
+          "count": 71,
+          "stats": {
+            "packets": 2408,
+            "local_errors": 0,
+            "applied": 87,
+            "ack": 87,
+            "connected": 204,
+            "protocol": 87,
+            "application": 0,
+            "active": 0,
+            "cached": 11,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 12,
+            "warm_ms": 20,
+            "cold_ms": 12
+          },
+          "working_set": 8814592,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+        "service": {
+          "count": 71,
+          "stats": {
+            "packets": 2428,
+            "local_errors": 0,
+            "applied": 87,
+            "ack": 87,
+            "connected": 206,
+            "protocol": 87,
+            "application": 0,
+            "active": 0,
+            "cached": 11,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 12,
+            "warm_ms": 20,
+            "cold_ms": 12
+          },
+          "working_set": 8835072,
+          "cpu": 0.7705005921389511
+        }
+      },
+      {
+        "domain": "rutracker.org",
+        "http": null,
+        "error": "Page.goto: Timeout 25000ms exceeded.",
+        "service": {
+          "count": 71,
+          "stats": {
+            "packets": 2592,
+            "local_errors": 0,
+            "applied": 87,
+            "ack": 87,
+            "connected": 221,
+            "protocol": 87,
+            "application": 0,
+            "active": 0,
+            "cached": 11,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 12,
+            "warm_ms": 20,
+            "cold_ms": 12
+          },
+          "working_set": 8835072,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "rutor.info",
+        "http": 200,
+        "dom_ms": 1953,
+        "title": "rutor.info :: \u0421\u0432\u043e\u0431\u043e\u0434\u043d\u044b\u0439 \u0442\u043e\u0440\u0440\u0435\u043d\u0442 \u0442\u0440\u0435\u043a\u0435\u0440",
+        "text_length": 14819,
+        "challenge": false,
+        "login_prompt": false,
+        "service": {
+          "count": 72,
+          "stats": {
+            "packets": 2701,
+            "local_errors": 0,
+            "applied": 96,
+            "ack": 96,
+            "connected": 238,
+            "protocol": 96,
+            "application": 0,
+            "active": 0,
+            "cached": 19,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 118,
+            "warm_ms": 118,
+            "cold_ms": 164
+          },
+          "working_set": 8835072,
+          "cpu": 0.0
+        }
+      },
+      {
+        "domain": "nnmclub.to",
+        "http": 200,
+        "dom_ms": 875,
+        "title": "\u0422\u043e\u0440\u0440\u0435\u043d\u0442-\u0442\u0440\u0435\u043a\u0435\u0440 :: NNM-Club",
+        "text_length": 21843,
+        "challenge": false,
+        "login_prompt": false,
+        "service": {
+          "count": 79,
+          "stats": {
+            "packets": 2941,
+            "local_errors": 0,
+            "applied": 104,
+            "ack": 104,
+            "connected": 260,
+            "protocol": 104,
+            "application": 0,
+            "active": 0,
+            "cached": 20,
+            "timeouts": 0,
+            "dns": 0,
+            "dns_blocked": 0,
+            "meta": 0,
+            "voice": 0,
+            "last_ms": 169,
+            "warm_ms": 19,
+            "cold_ms": 169
+          },
+          "working_set": 8835072,
+          "cpu": 0.0
+        }
+      }
+    ]
+  ]
+}

@@ -1,0 +1,142 @@
+[
+  {
+    "enabled": false,
+    "domain": "youtube.com",
+    "http": 200,
+    "dom_ms": 2047,
+    "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+    "text_length": 2848,
+    "challenge": true,
+    "login_prompt": true,
+    "playback": false,
+    "documents": [
+      [
+        "www.youtube.com",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "www.youtube.com",
+    "text_chars": 2996,
+    "links": 91,
+    "prompts": [
+      "not a bot"
+    ],
+    "video_frames": 0
+  },
+  {
+    "enabled": false,
+    "domain": "x.com",
+    "http": null,
+    "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+    "documents": [
+      [
+        "x.com",
+        403
+      ]
+    ],
+    "state": "complete",
+    "final_host": "chromewebdata",
+    "text_chars": 98,
+    "title": "x.com",
+    "links": 0,
+    "prompts": [],
+    "video_frames": 0
+  },
+  {
+    "enabled": false,
+    "domain": "rutracker.org",
+    "http": 200,
+    "dom_ms": 1250,
+    "title": "RuTracker.org",
+    "text_length": 12274,
+    "challenge": false,
+    "login_prompt": false,
+    "documents": [
+      [
+        "rutracker.org",
+        301
+      ],
+      [
+        "rutracker.org",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "rutracker.org",
+    "text_chars": 12278,
+    "links": 444,
+    "prompts": [],
+    "video_frames": 0
+  },
+  {
+    "enabled": true,
+    "domain": "youtube.com",
+    "http": 200,
+    "dom_ms": 2454,
+    "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+    "text_length": 2937,
+    "challenge": true,
+    "login_prompt": true,
+    "playback": false,
+    "documents": [
+      [
+        "www.youtube.com",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "www.youtube.com",
+    "text_chars": 2959,
+    "links": 91,
+    "prompts": [
+      "not a bot"
+    ],
+    "video_frames": 0
+  },
+  {
+    "enabled": true,
+    "domain": "x.com",
+    "http": null,
+    "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+    "documents": [
+      [
+        "x.com",
+        403
+      ]
+    ],
+    "state": "complete",
+    "final_host": "chromewebdata",
+    "text_chars": 98,
+    "title": "x.com",
+    "links": 0,
+    "prompts": [],
+    "video_frames": 0
+  },
+  {
+    "enabled": true,
+    "domain": "rutracker.org",
+    "http": 200,
+    "dom_ms": 703,
+    "title": "RuTracker.org",
+    "text_length": 12274,
+    "challenge": false,
+    "login_prompt": false,
+    "documents": [
+      [
+        "rutracker.org",
+        301
+      ],
+      [
+        "rutracker.org",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "rutracker.org",
+    "text_chars": 12278,
+    "links": 444,
+    "prompts": [],
+    "video_frames": 0
+  }
+]
