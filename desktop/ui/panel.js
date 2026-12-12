@@ -1290,7 +1290,38 @@ $('purge').onclick = () =>
       graph();
     },
   );
+const tlsReasons = {
+  'execution-only': 'Клиент отправил запрос.',
+  'recheck-only': 'Требуется повторная проверка.',
+  'transport-only': 'Сервер подтвердил данные по TCP.',
+  'encrypted-content-unknown': 'Получена зашифрованная запись. Содержимое неизвестно.',
+  'handshake-progress': 'Получен ServerHello.',
+  'later-server-hello': 'Поздний ServerHello уточнил результат этого подключения.',
+  'unmatched-execution': 'Попытку уже заменила другая.',
+  'catalog-changed': 'Во время подключения изменился каталог.',
+  'unknown-client-profile': 'Недостаточно данных о профиле клиента.',
+  'no-current-owner': 'Для этого плана нет действующей привязки.',
+  'no-comparable-local-success': 'Нет подтверждения на этом пути.',
+  'preference-withdrawn': 'После отказа TLS приоритет плана снят на 10 минут.',
+};
+function tlsDiagnostics() {
+  const d = stats.client_tls;
+  rows('tls-outcomes', [
+    ['Только отправка', num(d?.applied_only)],
+    ['Повторная проверка', num(d?.recheck)],
+    ['Только TCP ACK', num(d?.transport_ack)],
+    ['Зашифрованная запись', num(d?.encrypted_record)],
+    ['Явный отказ TLS', num(d?.explicit_peer_alert)],
+    ['ServerHello', num(d?.server_hello)],
+    ['Приоритет снят / восстановлен', num(d?.suppressed_preferences) + ' / ' + num(d?.recovered)],
+  ]);
+  put('tls-reason', tlsReasons[d?.last] || 'Нет данных о последнем подключении.');
+}
+$('client-tls').ontoggle = () => {
+  if (screen === 'diagnostics' && $('client-tls').open) tlsDiagnostics();
+};
 function diagnostics() {
+  if ($('client-tls').open) tlsDiagnostics();
   const m = stats;
   $('probe').disabled = !service.enabled || service.probe === 'Проверка…';
   $('export').disabled = !ready;

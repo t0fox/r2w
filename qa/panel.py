@@ -37,6 +37,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  const portable=location.search==='?portable';
  const running=test.connection==='ready',enabled=running&&test.enabled,filled=enabled&&!test.empty;
  const stats={packets:4823,applied:86,cached:34,active:1,connected:112,ack:95,protocol:73,application:14,last_ms:52,cold_ms:118,warm_ms:52,meta:6,voice:2,rtc_hello:3,rtc_reply:3,rtc_stage:2,rtc_port:2053,voice_requests:3,voice_replies:2,voice_stage:test.voiceStage??3,voice_stun:2,voice_timeouts:1,voice_in:218,voice_out:133,voice_ms:42,meta_repaired:2,local_errors:0,timeouts:3};
+ if(enabled)stats.client_tls={applied_only:7,recheck:3,transport_ack:8,encrypted_record:1,explicit_peer_alert:2,server_hello:43,suppressed_preferences:3,recovered:1,last:'later-server-hello'};
  if(!enabled)for(const k in stats)stats[k]=k.endsWith('_ms')?null:0;
  return {portable,version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,minimize:test.minimize??true,connection:test.connection,
  resources:{system:88.1,svc:portable&&!enabled?null:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans},
@@ -213,6 +214,11 @@ with sync_playwright() as pw:
     click("#minimize")
     assert not page.evaluate('test.minimize')
     go("diagnostics")
+    click("#client-tls summary")
+    page.wait_for_function("document.getElementById('tls-reason').textContent.includes('Поздний ServerHello')")
+    assert '3 / 1' in page.inner_text('#tls-outcomes')
+    assert '43' in page.inner_text('#tls-outcomes')
+    click("#client-tls summary")
     click("#collect")
     click("#refresh")
     click("#export")

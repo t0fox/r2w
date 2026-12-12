@@ -919,6 +919,12 @@
             <section class="card block">
               <h3>Движок и клиентский путь</h3>
               <div id="stages"></div>
+              <details id="client-tls">
+                <summary>Клиентские соединения TLS</summary>
+                <p>Для каждого подключения учитывается самый сильный сигнал. ServerHello показывает ход рукопожатия. Получение содержимого приложения проверяется отдельно.</p>
+                <div id="tls-outcomes"></div>
+                <p id="tls-reason"></p>
+              </details>
               <details>
                 <summary>Рабочие задачи и ошибки</summary>
                 <div id="workers"></div>
