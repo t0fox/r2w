@@ -40,10 +40,10 @@ component BoxHeader inherits Rectangle {
         Glyph { width: 19px; height: 19px; ink: D.amber; source: @image-url("assets/boxes.svg"); }
     }
     Rectangle {
-        x: 62px; width: tags.x - self.x - 12px; height: self.width < 305px ? 76px : 62px;
-        Heading { x: 0px; y: parent.width < 305px ? 0px : 6px; text: root.data.title; font-size: 15px; height: 22px; }
-        Label { x: parent.width < 305px ? 0px : 103px; y: parent.width < 305px ? 21px : 6px; text: root.data.code; height: 21px; width: parent.width - self.x; font-size: 12px; color: D.dim; }
-        Label { x: 0px; y: parent.width < 305px ? 41px : 31px; text: root.data.signal; height: parent.width < 305px ? 35px : 21px; width: parent.width; wrap: word-wrap; color: D.sub; font-size: parent.width < 305px ? 11px : 13px; }
+        x: 62px; width: tags.x - self.x - 12px; height: self.width < 305px ? 76px : 66px;
+        title := Heading { x: 0px; y: 0px; text: root.data.title; font-size: 15px; height: 22px; }
+        Label { x: parent.width < 305px ? 0px : title.preferred-width + 10px; y: parent.width < 305px ? 21px : 0px; text: root.data.code; height: 21px; width: parent.width - self.x; font-size: 12px; color: D.dim; }
+        Label { x: 0px; y: parent.width < 305px ? 41px : 26px; text: root.data.signal; height: parent.height - self.y; vertical-alignment: top; width: parent.width; wrap: word-wrap; color: D.sub; font-size: parent.width < 305px ? 11px : 13px; }
     }
     tags := Rectangle {
         width: root.meta-width; x: parent.width - self.width - 124px;
