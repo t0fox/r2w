@@ -8,7 +8,7 @@ on:
         default: false
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'README.md', '.changes/**', '.github/workflows/release.yml', 'scripts/**', 'qa/**', 'website/**']
+    paths-ignore: ['docs/*.md', 'docs/results/**', 'docs/*.png', 'README.md', '.changes/**', '.github/workflows/release.yml', 'scripts/**', 'qa/**', 'website/**']
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
       binary: ${{ steps.upload.outputs.artifact-id }}
     env:
       PYTHONUTF8: '1'
-      R2W_FEED: ${{ vars.R2W_FEED || 'https://r2w.generousgleam8.chatgpt.site/latest' }}
+      R2W_FEED: https://r2w.generousgleam8.chatgpt.site/latest
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

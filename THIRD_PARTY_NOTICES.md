@@ -1,4 +1,4 @@
-# R2O Desktop 0.1.0
+# R2W Desktop
 
 Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 
