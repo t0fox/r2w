@@ -1,0 +1,158 @@
+[
+  {
+    "enabled": false,
+    "domain": "youtube.com",
+    "http": 200,
+    "dom_ms": 1844,
+    "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+    "text_length": 2837,
+    "protocol": "h2",
+    "connect_ms": 0,
+    "first_byte_ms": 170,
+    "internal_links": 8,
+    "controls": 40,
+    "loaded_images": 8,
+    "http3_resources": 3,
+    "challenge": true,
+    "login_prompt": true,
+    "playback": false,
+    "documents": [
+      [
+        "www.youtube.com",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "www.youtube.com",
+    "text_chars": 2854,
+    "links": 91,
+    "prompts": [
+      "not a bot"
+    ],
+    "video_frames": 0
+  },
+  {
+    "enabled": false,
+    "domain": "x.com",
+    "http": null,
+    "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+    "documents": [
+      [
+        "x.com",
+        403
+      ]
+    ],
+    "state": "unavailable"
+  },
+  {
+    "enabled": false,
+    "domain": "rutracker.org",
+    "http": 200,
+    "dom_ms": 1375,
+    "title": "RuTracker.org",
+    "text_length": 12274,
+    "protocol": "h2",
+    "connect_ms": 0,
+    "first_byte_ms": 1130,
+    "internal_links": 23,
+    "controls": 2,
+    "loaded_images": 157,
+    "http3_resources": 2,
+    "challenge": false,
+    "login_prompt": false,
+    "documents": [
+      [
+        "rutracker.org",
+        301
+      ],
+      [
+        "rutracker.org",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "rutracker.org",
+    "text_chars": 12278,
+    "links": 444,
+    "prompts": [],
+    "video_frames": 0
+  },
+  {
+    "enabled": true,
+    "domain": "youtube.com",
+    "http": 200,
+    "dom_ms": 2000,
+    "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube",
+    "text_length": 2839,
+    "protocol": "h2",
+    "connect_ms": 0,
+    "first_byte_ms": 99,
+    "internal_links": 8,
+    "controls": 40,
+    "loaded_images": 8,
+    "http3_resources": 5,
+    "challenge": true,
+    "login_prompt": true,
+    "playback": false,
+    "documents": [
+      [
+        "www.youtube.com",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "www.youtube.com",
+    "text_chars": 2859,
+    "links": 91,
+    "prompts": [
+      "not a bot"
+    ],
+    "video_frames": 0
+  },
+  {
+    "enabled": true,
+    "domain": "x.com",
+    "http": null,
+    "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+    "documents": [
+      [
+        "x.com",
+        403
+      ]
+    ],
+    "state": "unavailable"
+  },
+  {
+    "enabled": true,
+    "domain": "rutracker.org",
+    "http": 200,
+    "dom_ms": 782,
+    "title": "RuTracker.org",
+    "text_length": 12274,
+    "protocol": "h3",
+    "connect_ms": 0,
+    "first_byte_ms": 532,
+    "internal_links": 23,
+    "controls": 2,
+    "loaded_images": 157,
+    "http3_resources": 2,
+    "challenge": false,
+    "login_prompt": false,
+    "documents": [
+      [
+        "rutracker.org",
+        301
+      ],
+      [
+        "rutracker.org",
+        200
+      ]
+    ],
+    "state": "complete",
+    "final_host": "rutracker.org",
+    "text_chars": 12278,
+    "links": 444,
+    "prompts": [],
+    "video_frames": 0
+  }
+]

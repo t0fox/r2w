@@ -1,0 +1,60 @@
+{
+  "os": "10.0.26300.0",
+  "logical_processors": 12,
+  "runs": [
+    {
+      "version": "previous",
+      "bytes": 9003008,
+      "sha256": "A9152A1F8D7B842E191B1605313F0DE1E927D0DEDFB2DA708668FCBB555D83A9",
+      "window_ms": 233,
+      "seconds": 15.1891537,
+      "cpu_s": 1.375,
+      "cpu_percent": 0.7543760211823607,
+      "same_processes": true,
+      "working_set": 389591040.0,
+      "web_working_set": 361607168.0,
+      "private_bytes": 266682368.0,
+      "web_processes": 6,
+      "tray_working_set": 28278784.0,
+      "tray_web_processes": 0,
+      "tray_after_five": 0,
+      "tray_wait_seconds": 5
+    },
+    {
+      "version": "current",
+      "bytes": 9061888,
+      "sha256": "544599B19FF5578EE87D4A70468364D59E9A5A8316FD0D6ABF86D61898933044",
+      "window_ms": 127,
+      "seconds": 15.2217429,
+      "cpu_s": 0.921875,
+      "cpu_percent": 0.5046919867938819,
+      "same_processes": true,
+      "working_set": 400998400.0,
+      "web_working_set": 372908032.0,
+      "private_bytes": 294301696.0,
+      "web_processes": 6,
+      "tray_working_set": 28389376.0,
+      "tray_web_processes": 0,
+      "tray_after_five": 0,
+      "tray_wait_seconds": 5
+    },
+    {
+      "version": "current",
+      "bytes": 9061888,
+      "sha256": "544599B19FF5578EE87D4A70468364D59E9A5A8316FD0D6ABF86D61898933044",
+      "window_ms": 135,
+      "seconds": 15.1757125,
+      "cpu_s": 1.046875,
+      "cpu_percent": 0.5748631791313478,
+      "same_processes": true,
+      "working_set": 390979584.0,
+      "web_working_set": 363089920.0,
+      "private_bytes": 264499200.0,
+      "web_processes": 6,
+      "tray_working_set": 28110848.0,
+      "tray_web_processes": 0,
+      "tray_after_five": 0,
+      "tray_wait_seconds": 5
+    }
+  ]
+}
