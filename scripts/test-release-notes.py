@@ -222,8 +222,15 @@ class ReleaseNotesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "16 КиБ"):
             self.load(head, [self.change(head)])
         (self.root / ".changes/large.json").unlink()
-        (self.root / ".changes/link.json").symlink_to("../source.rs")
-        head = self.commit("feat(discovery): linked fragment")
+        # Проверяем именно объект Git. Создание ссылки в файловой системе
+        # Windows без режима разработчика требует повышенных прав.
+        self.git("add", "-u")
+        blob = subprocess.check_output(["git", "hash-object", "-w", "--stdin"],
+                                       input=b"../source.rs").decode("ascii").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{blob},.changes/link.json")
+        self.git("commit", "-qm", "feat(discovery): linked fragment")
+        head = self.git("rev-parse", "HEAD")
+        self.assertTrue(self.git("ls-tree", head, ".changes/link.json").startswith("120000 "))
         with self.assertRaisesRegex(ValueError, "обычным JSON-файлом"):
             self.load(head, [self.change(head)])
 
