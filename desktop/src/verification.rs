@@ -183,7 +183,7 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         v.ui.global::<D>()
             .get_rows()
             .iter()
-            .find(|r| r.id.starts_with("plan:"));
+            .find(|r| r.id.starts_with("plan:") && r.value != "0 целей");
     if let Some(plan) = plan {
         v.action(plan.id.as_str());
         let d = v.ui.global::<D>();
@@ -209,7 +209,11 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         v.action("tab:2");
         snapshot(&v, &dir, "boxes-dark")?;
         let d = v.ui.global::<D>();
-        let card = d.get_rows().iter().find(|r| r.box_row).unwrap();
+        let card = d
+            .get_rows()
+            .iter()
+            .find(|r| r.box_row && r.value != "0 целей")
+            .unwrap();
         v.action(&card.id);
         let d = v.ui.global::<D>();
         assert_eq!(d.get_targets().row_count(), total);
@@ -321,6 +325,41 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             }),
         )?;
     }
+    v.action("tab:4");
+    let dormant =
+        v.ui.global::<D>()
+            .get_rows()
+            .iter()
+            .filter(|r| r.id.starts_with("plan:") && r.value == "0 целей")
+            .collect::<Vec<_>>();
+    for (i, plan) in dormant.iter().enumerate() {
+        v.action(&plan.id);
+        let d = v.ui.global::<D>();
+        let selected = d
+            .get_plans()
+            .iter()
+            .find(|p| p.id == d.get_plan_key())
+            .unwrap();
+        let owner = data
+            .boxes
+            .iter()
+            .find(|b| catalog::box_key(b) == d.get_inspector().as_str())
+            .unwrap();
+        let saved = owner
+            .plans
+            .iter()
+            .find(|p| p.id == selected.id.as_str())
+            .unwrap();
+        assert!(selected.wins.contains(&saved.successes.to_string()));
+        assert!(selected.proof.ends_with('0'));
+        d.set_plan_filter(selected.id);
+        v.filter_targets();
+        assert_eq!(v.ui.global::<D>().get_targets().row_count(), 0);
+        if i == 0 {
+            snapshot(&v, &dir, "stored-plan")?;
+        }
+        v.action("back");
+    }
     v.action("palette");
     assert!(v.ui.global::<D>().get_commands().row_count() >= 10);
     assert!(v.key(KeyCode::ArrowUp, false));
@@ -397,7 +436,15 @@ fn check_box_refresh(
             d.set_plan_filter(plan.id.clone());
             v.filter_targets();
             let rows = v.ui.global::<D>().get_targets();
-            assert!(rows.row_count() > 0 && rows.iter().all(|target| target.plan == plan.id));
+            assert!(rows.iter().all(|target| target.plan == plan.id));
+            if rows.row_count() == 0 {
+                assert!(
+                    data.boxes
+                        .iter()
+                        .any(|b| catalog::box_key(b) == info.id.as_str()
+                            && b.plans.iter().any(|p| p.id == plan.id.as_str()))
+                );
+            }
             assert_eq!(
                 rows.row_count(),
                 all.iter().filter(|target| target.plan == plan.id).count()
@@ -407,7 +454,7 @@ fn check_box_refresh(
         assert!(v.ui.global::<D>().get_plan_filter().is_empty());
     }
     assert_eq!(seen.len(), data.catalog.len());
-    let card = &cards[0];
+    let card = cards.iter().find(|r| r.value != "0 целей").unwrap();
     v.action(&card.id);
     let d = v.ui.global::<D>();
     let total = d.get_box_info();
@@ -472,7 +519,11 @@ fn check_box_refresh(
     assert_eq!(v.ui.global::<D>().get_protocol(), kind.as_str());
     v.action("tab:4");
     let d = v.ui.global::<D>();
-    if let Some(row) = d.get_rows().iter().find(|r| r.id.starts_with("plan:")) {
+    if let Some(row) = d
+        .get_rows()
+        .iter()
+        .find(|r| r.id.starts_with("plan:") && r.value != "0 целей")
+    {
         let q = d.get_protocol().to_lowercase();
         d.set_query(q.as_str().into());
         v.action(&row.id);

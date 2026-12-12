@@ -116,6 +116,7 @@ pub struct Engine {
     pub network: String,
     pub dirty: bool,
     pub catalog_revision: u64,
+    pending_counters: Option<Instant>,
     last_prune: Option<Instant>,
     // Адаптер диагностики удерживает сильную ссылку только во время проверки.
     // При отмене ссылка освобождается даже при аварийной остановке задачи.
@@ -187,6 +188,7 @@ impl Engine {
         self.log.truncate(80);
     }
     pub fn reset(&mut self, context: String) {
+        self.publish_counters();
         self.network = context;
         self.flows.clear();
         self.syn.clear();
@@ -268,7 +270,19 @@ impl Engine {
         entry.tried |= f.recipe.bit();
         entry.last = at;
     }
+    fn publish_counters(&mut self) {
+        if self.pending_counters.take().is_some() {
+            self.catalog_revision += 1;
+        }
+    }
+
     pub fn tick(&mut self, at: Instant) {
+        if self
+            .pending_counters
+            .is_some_and(|start| at.saturating_duration_since(start) >= Duration::from_secs(10))
+        {
+            self.publish_counters();
+        }
         if self
             .last_prune
             .is_none_or(|last| at.saturating_duration_since(last) >= Duration::from_secs(60))
@@ -276,9 +290,9 @@ impl Engine {
             self.last_prune = Some(at);
             self.samples.prune(at);
             let catalog = &mut self.config.catalog;
-            let count = catalog.rows.len() + catalog.experience.len();
+            let count = catalog.rows.len() + catalog.experience.len() + catalog.boxes.len();
             catalog.prune(now());
-            if count != catalog.rows.len() + catalog.experience.len() {
+            if count != catalog.rows.len() + catalog.experience.len() + catalog.boxes.len() {
                 self.catalog_revision += 1;
                 self.dirty = true;
             }
@@ -371,9 +385,10 @@ impl Engine {
             });
         }
         self.checks.cancel(&f.target);
-        // Учитываем задержку повторов. После восьми свежих подтверждений
-        // ограничиваем частоту записи на диск и передачи полного каталога.
-        if f.warm
+        let wall = now();
+        // После восьми свежих подтверждений объединяем уведомления панели.
+        // Сам снимок содержит все ответы, в том числе при немедленном выходе.
+        let counters_only = f.warm
             && fingerprint.signals.is_empty()
             && !self
                 .config
@@ -385,28 +400,30 @@ impl Engine {
                 entry.target == f.target
                     && entry.recipe == f.recipe
                     && entry.successes >= 8
-                    && now().saturating_sub(entry.success_at) < 60
-                    && !entry.suspended(now())
-            })
-        {
-            return;
-        }
-        self.catalog_revision += 1;
-        self.config.catalog.save_observed(
-            Binding {
-                target: f.target,
-                recipe: f.recipe,
-                report: BindingReport {
-                    signal,
-                    ..Default::default()
-                },
-                evidence,
-                at: now(),
-                ms,
+                    && wall.saturating_sub(entry.success_at) < 60
+                    && !entry.suspended(wall)
+            });
+        let row = Binding {
+            target: f.target,
+            recipe: f.recipe,
+            report: BindingReport {
+                signal,
+                ..Default::default()
             },
-            f.attempt,
-            &fingerprint,
-        );
+            evidence,
+            at: wall,
+            ms,
+        };
+        if counters_only {
+            self.config.catalog.repeat_success(row, f.attempt);
+            self.pending_counters.get_or_insert(at);
+        } else {
+            self.pending_counters = None;
+            self.catalog_revision += 1;
+            self.config
+                .catalog
+                .save_observed(row, f.attempt, &fingerprint);
+        }
         self.dirty = true;
     }
     pub fn process(&mut self, packet: &[u8], out: bool, interface: u32, io: &mut impl PacketIo) {

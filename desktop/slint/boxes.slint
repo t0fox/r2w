@@ -288,7 +288,10 @@ export component BoxInspector inherits Card {
             }
             TargetLine {y: parent.top; header: true;}
             if D.targets.length == 0: Label { y: parent.top + 41px; height: 30px; color: D.dim;
-                text: D.exact-target != "" ? "Привязки больше нет в каталоге" : "Целей по запросу нет"; }
+                text: D.exact-target != "" ? "Привязки больше нет в каталоге"
+                    : D.all-targets.length == 0 ? "У коробки пока нет привязок"
+                    : D.plan-filter != "" && D.box-query == "" && D.box-protocol == "" ? "У плана нет текущих привязок"
+                    : "Целей по запросу нет"; }
             ListView {
                 y: parent.top + 30px; height: parent.height - self.y - 5px;
                 private property <string> q: D.box-query + D.box-protocol + D.plan-filter;

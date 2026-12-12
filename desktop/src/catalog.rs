@@ -1,5 +1,5 @@
 //! Группировка подтверждённых привязок для отображения в панели Windows.
-pub use engine::boxes::{GENERIC, VOICE, display_plan};
+pub use engine::boxes::{GENERIC, VOICE, display_recipe};
 use engine::{Binding, Target};
 #[cfg(test)]
 use engine::{BoxSignal, Recipe};
@@ -43,7 +43,19 @@ fn box_keys(rows: &[Binding]) -> Vec<String> {
 
 // Служебный ключ сети не показываем как идентификатор коробки.
 pub fn group(t: &Target) -> String {
-    let identity = (&t.network, t.interface, t.backend);
+    scope(&t.network, t.interface, t.backend)
+}
+
+pub fn box_key(record: &engine::boxes::BoxRecord) -> String {
+    format!(
+        "{}/{}",
+        scope(&record.network, record.interface, record.backend),
+        record.id
+    )
+}
+
+fn scope(network: &str, interface: u32, backend: u16) -> String {
+    let identity = (network, interface, backend);
     format!(
         "B-{:x}",
         Sha256::digest(serde_json::to_vec(&identity).unwrap())

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 const BACKEND: u16 = 1;
 const WEEK: u64 = 7 * 86400;
-const MAX: usize = 512;
+pub(crate) const MAX: usize = 512;
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Target {
     pub network: String,
@@ -226,7 +226,7 @@ pub struct BindingReport {
     pub recheck_since: Option<u64>,
     pub signal: Option<BoxSignal>,
     pub first: u64,
-    pub confirmations: u16,
+    pub confirmations: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -254,6 +254,11 @@ impl Catalog {
             b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
         });
         self.rows.truncate(MAX);
+        self.boxes.retain(|b| {
+            b.updated == 0
+                || now.checked_sub(b.updated).is_some_and(|age| age <= WEEK)
+                || self.rows.iter().any(|row| b.owns(row))
+        });
         self.restore_boxes();
     }
     pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
@@ -348,6 +353,25 @@ impl Catalog {
     pub(crate) fn save(&mut self, row: Binding, attempt: usize) {
         self.save_observed(row, attempt, &Default::default());
     }
+
+    // Быстрый повтор не требует заново хешировать программу и перестраивать
+    // коробки. Срок и стоимость обновляем для каждого независимого ответа.
+    pub(crate) fn repeat_success(&mut self, mut row: Binding, attempt: usize) {
+        let Some(i) = self.rows.iter().position(|b| {
+            b.target == row.target && b.recipe == row.recipe && !b.report.plan_id.is_empty()
+        }) else {
+            self.save(row, attempt);
+            return;
+        };
+        row.report = std::mem::take(&mut self.rows[i].report);
+        row.report.confirmations = row.report.confirmations.max(1).saturating_add(1);
+        row.report.recheck_since = None;
+        self.learn(&row, attempt);
+        self.confirm_plan(&row);
+        self.rows[i] = row;
+        self.rows[..=i].rotate_right(1);
+    }
+
     pub(crate) fn save_observed(
         &mut self,
         mut row: Binding,
@@ -355,15 +379,12 @@ impl Catalog {
         fp: &crate::boxes::Fingerprint,
     ) {
         self.assign(&mut row, fp);
+        self.confirm_plan(&row);
         self.learn(&row, attempt);
-        // В истории всего 64 записи. Не теряем известные подтверждения привязки
-        // при вытеснении истории и не переносим успехи на другой план.
+        // bind_confirmed считает успехи цели и программы независимо. При смене
+        // программы в той же коробке сохраняем историю точной привязки.
         row.report.first = row.at;
-        row.report.confirmations = self
-            .experience
-            .iter()
-            .find(|e| e.target == row.target && e.recipe == row.recipe)
-            .map_or(1, |e| e.successes.max(1));
+        row.report.confirmations = 1;
         self.rows.retain(|b| {
             if b.target != row.target {
                 return true;
@@ -371,7 +392,7 @@ impl Catalog {
             if b.report.box_id == row.report.box_id {
                 row.report.signal = row.report.signal.or(b.report.signal);
             }
-            if b.recipe == row.recipe {
+            if b.recipe == row.recipe || b.report.box_id == row.report.box_id {
                 let first = if b.report.first == 0 {
                     b.at
                 } else {

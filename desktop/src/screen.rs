@@ -540,13 +540,14 @@ pub struct Indexed {
     pub protocol: &'static str,
     pub text: String,
     pub plan_id: String,
-    pub successes: Option<u16>,
+    pub successes: Option<u32>,
 }
 #[derive(Default)]
 pub struct Index {
     pub revision: String,
     pub search: Vec<Indexed>,
     groups: Vec<String>,
+    records: BTreeMap<String, usize>,
     totals: [usize; 4],
     pub history: Vec<Observation>,
 }
@@ -555,6 +556,18 @@ impl Index {
         let mut families = BTreeSet::new();
         let mut groups = BTreeMap::<String, (bool, std::cmp::Reverse<u64>)>::new();
         let mut plans = BTreeSet::new();
+        let mut records = BTreeMap::new();
+        for (i, owner) in s.boxes.iter().enumerate() {
+            let key = catalog::box_key(owner);
+            groups.insert(
+                key.clone(),
+                (owner.network != s.network, std::cmp::Reverse(owner.updated)),
+            );
+            for plan in &owner.plans {
+                plans.insert((key.clone(), plan.id.clone()));
+            }
+            records.insert(key, i);
+        }
         let mut search = Vec::with_capacity(s.catalog.len());
         for (b, (group, plan_id)) in s.catalog.iter().zip(catalog::membership(&s.catalog)) {
             let t = &b.target;
@@ -578,15 +591,16 @@ impl Index {
                 boxes::evidence(b).0
             )
             .to_lowercase();
-            // Успехи принадлежат конкретной цели и плану. Соседние записи не суммируем.
-            let successes = s
-                .experience
-                .iter()
-                .find(|r| r.target == *t && r.recipe == b.recipe)
-                .map(|r| r.successes)
-                .into_iter()
-                .chain((b.report.confirmations > 0).then_some(b.report.confirmations))
-                .max();
+            // Счётчик привязки переживает смену программы. Опыт нужен лишь
+            // для старого каталога без собственного счётчика.
+            let successes = (b.report.confirmations > 0)
+                .then_some(b.report.confirmations)
+                .or_else(|| {
+                    s.experience
+                        .iter()
+                        .find(|r| r.target == *t && r.recipe == b.recipe)
+                        .map(|r| u32::from(r.successes))
+                });
             search.push(Indexed {
                 family: name,
                 number: 0,
@@ -613,6 +627,7 @@ impl Index {
             search,
             totals: [families.len(), groups.len(), plans.len(), s.catalog.len()],
             groups,
+            records,
         }
     }
     pub fn summary(&self, d: &D) {

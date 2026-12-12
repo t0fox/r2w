@@ -1509,6 +1509,38 @@ fn catalog_report_keeps_observations_only_for_the_confirmed_target() {
 }
 
 #[test]
+fn warm_replies_keep_counting_while_the_panel_batches_refreshes() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        for port in 32100..32132 {
+            let request = tls_frame(v6, true, port, HELLO);
+            let reply = tls_frame(v6, false, port, &server());
+            for _ in 0..2 {
+                e.process(&request, true, 1, &mut sink);
+            }
+            for _ in 0..2 {
+                e.process(&reply, false, 1, &mut sink);
+            }
+        }
+        assert_eq!(e.stats.protocol, 32);
+        assert_eq!(e.stats.cached, 31);
+        assert_eq!(e.config.catalog.rows[0].report.confirmations, 32);
+        assert_eq!(e.config.catalog.experience[0].successes, 32);
+        let revision = e.catalog_revision;
+        assert!(revision < 32);
+        e.tick(std::time::Instant::now() + std::time::Duration::from_secs(12));
+        assert!(e.catalog_revision > revision);
+        let saved = serde_json::to_vec(&e.config.catalog).unwrap();
+        let mut restored: Catalog = serde_json::from_slice(&saved).unwrap();
+        restored.prune(now());
+        assert_eq!(restored.rows[0].report.confirmations, 32);
+        assert_eq!(restored.experience[0].successes, 32);
+        assert_eq!(restored.boxes[0].plans[0].successes, 32);
+    }
+}
+
+#[test]
 fn repeated_hello_and_silence_survive_reload_as_one_fingerprint() {
     for v6 in [false, true] {
         let mut e = init();

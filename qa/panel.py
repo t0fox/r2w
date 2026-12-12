@@ -121,6 +121,31 @@ assert filtered == dict(summary="QUIC · IPv4", protocol="QUIC",
                         matched=37, total=37, voice=37, voice_protocol=36, old=0, new=511, removed=True), filtered
 filtered["distribution"] = distribution
 assert (shots / "box-filter.png").stat().st_size > 5000
+
+# Прежний план остаётся в коробке после смены программы у последней цели.
+# В другой коробке остался только отпечаток, её тоже можно открыть.
+def retained_plan(letter, recipe, wins):
+    return dict(id=letter * 32, recipe=recipe, shape=1, added=now-120, successes=wins)
+
+
+bound = binding(1)
+bound["target"].update(shape=1)
+bound["report"] = dict(box_id="box-00000001", plan_id="a"*32, first=now-120, confirmations=25)
+first_box = dict(id="box-00000001", network="ethernet", interface=7, backend=1,
+                 created=now-120, updated=now-1, fingerprint=dict(method=2, signals=[dict(kind="silent", seen=2)]),
+                 plans=[retained_plan("a", "Middle", 3), retained_plan("b", "Header", 22)])
+prior_box = dict(first_box, id="box-00000002", updated=now-110, plans=[retained_plan("c", "Reverse", 5)],
+                 fingerprint=dict(method=2, signals=[dict(kind="rst", ttl=59, seen=1)]))
+saved = base / "retained.json"
+saved.write_text(json.dumps(dict(snapshot, catalog=[bound], boxes=[first_box, prior_box], experience=[])), encoding="utf-8")
+shots = base / "retained"
+subprocess.run([exe, "--ui-test", shots, saved, "default"], cwd=base, timeout=60, check=True)
+saved_report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
+assert saved_report[2]["summary"] == ["1", "2", "3", "1"], saved_report[2]
+assert json.loads((shots / "catalog.json").read_text(encoding="utf-8"))["wins"] == "25"
+assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distribution"] == [
+    ["box-00000001", 1, 2], ["box-00000002", 0, 1]]
+assert (shots / "stored-plan.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
 result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))

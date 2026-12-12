@@ -1,5 +1,5 @@
 //! Карточки коробок и опыт Discovery по снимку службы Windows.
-//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 561f585.
+//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 7ee6b34.
 use super::*;
 use crate::{BoxInfo, PlanInfo, Proof};
 use engine::{Binding, Entry, Evidence};
@@ -125,7 +125,14 @@ fn signal_description(s: &engine::boxes::Signal) -> (String, String) {
     (title, text)
 }
 
-fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64) -> BoxInfo {
+fn describe(
+    s: &Snapshot,
+    index: &Index,
+    key: &str,
+    number: usize,
+    plans: &Plans<'_>,
+    now: u64,
+) -> BoxInfo {
     let mut tags = BTreeSet::new();
     let mut oldest = u64::MAX;
     let mut latest = 0;
@@ -134,7 +141,16 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
     let mut held = 0;
     let mut rechecks = 0;
     let mut observed = None;
-    let t = &s.catalog[plans.values().next().unwrap()[0]].target;
+    let first = plans
+        .values()
+        .flatten()
+        .next()
+        .map(|&i| &s.catalog[i].target);
+    let record = index.records.get(key).map(|&i| &s.boxes[i]);
+    let (network, interface) = record
+        .map(|r| (r.network.as_str(), r.interface))
+        .or_else(|| first.map(|t| (t.network.as_str(), t.interface)))
+        .unwrap_or_default();
     for &i in plans.values().flatten() {
         let b = &s.catalog[i];
         if b.at != 0 {
@@ -161,19 +177,15 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
         }
         total += 1;
     }
-    let record = s
-        .boxes
-        .iter()
-        .find(|r| r.id == catalog::code(key) && r.in_scope(t));
     if let Some(record) = record {
         if record.created != 0 {
             oldest = record.created;
         }
         latest = latest.max(record.updated);
     }
-    let place = if t.network.is_empty() || s.network.is_empty() {
+    let place = if network.is_empty() || s.network.is_empty() {
         "Сохранённая сеть"
-    } else if t.network == s.network {
+    } else if network == s.network {
         "Текущая сеть"
     } else {
         "Другая сеть"
@@ -203,13 +215,13 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
             let details=labels.into_iter().map(|(_,text)|text).collect::<Vec<_>>().join("\n");
             (short,details)
         }
-        _ if t.shape==3 => (format!("QUIC · {}",if t.endpoint.is_ipv6(){"IPv6"}else{"IPv4"}), "Привязки QUIC с одним планом и семейством адресов. Ответ сервера не подтверждает загрузку страницы.".to_owned()),
+        _ if first.is_some_and(|t| t.shape==3) => (format!("QUIC · {}",if first.is_some_and(|t| t.endpoint.is_ipv6()){"IPv6"}else{"IPv4"}), "Привязки QUIC с одним планом и семейством адресов. Ответ сервера не подтверждает загрузку страницы.".to_owned()),
         _ => ("Нет измерений".to_owned(), "В каталоге нет примет этой коробки.".to_owned()),
     };
     if rechecks > 0 {
         tags.insert(format!("Перепроверяется · {rechecks}"));
     }
-    if !s.network.is_empty() && t.network != s.network {
+    if !s.network.is_empty() && network != s.network {
         tags.insert(place.to_string());
     }
     if held > 0 {
@@ -224,16 +236,27 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
         count: count_text.into(),
         plans: plans_text.into(),
         when: ago(now, latest).into(),
-        dates: format!("{place} · интерфейс {}\n{dates}", t.interface).into(),
+        dates: format!("{place} · интерфейс {interface}\n{dates}").into(),
         tags: model(tags.into_iter().map(Into::into).collect()),
     }
 }
-fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
+fn plan_rows(
+    s: &Snapshot,
+    owner: Option<&engine::boxes::BoxRecord>,
+    index: &Index,
+    plans: &Plans<'_>,
+) -> Vec<PlanInfo> {
     let mut left = Vec::new();
-    let mut ids = Vec::new();
-    let mut selected = false;
     for (&id, group) in plans {
-        let b = &s.catalog[group[0]];
+        let saved = owner.and_then(|r| r.plans.iter().find(|p| p.id == id));
+        let (recipe, protocol) = if let Some(p) = saved {
+            (p.recipe, proto(p.shape, p.transport()))
+        } else if let Some(&i) = group.first() {
+            let b = &s.catalog[i];
+            (b.recipe, proto(b.target.shape, b.target.transport))
+        } else {
+            continue;
+        };
         let mut known = 0;
         let mut successes = 0;
         let mut confirmed = 0;
@@ -241,14 +264,21 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             let item = &index.search[i];
             if let Some(n) = item.successes {
                 known += 1;
-                successes += usize::from(n);
+                successes += n as usize;
             }
-            if s.catalog[i].at != 0 && s.catalog[i].report.recheck_since.is_none() {
+            if s.catalog[i].at != 0 {
                 confirmed += 1
             }
-            ids.push(i)
         }
-        let wins = if known == 0 {
+        let wins = if let Some(plan) = saved {
+            successes = plan.successes as usize;
+            let text = count(successes, ["успех", "успеха", "успехов"]);
+            if plan.estimated {
+                format!("≥ {text}")
+            } else {
+                text
+            }
+        } else if known == 0 {
             targets(group.len())
         } else {
             let text = count(successes, ["успех", "успеха", "успехов"]);
@@ -260,28 +290,34 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
         };
         let info = PlanInfo {
             id: id.into(),
-            protocol: proto(b.target.shape, b.target.transport).into(),
-            title: explanation(b.recipe).into(),
+            protocol: protocol.into(),
+            title: explanation(recipe).into(),
             wins: wins.into(),
-            explanation: how(b.recipe).into(),
+            explanation: how(recipe).into(),
             proof: format!("Цели с подтверждением · {confirmed}").into(),
-            source: catalog::display_plan(b, id).into(),
+            source: catalog::display_recipe(recipe, id).into(),
         };
-        selected |= d.get_plan_key() == id;
         left.push((Reverse(successes), Reverse(group.len()), info))
     }
-    if !selected {
+    left.sort_by_key(|(wins, n, _)| (*wins, *n));
+    left.into_iter().map(|(_, _, p)| p).collect()
+}
+
+fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
+    let owner = index
+        .records
+        .get(d.get_inspector().as_str())
+        .map(|&i| &s.boxes[i]);
+    if !plans.contains_key(d.get_plan_key().as_str()) {
         d.set_plan_key("".into())
     }
     if !d.get_plan_filter().is_empty() && !plans.contains_key(d.get_plan_filter().as_str()) {
         d.set_plan_filter("".into());
     }
-    left.sort_by_key(|(wins, n, _)| (*wins, *n));
-    sync(
-        d.get_plans(),
-        left.into_iter().map(|(_, _, p)| p).collect(),
-        |m| d.set_plans(m),
-    );
+    sync(d.get_plans(), plan_rows(s, owner, index, plans), |m| {
+        d.set_plans(m)
+    });
+    let mut ids = plans.values().flatten().copied().collect::<Vec<_>>();
     ids.sort_by_key(|&i| Reverse(s.catalog[i].at));
     let right = ids
         .into_iter()
@@ -345,6 +381,56 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
         .collect();
     d.set_all_targets(model(right));
     filter_targets(d, index);
+}
+
+#[test]
+fn surviving_plans_have_their_own_totals_and_no_synthetic_targets() {
+    let owner = engine::boxes::BoxRecord {
+        id: "box-00000001".into(),
+        network: "lan".into(),
+        interface: 3,
+        backend: 1,
+        fingerprint: engine::BoxSignal::Silent.into(),
+        plans: vec![
+            engine::boxes::SavedPlan {
+                id: "a".repeat(32),
+                recipe: Recipe::Middle,
+                shape: 1,
+                added: 2,
+                successes: 73,
+                estimated: false,
+            },
+            engine::boxes::SavedPlan {
+                id: "b".repeat(32),
+                recipe: Recipe::Header,
+                shape: 2,
+                added: 3,
+                successes: 82,
+                estimated: true,
+            },
+        ],
+        ..Default::default()
+    };
+    let s = Snapshot {
+        boxes: vec![owner],
+        ..Default::default()
+    };
+    let index = Index::new(&s);
+    assert_eq!(index.totals, [0, 1, 2, 0]);
+    let owner = &s.boxes[0];
+    let plans = owner
+        .plans
+        .iter()
+        .map(|p| (p.id.as_str(), Vec::new()))
+        .collect();
+    let card = describe(&s, &index, &index.groups[0], 1, &plans, 22);
+    assert_eq!(card.count, "0 целей");
+    assert_eq!(card.plans, "2 плана");
+    let list = plan_rows(&s, Some(owner), &index, &plans);
+    assert_eq!(list[0].wins, "≥ 82 успеха");
+    assert_eq!(list[1].wins, "73 успеха");
+    assert!(list[1].source.contains("sni_middle"));
+    assert!(list[1].proof.ends_with('0'));
 }
 
 // При вводе в поиск по коробке фильтруем готовую таблицу без повторной
@@ -618,6 +704,39 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
     let tab = d.get_filter();
     let focus = d.get_inspector();
     let filtered = !query.is_empty() || protocol != PROTOCOLS[0] || network;
+    let mut matched = BTreeSet::new();
+    for (number, key) in index.groups.iter().enumerate() {
+        let Some(&i) = index.records.get(key) else {
+            continue;
+        };
+        let owner = &s.boxes[i];
+        let found = (query.is_empty()
+            || key.contains(&query)
+            || format!("коробка {}", number + 1).contains(&query)
+            || owner.plans.iter().any(|p| p.id.contains(&query)))
+            && (!network || !s.network.is_empty() && owner.network == s.network);
+        if found && !query.is_empty() {
+            matched.insert(key.as_str());
+        }
+        // План остаётся в исходной коробке и после переноса последней цели.
+        // Пустой список привязок не должен создавать фиктивную строку в таблице.
+        if filtered && (tab == 0 || tab == 2 || key == focus.as_str()) {
+            let all = complete.entry(key).or_default();
+            for plan in &owner.plans {
+                all.entry(&plan.id).or_default();
+            }
+        }
+        if found {
+            if protocol == PROTOCOLS[0] {
+                boxes.entry(key).or_default();
+            }
+            for plan in &owner.plans {
+                if protocol == PROTOCOLS[0] || protocol == proto(plan.shape, plan.transport()) {
+                    boxes.entry(key).or_default().entry(&plan.id).or_default();
+                }
+            }
+        }
+    }
     let mut n = 0;
     for (i, (b, item)) in s.catalog.iter().zip(&index.search).enumerate() {
         // Фильтры меняют список найденных целей. В шапке коробки и у планов
@@ -630,7 +749,10 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 .or_default()
                 .push(i);
         }
-        if !matches(&b.target, &item.text) {
+        if !matches(&b.target, &item.text)
+            && !(matched.contains(item.group.as_str())
+                && (protocol == PROTOCOLS[0] || protocol == item.protocol))
+        {
             continue;
         }
         n += 1;
@@ -671,8 +793,13 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
     let groups = if filtered { &complete } else { &boxes };
     if !focus.is_empty() {
         if let Some(plans) = groups.get(focus.as_str()) {
-            let number = index.search[plans.values().next().unwrap()[0]].number;
-            d.set_box_info(describe(s, &focus, number, plans, now));
+            let number = index
+                .groups
+                .iter()
+                .position(|key| key == focus.as_str())
+                .unwrap_or_default()
+                + 1;
+            d.set_box_info(describe(s, index, &focus, number, plans, now));
             details(d, s, index, plans, now);
         } else {
             d.set_inspector("".into());
@@ -709,7 +836,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 continue;
             };
             let all = &groups[key.as_str()];
-            let mut card = describe(s, key, i + 1, all, now);
+            let mut card = describe(s, index, key, i + 1, all, now);
             if filtered {
                 let found: usize = plans.values().map(Vec::len).sum();
                 let total: usize = all.values().map(Vec::len).sum();
@@ -773,9 +900,41 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 continue;
             };
             for (&id, ids) in plans {
-                let b = &s.catalog[ids[0]];
-                let latest = ids.iter().map(|&j| s.catalog[j].at).max().unwrap();
-                list.push((i + 1, key, id, ids, b, latest));
+                let saved = index
+                    .records
+                    .get(key)
+                    .and_then(|&j| s.boxes[j].plans.iter().find(|p| p.id == id));
+                if let Some(&j) = ids.first() {
+                    let b = &s.catalog[j];
+                    let latest = ids
+                        .iter()
+                        .map(|&j| s.catalog[j].at)
+                        .max()
+                        .unwrap_or_default();
+                    list.push((
+                        i + 1,
+                        key,
+                        id,
+                        ids,
+                        b.recipe,
+                        latest,
+                        proto(b.target.shape, b.target.transport),
+                        saved,
+                    ));
+                } else if tab == 4
+                    && let Some(p) = saved
+                {
+                    list.push((
+                        i + 1,
+                        key,
+                        id,
+                        ids,
+                        p.recipe,
+                        p.added,
+                        proto(p.shape, p.transport()),
+                        saved,
+                    ));
+                }
             }
         }
         if tab == 6 {
@@ -789,22 +948,27 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             },
             list.len(),
         ));
-        for (number, key, id, ids, b, latest) in list {
-            let note = format!(
-                "Коробка {number} · {} · последнее подтверждение {}",
-                proto(b.target.shape, b.target.transport),
-                time(latest)
-            );
+        for (number, key, id, ids, recipe, latest, protocol, saved) in list {
+            let date = if ids.is_empty() {
+                "добавлен"
+            } else {
+                "последнее подтверждение"
+            };
+            let mut note = format!("Коробка {number} · {protocol} · {date} {}", time(latest));
+            if let Some(p) = saved {
+                note.push_str(if p.estimated { " · ≥ " } else { " · " });
+                note.push_str(&count(p.successes as usize, ["успех", "успеха", "успехов"]));
+            }
             if tab == 4 {
                 rows.push(link(
-                    row(explanation(b.recipe), targets(ids.len()), note, 2),
+                    row(explanation(recipe), targets(ids.len()), note, 2),
                     format!("plan:{key}:{id}"),
                 ));
             } else if fold(
                 &mut rows,
                 open,
                 format!("targets:{key}:{id}"),
-                explanation(b.recipe),
+                explanation(recipe),
                 targets(ids.len()),
                 note,
                 0,

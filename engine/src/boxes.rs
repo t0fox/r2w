@@ -1,6 +1,6 @@
 //! Группировка по отпечаткам из r2o-controller 021027c, AGPL-3.0-only.
 //! Изолируем каталог каждой сети, интерфейса и версии движка Windows.
-use crate::{Binding, BoxSignal, Target};
+use crate::{Binding, BoxSignal, Recipe, Target};
 use r2o_core::control::{SHAPE_HTTP, SHAPE_QUIC, SHAPE_VOICE};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
@@ -264,6 +264,38 @@ pub struct BoxRecord {
     pub created: u64,
     pub updated: u64,
     pub fingerprint: Fingerprint,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<SavedPlan>,
+}
+
+// В пределах версии обработчика рецепт однозначно задаёт текст программы.
+// В каталог попадают только варианты, которые движок уже подтвердил.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedPlan {
+    pub id: String,
+    pub recipe: Recipe,
+    pub shape: u8,
+    pub added: u64,
+    pub successes: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub estimated: bool,
+}
+
+impl SavedPlan {
+    pub fn transport(&self) -> u8 {
+        if matches!(self.shape, SHAPE_QUIC | SHAPE_VOICE) {
+            17
+        } else {
+            6
+        }
+    }
+
+    fn matches(&self, b: &Binding) -> bool {
+        self.recipe == b.recipe
+            && self.transport() == b.target.transport
+            && (self.shape == SHAPE_HTTP) == (b.target.shape == SHAPE_HTTP)
+            && (self.transport() == 6 || self.shape == b.target.shape)
+    }
 }
 
 impl BoxRecord {
@@ -273,6 +305,25 @@ impl BoxRecord {
 
     pub fn owns(&self, b: &Binding) -> bool {
         self.id == b.report.box_id && self.in_scope(&b.target)
+    }
+
+    fn record_plan(&mut self, b: &Binding, added: u64, successes: u32, estimated: bool) {
+        if let Some(plan) = self.plans.iter_mut().find(|p| p.id == b.report.plan_id) {
+            plan.successes = plan.successes.saturating_add(successes);
+            plan.estimated |= estimated;
+            if plan.added == 0 || added != 0 && added < plan.added {
+                plan.added = added;
+            }
+        } else {
+            self.plans.push(SavedPlan {
+                id: b.report.plan_id.clone(),
+                recipe: b.recipe,
+                shape: b.target.shape,
+                added,
+                successes,
+                estimated,
+            });
+        }
     }
 }
 
@@ -315,8 +366,8 @@ impl Fingerprint {
     }
 }
 
-fn program(b: &Binding) -> String {
-    b.recipe.text().unwrap_or_else(|| b.recipe.description())
+fn program(recipe: Recipe) -> String {
+    recipe.text().unwrap_or_else(|| recipe.description())
 }
 
 fn plan_text(canonical: &str, id: &str) -> String {
@@ -324,7 +375,11 @@ fn plan_text(canonical: &str, id: &str) -> String {
 }
 
 pub fn display_plan(b: &Binding, id: &str) -> String {
-    let source = plan_text(&program(b), id);
+    display_recipe(b.recipe, id)
+}
+
+pub fn display_recipe(recipe: Recipe, id: &str) -> String {
+    let source = plan_text(&program(recipe), id);
     format!("# {id}\n{}", source.trim())
 }
 
@@ -344,7 +399,7 @@ impl crate::Catalog {
     // Обновление не затрагивает соседние профили, адреса, порты и формы запроса.
     pub(crate) fn assign(&mut self, row: &mut Binding, observed: &Fingerprint) {
         let t = &row.target;
-        let canonical = program(row);
+        let canonical = program(row.recipe);
         let family = if t.endpoint.is_ipv6() { 6 } else { 4 };
         let measured = (t.transport == 6 && !observed.signals.is_empty()).then_some(observed);
         let previous = self
@@ -386,7 +441,14 @@ impl crate::Catalog {
                 preferred,
             ),
         };
-        if let Some(saved) = self
+        if let Some(saved) = catalog
+            .boxes
+            .iter()
+            .find(|b| b.id == box_id)
+            .and_then(|b| b.plans.iter().find(|plan| plan.matches(row)))
+        {
+            plan_id.clone_from(&saved.id);
+        } else if let Some(saved) = self
             .rows
             .iter()
             .find(|b| b.report.box_id == box_id && same_program(b, row))
@@ -438,6 +500,13 @@ impl crate::Catalog {
         row.report.plan_id = plan_id;
     }
 
+    pub(crate) fn confirm_plan(&mut self, row: &Binding) {
+        if let Some(owner) = self.boxes.iter_mut().find(|record| record.owns(row)) {
+            owner.updated = owner.updated.max(row.at);
+            owner.record_plan(row, row.at, 1, false);
+        }
+    }
+
     pub(crate) fn discard_empty_boxes(&mut self) {
         let members: std::collections::HashSet<_> = self
             .rows
@@ -451,8 +520,17 @@ impl crate::Catalog {
                 )
             })
             .collect();
+        // Как в prune_empty_boxes R2O, измеренный отпечаток переживает
+        // переход последней цели. При вытеснении первыми уходят самые старые
+        // коробки без действующих привязок.
+        let live = |b: &BoxRecord| members.contains(&(&b.network, b.interface, b.backend, &b.id));
         self.boxes
-            .retain(|b| members.contains(&(&b.network, b.interface, b.backend, &b.id)));
+            .retain(|b| live(b) || !b.fingerprint.signals.is_empty());
+        if self.boxes.len() > crate::discovery::MAX {
+            self.boxes
+                .sort_by_key(|b| (!live(b), std::cmp::Reverse(b.updated)));
+            self.boxes.truncate(crate::discovery::MAX);
+        }
     }
 
     pub fn restore_boxes(&mut self) {
@@ -461,13 +539,45 @@ impl crate::Catalog {
         for b in &mut self.boxes {
             b.fingerprint.signals.truncate(MAX_SIGNALS);
         }
-        if self
+        if !self
             .rows
             .iter()
             .all(|b| b.report.plan_id.len() == 32 && self.boxes.iter().any(|owner| owner.owns(b)))
         {
-            return;
+            self.restore_membership();
         }
+        // В старом каталоге хранились только счётчики привязок. Восстанавливаем
+        // нижнюю границу один раз, не прибавляя её заново после перезапуска.
+        for owner in &mut self.boxes {
+            let mut ids = std::collections::HashSet::new();
+            owner.plans.retain(|p| {
+                p.id.len() == 32
+                    && p.id.bytes().all(|c| c.is_ascii_hexdigit())
+                    && ids.insert(p.id.clone())
+            });
+            let previous = owner.plans.len();
+            for b in &self.rows {
+                if !owner.owns(b)
+                    || owner.plans[..previous]
+                        .iter()
+                        .any(|p| p.id == b.report.plan_id)
+                {
+                    continue;
+                }
+                let successes = if b.report.confirmations != 0 {
+                    b.report.confirmations
+                } else {
+                    self.experience
+                        .iter()
+                        .find(|e| e.target == b.target && e.recipe == b.recipe)
+                        .map_or(1, |e| u32::from(e.successes).max(1))
+                };
+                owner.record_plan(b, first_seen(b), successes, true);
+            }
+        }
+    }
+
+    fn restore_membership(&mut self) {
         // Привязки старой версии восстанавливаем от самой ранней. Сохраняем исходный
         // порядок строк, чтобы не менять очередь точных кандидатов.
         let mut rows = std::mem::take(&mut self.rows);
@@ -558,6 +668,71 @@ mod tests {
         c.restore_boxes();
         assert_eq!(c.rows.last().unwrap().report.box_id, other);
         assert_eq!(c.boxes.len(), 3);
+    }
+
+    #[test]
+    fn plan_history_survives_rebinding_reload_and_last_target_transfer() {
+        let mut c = crate::Catalog::default();
+        let start = crate::now();
+        let mut row = binding("one.example", start);
+        c.save_observed(row.clone(), 1, &rst(60));
+        c.save_observed(row.clone(), 1, &rst(60));
+        let owner = c.rows[0].report.box_id.clone();
+        let original = c.rows[0].report.plan_id.clone();
+        row.recipe = Recipe::Header;
+        c.save_observed(row.clone(), 1, &rst(60));
+        assert_eq!(c.rows[0].report.confirmations, 3);
+        assert_eq!(c.rows[0].report.box_id, owner);
+        assert_ne!(c.rows[0].report.plan_id, original);
+        assert_eq!(
+            c.boxes[0]
+                .plans
+                .iter()
+                .map(|p| p.successes)
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+        let saved = serde_json::to_vec(&c).unwrap();
+        let mut c: crate::Catalog = serde_json::from_slice(&saved).unwrap();
+        c.prune(start);
+        assert_eq!(serde_json::to_vec(&c).unwrap(), saved);
+        c.save_observed(row.clone(), 1, &rst(90));
+        assert_eq!(c.boxes.len(), 2);
+        assert_eq!(c.boxes[0].plans[1].successes, 1);
+        assert_eq!(c.boxes[1].plans[0].successes, 1);
+        row.recipe = Recipe::Middle;
+        c.save_observed(row, 1, &rst(61));
+        assert_eq!(c.rows[0].report.box_id, owner);
+        assert_eq!(c.rows[0].report.plan_id, original);
+        assert_eq!(c.boxes[0].plans[0].successes, 3);
+        assert_eq!(c.boxes[0].plans[1].successes, 1);
+        c.prune(start + 7 * 86400 + 1);
+        assert!(c.boxes.is_empty());
+    }
+
+    #[test]
+    fn legacy_plan_estimates_do_not_multiply_on_reload_or_cross_interfaces() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("one.example", crate::now());
+        c.save(row.clone(), 1);
+        c.save(row.clone(), 1);
+        row.target.host = "two.example".into();
+        c.save(row.clone(), 1);
+        row.target.interface += 1;
+        c.save(row, 1);
+        let mut old = serde_json::to_value(&c).unwrap();
+        for owner in old["boxes"].as_array_mut().unwrap() {
+            owner.as_object_mut().unwrap().remove("plans");
+        }
+        let mut c: crate::Catalog = serde_json::from_value(old).unwrap();
+        for _ in 0..3 {
+            c.prune(crate::now());
+            assert_eq!(c.boxes.len(), 2);
+            assert_eq!(c.boxes[0].plans[0].successes, 3);
+            assert_eq!(c.boxes[1].plans[0].successes, 1);
+            assert!(c.boxes[0].plans[0].estimated);
+            c = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        }
     }
 
     #[test]
