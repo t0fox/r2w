@@ -161,7 +161,11 @@ fn check_update(app: &AppHandle) {
     });
 }
 #[tauri::command]
-async fn control(app: AppHandle, op: Command) -> Result<serde_json::Value, String> {
+async fn control(
+    app: AppHandle,
+    op: Command,
+    sample: Option<bool>,
+) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move||{
         static METER:std::sync::LazyLock<Mutex<Meter>>=std::sync::LazyLock::new(Default::default);
         let (s,connection) = match ipc(op) {
@@ -182,9 +186,9 @@ async fn control(app: AppHandle, op: Command) -> Result<serde_json::Value, Strin
             app.exit(0);
         }
         static RESOURCES:std::sync::LazyLock<Mutex<resources::Resources>>=std::sync::LazyLock::new(Default::default);
-        let resources=RESOURCES.lock().unwrap().read(s.process_times);
+        let resources=sample.unwrap_or(true).then(|| RESOURCES.lock().unwrap().read(s.process_times));
         let catalog=if matches!(op,Command::Overview|Command::Monitor) {serde_json::Value::Null} else {catalog::view(&s.catalog)};
-        let (cpu,mem)=METER.lock().unwrap().read();
+        let (cpu,mem)=if resources.is_some() { METER.lock().unwrap().read() } else { Default::default() };
         Ok(serde_json::json!({"portable":PORTABLE,"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
             "minimize":setting("minimize",None).unwrap_or(true),
             "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),

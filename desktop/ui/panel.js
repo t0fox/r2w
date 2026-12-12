@@ -8,6 +8,9 @@ const put = (id, text) => {
   const node = typeof id === 'string' ? $(id) : id;
   if (node.textContent !== String(text)) node.textContent = text;
 };
+function attribute(node, key, value) {
+  if (node.getAttribute(key) !== String(value)) node.setAttribute(key, value);
+}
 function el(tag, cls = '', text) {
   const n = document.createElement(tag);
   n.className = cls;
@@ -177,8 +180,11 @@ function show(id, first = false) {
   put('screen-title', next.dataset.title);
   window.scrollTo(0, 0);
   if (state) renderPage();
-  if (!first && ['live', 'logs', 'diagnostics', 'boxes', 'telegram'].includes(id) && old !== item)
-    request(id === 'boxes' ? 'status' : 'monitor');
+  if (!first && old !== item) {
+    if (id === 'boxes' && revision !== service.catalog_revision) request();
+    else if (['live', 'logs', 'diagnostics', 'telegram'].includes(id)) request('monitor');
+    else if (id === 'now' && !state?.resources) request('overview');
+  }
   if (!motion() || (!first && old === item)) return;
   fx.enter(next);
   const dest = item.getBoundingClientRect();
@@ -385,8 +391,8 @@ setup();
 function resources() {
   const web = state.resources?.web || {};
   const data = [
-    ready ? { ...service, cpu: state.resources?.svc } : {},
-    { ...state, cpu: state.resources?.gui },
+    ready ? { memory: service.memory, cpu: state.resources?.svc } : {},
+    { memory: state.memory, cpu: state.resources?.gui },
     web,
   ];
   const memory = data.reduce((sum, p) => sum + (p.memory || 0), 0);
@@ -405,6 +411,10 @@ function resources() {
 }
 function memoryPanel() {
   const { data, memory, cpu, cpuPartial, partial } = resources();
+  const panel = $('memory-components');
+  const key = [partial, cpuPartial, ...data.flatMap(v => [v.cpu, v.memory, v.count, v.read])].join('/');
+  if (key === panel._key) return;
+  panel._key = key;
   let offset = 0;
   count($('memory-total-value'), memory, mb);
   put('memory-note', partial ? 'Доступные рабочие наборы' : 'С учётом WebView2');
@@ -577,7 +587,8 @@ function livePage() {
 $('search-live').oninput = $('search-type').onchange = livePage;
 $('freeze').onclick = () => {
   frozen = frozen ? null : service;
-  livePage();
+  if (frozen) livePage();
+  else request('monitor');
 };
 function overview() {
   const s = service,
@@ -615,15 +626,20 @@ function overview() {
             ? 'Подбор продолжится после подключения.'
             : 'Discovery следит за подключениями.',
   );
-  $('status-panel').dataset.tone = blocked || (s.error && ready) ? 'bad' : s.enabled ? 'ok' : 'idle';
+  attribute($('status-panel'), 'data-tone', blocked || (s.error && ready) ? 'bad' : s.enabled ? 'ok' : 'idle');
   const total = s.capacity || 0;
   const slotText = num(active) + (total ? ' / ' + num(total) : '');
   put('discovery-capacity-status', slotText);
-  $('discovery-slots').setAttribute('aria-label', 'Активные замеры · ' + slotText);
+  const slots = $('discovery-slots');
+  attribute(slots, 'aria-label', 'Активные замеры · ' + slotText);
   const occupied = active > 0 && total ? Math.ceil((24 * active) / total) : 0;
-  [...$('discovery-slots').children].forEach((e, i) =>
-    e.style.setProperty('--slot-fill', i < occupied ? 1 : 0),
-  );
+  if (slots._occupied !== occupied) {
+    [...slots.children].forEach((e, i) => {
+      if (slots._occupied == null || (i < occupied) !== (i < slots._occupied))
+        e.style.setProperty('--slot-fill', i < occupied ? 1 : 0);
+    });
+    slots._occupied = occupied;
+  }
   put('discovery-cpu-reserve', ms(m.cold_ms) + ' / ' + ms(m.warm_ms));
   for (const [key] of metrics) count($('metric-' + key), ready ? m[key] : null, key === 'last_ms' ? ms : num);
   memoryPanel();
@@ -637,11 +653,10 @@ function overview() {
   ];
   [...$('overview-services').children].forEach((a, i) => {
     put(a.querySelector('small'), ready ? names[i] : 'Нет данных');
-    a.querySelector('.lamp').dataset.tone =
-      ready &&
+    attribute(a.querySelector('.lamp'), 'data-tone', ready &&
       [connected, s.enabled && m.voice_stage === 3, s.enabled && s.meta_enabled && verified() > 0][i]
         ? 'ok'
-        : 'idle';
+        : 'idle');
   });
   searches();
   rows('overview-catalog', [
@@ -1407,7 +1422,7 @@ function render(data) {
   if (first && data.portable) portableLabels();
   if (data.portable) $('probe').disabled = !service.running;
   stats = ready ? service.stats : {};
-  if (!document.hidden) {
+  if (screen === 'now' && !document.hidden && state.resources) {
     const { cpu, cpuPartial } = resources();
     window.sampleR2wCpu(cpuPartial ? null : cpu);
   }
@@ -1438,9 +1453,9 @@ function render(data) {
           ? 'Служба запущена'
           : 'Служба остановлена',
   );
-  document.querySelector('#engine-state .lamp').dataset.tone = blocked ? 'bad' : ready ? 'ok' : 'idle';
+  attribute(document.querySelector('#engine-state .lamp'), 'data-tone', blocked ? 'bad' : ready ? 'ok' : 'idle');
   put($('toggle').lastElementChild, blocked ? 'Повторить' : service.desired ? 'Выключить' : 'Включить');
-  $('toggle').dataset.variant = service.desired ? 'ghost' : 'primary';
+  attribute($('toggle'), 'data-variant', service.desired ? 'ghost' : 'primary');
   const notice = data.portable
     ? service.error || data.update || ''
     : blocked
@@ -1448,11 +1463,13 @@ function render(data) {
       : ready
         ? service.error
         : '';
-  $('notice').hidden = !notice;
+  if ($('notice').hidden !== !notice) $('notice').hidden = !notice;
   put('notice', notice);
-  recordMemory();
+  if (document.hidden) return;
+  if (state.resources) recordMemory();
   if (first) show('now', true);
-  else renderPage();
+  else if (!(screen === 'live' && frozen && ready && service.enabled && frozen.network === service.network))
+    renderPage();
 }
 function poll() {
   if (document.hidden) return;
@@ -1464,25 +1481,31 @@ function poll() {
     (screen !== 'boxes' && (service.network !== lastNetwork || (changed && Date.now() - lastFull >= 12000)))
   )
     return request();
-  return request(['live', 'logs', 'diagnostics', 'telegram'].includes(screen) ? 'monitor' : 'overview');
+  return request(readMode());
 }
-let lastNetwork,
-  refreshAfter = false;
+function readMode() {
+  const details = (screen === 'live' && !frozen) || ['logs', 'diagnostics', 'telegram'].includes(screen);
+  return details ? 'monitor' : 'overview';
+}
+let lastNetwork, refreshAfter;
+const actions = [];
 async function request(op = 'status') {
+  const pending = !['status', 'monitor', 'overview'].includes(op);
   if (busy) {
-    if (['status', 'monitor'].includes(op)) refreshAfter = true;
-    else if (op !== 'overview' && !root.classList.contains('sending')) setTimeout(() => request(op), 80);
+    if (pending) actions.push(op);
+    else if (refreshAfter !== 'status') refreshAfter = op;
     return;
   }
   busy = true;
-  const pending = !['status', 'monitor', 'overview'].includes(op);
   clearTimeout(pollTimer);
   if (pending) {
     $('toggle').disabled = true;
     root.classList.add('sending');
   }
   try {
-    const data = await invoke('control', { op });
+    const sample = !document.hidden && (screen === 'now' || screen === 'diagnostics' ||
+      ($('collect').checked && Date.now() - (historyRows.at(-1)?.[0] || 0) >= 15000));
+    const data = await invoke('control', { op, sample });
     if (data.catalog) lastNetwork = data.service.network;
     render(data);
     if (op === 'clear') toast('Каталог очищен');
@@ -1500,15 +1523,17 @@ async function request(op = 'status') {
     }
   } finally {
     busy = false;
-    root.classList.remove('sending');
-    $('toggle').disabled = !state;
-    if (!document.hidden) {
+    if (pending) root.classList.remove('sending');
+    if ($('toggle').disabled !== !state) $('toggle').disabled = !state;
+    if (actions.length) request(actions.shift());
+    else if (!document.hidden) {
       if (refreshAfter) {
-        refreshAfter = false;
-        pollTimer = setTimeout(() => request(), 0);
+        const mode = refreshAfter === 'status' ? 'status' : readMode();
+        refreshAfter = undefined;
+        request(mode);
       } else
         pollTimer = setTimeout(poll, screen === 'live' && !frozen ? 1250 : service.enabled ? 2500 : 5000);
-    }
+    } else refreshAfter = undefined;
   }
 }
 $('toggle').onclick = () => request(blocked ? 'status' : service.desired ? 'disable' : 'enable');
