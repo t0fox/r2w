@@ -17,6 +17,7 @@
     <script defer src="gsap.js"></script>
     <script defer src="panel-motion.js"></script>
     <script defer src="catalog.js"></script>
+    <script defer src="cpu-history.js"></script>
     <script defer src="panel.js"></script>
   </head>
   <body>
@@ -313,11 +314,47 @@
                   <p class="discovery-capacity-note" id="discovery-limit-note" hidden></p>
                   <div class="discovery-cpu" id="discovery-cpu">
                     <span id="discovery-cpu-label">CPU R2W</span>
+                    <div id="cpu-ranges" role="group" aria-label="Интервал графика CPU">
+                      <button type="button" data-seconds="60" aria-pressed="true">1 мин</button>
+                      <button type="button" data-seconds="300" aria-pressed="false">5 мин</button>
+                    </div>
                     <span class="discovery-gauge" aria-hidden="true"
                       ><span id="discovery-cpu-fill"></span
                     ></span>
                     <span id="discovery-cpu-value" class="discovery-cpu-value">—</span>
                   </div>
+                  <figure class="cpu-history" aria-label="Замеры CPU в окне R2W">
+                    <div
+                      class="cpu-plot"
+                      id="cpu-plot"
+                      role="slider"
+                      aria-label="Замеры нагрузки CPU"
+                      aria-valuemin="0"
+                      aria-valuemax="0"
+                      aria-valuenow="0"
+                      aria-valuetext="Нет замеров CPU"
+                      tabindex="-1"
+                    >
+                      <svg
+                        viewBox="0 0 500 100"
+                        preserveAspectRatio="none"
+                        role="img"
+                        id="cpu-chart"
+                        aria-label="Ожидаем замеры CPU"
+                      >
+                        <path class="cpu-grid" d="M0 0H500M0 50H500M0 100H500" />
+                        <g class="cpu-series">
+                          <path class="cpu-area" />
+                          <path class="cpu-path" />
+                        </g>
+                      </svg>
+                      <span class="cpu-last" hidden></span>
+                      <span class="cpu-cursor" aria-hidden="true" hidden><span></span></span>
+                    </div>
+                    <figcaption class="cpu-axis" aria-hidden="true">
+                      <span>−60 с</span><span>−30 с</span><span>Сейчас</span>
+                    </figcaption>
+                  </figure>
                   <dl class="discovery-cpu-details">
                     <div>
                       <dt>Служба</dt>

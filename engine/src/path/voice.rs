@@ -4,6 +4,9 @@
 use super::*;
 use r2o_core::stun;
 const LIMIT: usize = 64;
+const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;
+const VOICE_TRIAL_TTL: Duration = Duration::from_secs(120);
+include!("rtp.rs");
 enum Request {
     Discovery([u8; 4]),
     Binding([u8; 12]),
@@ -16,8 +19,8 @@ pub(super) struct Media {
     recipe: Recipe,
     reply: Option<u64>,
     expired: bool,
-    last: [Option<(u32, u16)>; 2],
-    progress: [u8; 2],
+    progress: [RtpSequenceProgress; 2],
+    serial: u64,
     confirmed: bool,
 }
 impl Engine {
@@ -29,13 +32,15 @@ impl Engine {
             {
                 m.expired = true;
                 self.stats.voice_timeouts += 1;
-                if self.stats.voice_stage == 1 {
+                if self.stats.voice_stage == 1 && m.serial == self.voice_serial {
                     self.stats.voice_stage = 4;
                 }
             }
         }
-        self.media
-            .retain(|_, m| now.duration_since(m.at) < Duration::from_secs(30));
+        self.media.retain(|_, m| {
+            now.duration_since(m.at) < VOICE_TRIAL_TTL
+                && (m.confirmed || now.duration_since(m.start) < VOICE_TRIAL_TTL)
+        });
     }
     pub(super) fn voice(
         &mut self,
@@ -55,7 +60,7 @@ impl Engine {
             if let Some(m) = old {
                 // A nearly simultaneous retry is the same attempt. An auxiliary
                 // STUN transaction cannot supersede the client's SSRC.
-                if (!discovery && matches!(m.request, Request::Discovery(_)))
+                if (!m.expired && !discovery && matches!(m.request, Request::Discovery(_)))
                     || !m.expired
                         && at.duration_since(m.start) < Duration::from_millis(300)
                         && (discovery == matches!(m.request, Request::Discovery(_)))
@@ -102,6 +107,7 @@ impl Engine {
             if discovery && cached == Some(recipe) {
                 self.stats.cached += 1;
             }
+            self.voice_serial = self.voice_serial.wrapping_add(1);
             self.stats.voice_requests += 1;
             self.stats.voice_stage = 1;
             self.stats.voice_ms = None;
@@ -115,8 +121,8 @@ impl Engine {
                     recipe,
                     reply: None,
                     expired: false,
-                    last: [None; 2],
-                    progress: [0; 2],
+                    serial: self.voice_serial,
+                    progress: Default::default(),
                     confirmed: false,
                 },
             );
@@ -125,7 +131,7 @@ impl Engine {
         let Some(m) = self.media.get_mut(&k) else {
             return;
         };
-        if m.expired {
+        if m.expired || !m.confirmed && at.duration_since(m.start) >= VOICE_TRIAL_TTL {
             return;
         }
         if m.reply.is_none() {
@@ -148,41 +154,39 @@ impl Engine {
                 m.reply = Some(at.duration_since(m.start).as_millis() as u64);
                 m.at = at;
                 self.stats.voice_replies += 1;
-                self.stats.voice_stage = 2;
-                self.stats.voice_ms = m.reply;
+                if m.serial == self.voice_serial {
+                    self.stats.voice_stage = 2;
+                    self.stats.voice_ms = m.reply;
+                }
             }
             return;
         }
-        if data.len() <= 12 || data[0] >> 6 != 2 || (192..224).contains(&data[1]) {
+        let Some(header) = parse_rtp_header(data) else {
             return;
-        }
-        let i = out as usize;
-        let seq = u16::from_be_bytes([data[2], data[3]]);
-        let ssrc = u32::from_be_bytes(data[8..12].try_into().unwrap());
+        };
         if let Request::Discovery(client) = m.request
             && out
-            && ssrc.to_be_bytes() != client
+            && header.ssrc != client
         {
             return;
         }
-        if let Some((id, last)) = m.last[i] {
-            if id == ssrc && (1..128).contains(&seq.wrapping_sub(last)) {
-                m.progress[i] = m.progress[i].saturating_add(1);
-            } else if m.progress[i] < 3 {
-                m.progress[i] = 0;
-            }
-        }
-        m.last[i] = Some((ssrc, seq));
+        m.progress[out as usize].observe(header.ssrc, header.sequence);
         m.at = at;
         if out {
             self.stats.voice_out += 1;
         } else {
             self.stats.voice_in += 1;
         }
-        if !m.confirmed && m.progress.iter().all(|&n| n >= 3) {
+        if !m.confirmed
+            && m.progress
+                .iter()
+                .all(|v| v.packets >= VOICE_RTP_PROOF_PACKETS)
+        {
             m.confirmed = true;
             self.stats.voice += 1;
-            self.stats.voice_stage = 3;
+            if m.serial == self.voice_serial {
+                self.stats.voice_stage = 3;
+            }
             if matches!(m.request, Request::Discovery(_)) {
                 self.config.catalog.save(Binding {
                     target: m.target.clone(),

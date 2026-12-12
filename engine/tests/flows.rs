@@ -528,3 +528,41 @@ fn network_connect_counter_requires_a_matching_syn() {
     assert_eq!(e.stats.connected, 1);
     assert_eq!(e.stats.protocol, 0);
 }
+
+#[test]
+fn rtp_progress_matches_upstream_with_wrap_duplicates_and_invalid_headers() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    for reply in [false, true] {
+        e.process(
+            &frame(false, !reply, 50002, true, &discovery(reply)),
+            !reply,
+            1,
+            &mut cap,
+        );
+    }
+    let mut rtp = [0; 16];
+    rtp[11] = 9;
+    for (a, b) in [
+        (0x80, 72),
+        (0x80, 200),
+        (0x82, 120),
+        (0x90, 120),
+        (0xa0, 120),
+    ] {
+        rtp[0] = a;
+        rtp[1] = b;
+        e.process(&frame(false, true, 50002, true, &rtp), true, 1, &mut cap);
+    }
+    assert_eq!(e.stats.voice_out, 0);
+    rtp[0] = 128;
+    rtp[1] = 120;
+    for out in [true, false] {
+        for seq in [65535u16, 65535, 0, 65534, 0, 1] {
+            assert_eq!(e.stats.voice, 0);
+            rtp[2..4].copy_from_slice(&seq.to_be_bytes());
+            e.process(&frame(false, out, 50002, true, &rtp), out, 1, &mut cap);
+        }
+    }
+    assert_eq!(e.stats.voice, 1);
+}

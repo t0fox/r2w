@@ -77,6 +77,13 @@ with sync_playwright() as pw:
     print("errors",errors)
     assert page.inner_text("#now-title")=="Обработка включена"
     assert page.inner_text("#discovery-cpu-value")=="1.7 %"
+    assert '1.7%' in page.get_attribute("#cpu-plot","aria-valuetext")
+    click('#cpu-ranges [data-seconds="300"]')
+    assert "−5 мин" in page.inner_text(".cpu-axis")
+    page.focus("#cpu-plot")
+    page.keyboard.press("Home")
+    assert page.get_attribute("#cpu-plot","aria-valuenow")=="0"
+    click('#cpu-ranges [data-seconds="60"]')
     assert page.evaluate("""async () => {
       const row=document.querySelector('#searches .live-item');
       const original=registry;

@@ -49,3 +49,9 @@ GNU AGPL-3.0-only. Windows IPC, responsive layout and views maintained here.
 IBM Plex Mono is included under SIL OFL, see OFL-plexmono.txt.
 gsap.js is unmodified GreenSock GSAP 3.15.0, copyright GreenSock, Inc.,
 with the original notice and standard license https://gsap.com/standard-license.
+
+The RTP header parser and sequence tracker in engine/src/path/rtp.rs and
+the CPU graph in desktop/ui/cpu-history.js use R2O 63d11775e6dce8b04e76b739c148c7e29f6b5385
+(crates/r2o-datapath/src/r2o_voice.rs and crates/r2o-panel/assets/panel.js,
+panel.css, index.html). AGPL-3.0-only. The Windows adapter supplies process
+measurements and flow identity.

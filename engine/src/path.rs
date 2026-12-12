@@ -67,6 +67,7 @@ pub struct Engine {
     flows: HashMap<Key, Flow>,
     syn: HashMap<Key, (u32, Instant)>,
     latest_rtc: u64,
+    voice_serial: u64,
     next_id: u64,
     failed: HashMap<Target, (usize, Instant)>,
     generation: u64,
@@ -502,6 +503,7 @@ impl Engine {
         }
         self.next_id = self.next_id.wrapping_add(1);
         if target.is_rtc() {
+            self.voice_serial = self.voice_serial.wrapping_add(1);
             self.latest_rtc = self.next_id;
             self.stats.rtc_port = Some(target.endpoint.port());
             self.stats.rtc_hello += 1;

@@ -1334,6 +1334,10 @@ function render(data) {
   if (first && data.portable) portableLabels();
   if (data.portable) $('probe').disabled = !service.running;
   stats = ready ? service.stats : {};
+  if (!document.hidden) {
+    const { cpu, cpuPartial } = resources();
+    window.sampleR2wCpu(cpuPartial ? null : cpu);
+  }
   if (full || first || (!ready && revision !== undefined)) indexCatalog(data);
   if (!data.portable && data.update && prev !== data.update && !data.update.startsWith('Проверка')) {
     const checks = read('checks', []);

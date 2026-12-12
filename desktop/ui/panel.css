@@ -1437,3 +1437,66 @@ dialog::backdrop {
   opacity: 1;
   border-color: var(--amber);
 }
+
+.discovery-instrument .discovery-cpu {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+#cpu-ranges {
+  margin-left: auto;
+  padding: 2px;
+  gap: 2px;
+}
+#cpu-ranges button {
+  font-size: 11px;
+  min-height: 24px;
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+#cpu-ranges button:focus-visible {
+  outline-offset: -2px;
+}
+#discovery-cpu-label {
+  white-space: nowrap;
+}
+.discovery-instrument .discovery-gauge {
+  flex: 1;
+  min-width: 0;
+}
+.discovery-instrument .cpu-history {
+  min-height: 0;
+  margin: 6px 0 8px;
+}
+.discovery-instrument .cpu-plot {
+  min-height: 42px;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.discovery-instrument .cpu-axis {
+  margin-top: 5px;
+  font-size: 10px;
+}
+.cpu-plot::before {
+  font-size: 9px;
+  top: -4px;
+}
+.cpu-cursor span {
+  font-size: 10px;
+  padding: 3px 5px;
+}
+@media (max-width: 940px) {
+  .discovery-instrument .discovery-gauge {
+    display: none;
+  }
+  .discovery-instrument .discovery-cpu {
+    gap: 4px;
+  }
+  #cpu-ranges button {
+    padding-inline: 4px;
+  }
+  #discovery-cpu-value {
+    min-width: 0;
+  }
+}
