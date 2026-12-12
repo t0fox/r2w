@@ -23,6 +23,12 @@ try {
     $expected = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
     $registered = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop').DisplayVersion
     if ((Read-ServiceSnapshot).version -ne $expected -or $registered -ne $expected) { throw 'Installed version mismatch' }
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $WithDriver) {
+        & ./qa/standard-user.ps1
+        if ((Read-ServiceSnapshot).enabled) { throw 'User test left processing enabled' }
+        & $svc --clear | Out-Null
+        if ($LASTEXITCODE) {throw 'Could not reset the smoke test catalog'}
+    }
     $p = Start-Process $gui -PassThru
     Start-Sleep 8
     $p.Refresh()

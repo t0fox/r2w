@@ -22,6 +22,10 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::w;
 const NAME: &str = r"\\.\pipe\R2W.Desktop.v1";
+// Read data and pipe attributes (including peer PID), write data only.
+// FILE_GENERIC_WRITE would also authorize creating a server pipe instance.
+const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
+const _: () = assert!(CLIENT_ACCESS == 0x12008b && CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE == 0);
 const SIZE: usize = 512 * 1024;
 const WAIT: Duration = Duration::from_millis(10);
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
@@ -32,6 +36,13 @@ fn check(b: i32) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+fn access_error(stage: &str, e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::PermissionDenied {
+        io::Error::new(e.kind(), format!("{stage} · {e}"))
+    } else {
+        e
     }
 }
 fn invalid() -> io::Error {
@@ -86,7 +97,9 @@ impl ServiceControl for Local {
 }
 impl Ipc for Local {
     fn request(&self, command: Command) -> io::Result<Snapshot> {
-        let pid = self.scm(false)?;
+        let pid = self
+            .scm(false)
+            .map_err(|e| access_error("Проверка службы", e))?;
         if pid == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -96,7 +109,7 @@ impl Ipc for Local {
         let until = Instant::now() + Duration::from_secs(3);
         let mut f = loop {
             match OpenOptions::new()
-                .access_mode(0x100003)
+                .access_mode(CLIENT_ACCESS)
                 .security_qos_flags(SECURITY_IDENTIFICATION)
                 .open(NAME)
             {
@@ -104,12 +117,13 @@ impl Ipc for Local {
                 Err(e) if Instant::now() < until && matches!(e.raw_os_error(), Some(231 | 2)) => {
                     sleep(WAIT)
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(access_error("Открытие канала", e)),
             }
         };
         let mut server = 0;
         unsafe {
-            check(GetNamedPipeServerProcessId(f.as_raw_handle(), &mut server))?;
+            check(GetNamedPipeServerProcessId(f.as_raw_handle(), &mut server))
+                .map_err(|e| access_error("Проверка владельца канала", e))?;
         }
         if server != pid {
             return Err(invalid());
@@ -158,7 +172,7 @@ impl Server {
             let mut descriptor = null_mut();
             // No FILE_CREATE_PIPE_INSTANCE for interactive clients.
             check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                w!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100003;;;IU)"),
+                w!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12008b;;;IU)"),
                 1,
                 &mut descriptor,
                 null_mut(),

@@ -51,10 +51,24 @@ fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
 }
 fn ipc(op: Command) -> io::Result<Snapshot> {
     let _g = LOCK.lock().unwrap();
-    if op == Command::Enable && Local.request(Command::Status).is_err() {
-        Local.start()?
+    match Local.request(op) {
+        Err(e) if op == Command::Enable && e.kind() == io::ErrorKind::NotConnected => {
+            Local.start()?;
+            for _ in 0..50 {
+                match Local.request(op) {
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                        thread::sleep(Duration::from_millis(100))
+                    }
+                    result => return result,
+                }
+            }
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Служба не запустилась за 5 секунд",
+            ))
+        }
+        result => result,
     }
-    Local.request(op)
 }
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -101,13 +115,21 @@ fn check_update(app: &AppHandle) {
 async fn control(op: Command) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move||{
         static METER:std::sync::LazyLock<Mutex<Meter>>=std::sync::LazyLock::new(Default::default);
-        let s=match ipc(op){
-            Ok(s)=>s,
-            Err(e) if op==Command::Status=>Snapshot{error:e.to_string(),..Default::default()},
+        let (s,connection) = match ipc(op) {
+            Ok(s) => (s,"ready"),
+            Err(e) if op==Command::Status => {
+                let reason = match e.kind() {
+                    io::ErrorKind::NotConnected => "stopped",
+                    io::ErrorKind::PermissionDenied => "denied",
+                    _ if e.raw_os_error() == Some(1060) => "missing",
+                    _ => "unavailable",
+                };
+                (Snapshot { error:e.to_string(), ..Default::default() },reason)
+            }
             Err(e)=>return Err(e.to_string())
         };
         let (cpu,mem)=METER.lock().unwrap().read();
-        Ok(serde_json::json!({"service":s,"version":engine::VERSION,"cpu":cpu,"memory":mem,
+        Ok(serde_json::json!({"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
             "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
             "update":MESSAGE.lock().unwrap().clone()}))
     }).await.map_err(|e|e.to_string())?

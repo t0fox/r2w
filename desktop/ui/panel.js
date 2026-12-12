@@ -35,6 +35,7 @@ const ms=n=>n==null?'—':n+' мс';
 function render(data){
  const s=data.service,m=s.stats;
  put('version','v'+data.version);put('count',s.catalog.length||'');
+ if(data.connection&& !['ready','stopped'].includes(data.connection)){put('version','v'+data.version);put('service','Нет связи со службой');put('title','Статус недоступен');put('subtitle',data.connection==='denied'?'Нет доступа к службе R2W':'Не удалось получить данные');put('error',s.error);$('error').hidden=false;$('toggle').lastElementChild.textContent='Повторить';return}
  put('service',s.running?'Служба запущена':'Служба остановлена');$('service').classList.toggle('running',s.running);
  $('error').hidden=!s.error||(s.error==='Служба остановлена'&&!s.running);put('error',s.error);
  document.body.classList.toggle('on',s.enabled);
@@ -69,7 +70,7 @@ async function request(op='status'){
  try{state=await invoke('control',{op});render(state)}catch(e){toast(e)}
  finally{lock=false;$('toggle').disabled=!state}
 }
-$('toggle').onclick=()=>request(state.service.desired?'disable':'enable');
+$('toggle').onclick=()=>request(state.connection&& !['ready','stopped'].includes(state.connection)?'status':state.service.desired?'disable':'enable');
 for(const key of ['stop','probe'])$(key).onclick=()=>request(key);
 for(const key of ['dns','telegram'])$(key).onchange=()=>request(key+($(key).checked?'_on':'_off'));
 for(const key of ['autostart','updates'])$(key).onchange=async()=>{try{await invoke('preference',{name:key,on:$(key).checked})}catch(e){toast(e)}request()};
