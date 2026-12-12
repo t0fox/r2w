@@ -211,10 +211,10 @@ class ChangelogTests(unittest.TestCase):
             missing = commit("feat(dns): record **answers** <b>", "src/dns.rs")
             notes = ["Исправили переключатель панели.", "Добавили сообщение об ошибке."]
             commit("docs: add reviewed release note", ".changes/panel.json", json.dumps({
-                "commit": reviewed, "component": "Веб-панель", "notes": notes,
+                "commit": reviewed, "component": "Панель R2W", "notes": notes,
             }, ensure_ascii=False))
             commit("docs: add mismatched note", ".changes/invalid.json", json.dumps({
-                "commit": missing, "component": "Веб-панель", "notes": ["Обновили DNS."],
+                "commit": missing, "component": "Панель R2W", "notes": ["Обновили DNS."],
             }, ensure_ascii=False))
             head = git("rev-parse", "HEAD").strip()
             with patch.object(changelog, "report_fragment_error") as warning:

@@ -23,7 +23,7 @@ COMPONENTS = {
     "desktop": "Приложение Windows", "portable": "Установка и обновление",
     "voice": "Discovery и подключения",
     "discovery": "Discovery и подключения", "catalog": "Каталог стратегий",
-    "telegram": "Telegram", "tg": "Telegram", "meta": "Telegram", "panel": "Веб-панель", "ui": "Веб-панель",
+    "telegram": "Telegram", "tg": "Telegram", "meta": "Telegram", "panel": "Панель R2W", "ui": "Панель R2W",
     "keenetic": "Keenetic", "openwrt": "OpenWrt", "dns": "DNS",
     "datapath": "Обработка трафика", "engine": "Обработка трафика", "nfqueue": "Обработка трафика",
     "firewall": "Маршрутизация и firewall", "route": "Маршрутизация и firewall",

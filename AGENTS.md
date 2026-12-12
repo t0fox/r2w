@@ -116,7 +116,7 @@ Workflow автоматически собирает эти записи меж�
 | discovery, voice | Discovery и подключения |
 | catalog | Каталог стратегий |
 | telegram, tg, meta | Telegram |
-| panel, ui | Веб-панель |
+| panel, ui | Панель R2W |
 | keenetic | Keenetic |
 | openwrt | OpenWrt |
 | dns | DNS |
