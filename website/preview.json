@@ -1,12 +1,12 @@
 {
-  "tag": "v0.1.28-preview.1",
-  "commit": "78b132d692c8f0f3c45ac4ba5927de47abea077c",
-  "run": 49024036114,
+  "tag": "v0.1.29-preview.1",
+  "commit": "12e236922845a1457d1d57f9422956d7ea98e4e5",
+  "run": 49030701229,
   "sha256": {
-    "R2W.exe": "605b64b2c030d9839d87a5516a800c970d8dd64c88b2dda22dee1ef8ba349ada",
-    "R2W-Desktop-x64.exe": "42b98ac3c5f8be67c9600a9a9c27516cee327ad3c5ee29cca561575987180b5a",
-    "r2w-source.tar.xz": "64710f1bac4936f3768530ab215b815bd7e53dbc492497ddd67274ff8eff44df",
-    "SHA256SUMS": "a0692f28fd79cbfd77dfed0d6a421d93ce14248f9541024efb9f1953703f5ff7"
+    "R2W.exe": "83f960842dbdd7af02eb7310159fac3b55ed470a3dff40e9bd6d67aa4525b699",
+    "R2W-Desktop-x64.exe": "3c6ff1862083d7d183dd3328333d7297a2a04ca4daad9fb6450ad5a54c2fd1fd",
+    "r2w-source.tar.xz": "50fd19f59e8a513f7ed6dcd4cca0083de1cbf46238c67d756cdb5f60fc0c623d",
+    "SHA256SUMS": "1685998b95c3fad5cb93ad44d8490193dbcb38d8787a29094cae2ac1e1bb5f72"
   },
-  "notes": "Тестовая версия для Windows 11 x64. Выйдите из R2W через трей, замените R2W.exe и сохраните папку R2W.data.\n\n• Telegram через Cloudflare использует настроенные CFWorker, затем CFProxy. Прямой TCP при отказе можно запретить. Проверка охватывает DC203.\n• Исправлены русские надписи установщика.\n• В «Обходах» голосовые каналы и QUIC получили отдельные коробки. Для TCP учитываются наблюдаемые сбросы и отсутствие ответа. Можно оставить в таблице только цели выбранного плана.\n\nФайлы проверены по подписи GitHub Actions (Sigstore). Подписи издателя Authenticode у R2W.exe нет."
+  "notes": "Тестовая версия для Windows 11 x64. Выйдите из R2W через трей, замените R2W.exe и сохраните папку R2W.data.\n\n• Для медиа Telegram DC1–DC5 после CFWorker проверяется HTTP/2. Если он недоступен, остаётся CFProxy через WebSocket.\n• Движок сохраняет коробки и приметы соединений. В карточках видно, какие цели перепроверяются.\n\nФайлы проверены по подписи GitHub Actions (Sigstore). Подписи издателя Authenticode у R2W.exe нет."
 }
