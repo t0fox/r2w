@@ -1,4 +1,4 @@
-name: Check MSVC package on Windows
+name: Check Windows browser sessions
 on:
   push:
     paths: ['.github/workflows/diagnose.yml']
@@ -7,7 +7,7 @@ permissions:
 jobs:
   diagnose:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,18 +23,24 @@ jobs:
         run: |
           $bin = "dist/R2O-Desktop-x64.exe"
           if ((Get-FileHash $bin).Hash -ne "653ab5b2e438ea905efc604176de991fa6ed334c6f9dee57bb903f30a5097943") {throw "Invalid installer hash"}
-          7z x -y $bin -obuild
-          $dest = "target/x86_64-pc-windows-msvc/release"
-          New-Item -ItemType Directory -Force $dest | Out-Null
-          Copy-Item build/stage/*.exe $dest
-          Copy-Item build/stage/WinDivert* build
-          Copy-Item 'build/$PLUGINSDIR/MicrosoftEdgeWebview2Setup.exe' build
-          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
-          Write-Host "Testing the cross-compiled MSVC installer and real rollback"
-          ./tests/smoke.ps1 -WithDriver
+          python -m pip install --quiet playwright
+          if ($LASTEXITCODE) {throw 'playwright install'}
+          $setup = Start-Process $bin -ArgumentList /S -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode) {throw "Setup failed $($setup.ExitCode)"}
+          $root = "$env:ProgramFiles\R2O Desktop"
+          $svc = "$root\app\r2o-service.exe"
+          try {
+            & $svc --enable | Out-Null
+            & $svc --clear | Out-Null
+            python -X utf8 qa/windows_browser.py
+            if ($LASTEXITCODE) {throw 'browser measurement'}
+          } finally {
+            & $svc --disable | Out-Null
+            Start-Process "$root\Uninstall.exe" -ArgumentList /S -Wait
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-smoke
-          path: build/*.json
-          if-no-files-found: ignore
+          name: windows-browser
+          path: build/browser.json
+          if-no-files-found: warn
