@@ -113,7 +113,7 @@ openssl pkeyutl -verify -pubin -inkey desktop/release-public.pem -rawin -in dist
 
 ```powershell
 python qa/verify_portable.py build/portable/R2W.exe
-python qa/panel.py build/portable/R2W.exe
+python qa/panel.py build/portable/R2W.exe --scroll
 python qa/isolated_panel.py build/portable/R2W.exe
 ./qa/offline.ps1
 ./qa/panel-actions.ps1
@@ -121,6 +121,8 @@ python qa/isolated_panel.py build/portable/R2W.exe
 ./qa/portable-resources.ps1 -Previous build/ci22/R2W.exe -Current build/portable/R2W.exe
 ./qa/first-frame.ps1 -Previous build/ci22/R2W.exe -Current build/portable/R2W.exe
 ```
+
+Параметр `--scroll` добавляет к проверкам интерфейса замер прокрутки в интерактивном сеансе Windows. Тест открывает изолированные окна обзора, диагностики и Telegram, отправляет по 18 шагов колеса и измеряет паузы между изменениями изображения. Результат сохраняется в `build/scroll.json`. При сравнении сборок используйте одинаковый размер окна и масштаб Windows. Для автоматических снимков без замера уберите `--scroll`.
 
 Сразу после сборки `qa/verify_portable.py` сравнивает байты службы, WinDivert и лицензий внутри EXE с исходными файлами сборки. Отчёт сохраняется в `build/portable-embedded.json`. Скрипт `qa/panel.py` фотографирует десять разделов Slint в двух темах и трёх размерах, проверяет переход по плану, поиск, паузу и отмену очистки. В каталоге из 512 тестовых целей проверяются фильтр протокола, общие счётчики, перестановка и удаление раскрытой строки. Отчёт пишется в `build/slint-test.json`. Для сравнения CPU на паузе и при движении служит `-MeasureMotion`, результаты записываются в `build/motion.json`. Скрипт `qa/isolated_panel.py` запускает тот же EXE в одноразовом профиле [AppContainer без сетевых возможностей](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) и удаляет тестовый профиль. В CI ключ `-BlockInternet` дополнительно ограничивает исходящие соединения тестовой копии EXE на одноразовой ВМ. Тест нажатий рассчитан на обычный рабочий стол с окном 1180×780. Для сравнения нужна сборка 22. Проверки службы и реального IPC остаются в [tests/smoke.ps1](../tests/smoke.ps1).
 
