@@ -1,4 +1,5 @@
 //! WinDivert 2.2 NETWORK для x64. Не управляем драйвером через SCM.
+mod pacing;
 use engine::{Engine, PacketIo};
 use std::{
     io,
@@ -166,6 +167,7 @@ impl Worker {
                 .name(if sniff { "observe" } else { "divert" }.into())
                 .spawn(move || {
                     let mut buf = vec![0; 65575];
+                    let mut pending = None;
                     let mut tx = Sender {
                         h: handle as HANDLE,
                         address: Address::default(),
@@ -202,12 +204,21 @@ impl Worker {
                             .unwrap()
                             .process(packet, out, tx.address.interface, &mut tx);
                         if tx.paced {
-                            // Задержка действует только в отдельном потоке IP Discovery.
-                            // На это время освобождаем блокировку движка и основную очередь TCP и QUIC.
+                            // Возвращаем каждый запрос в свой срок. Ни очередь приёма,
+                            // ни блокировка движка не ждут интервала предыдущего клиента.
                             tx.paced = false;
-                            if !stop.load(Ordering::Acquire) {
-                                thread::sleep(std::time::Duration::from_millis(15));
+                            let at = std::time::Instant::now();
+                            if pending.is_none() {
+                                pending =
+                                    pacing::Queue::start(handle, stop.clone(), engine.clone()).ok();
                             }
+                            if pending
+                                .as_ref()
+                                .is_some_and(|q| q.schedule(at, tx.address, packet))
+                            {
+                                continue;
+                            }
+                            // Переполнение очереди или нехватка ресурсов не теряет оригинал.
                             if tx.send(packet).is_err() {
                                 engine.lock().unwrap().stats.local_errors += 1;
                             }
