@@ -357,19 +357,37 @@ def mirror():
         download_assets(current, directory, FILES)
         m = audit(directory)
         require(current["tag_name"] == m["release_id"], "Wrong release identity")
+        curl = ["curl", "--max-time", "90", "--fail", "--silent", "--show-error"]
+        # Pages propagates asynchronously. Check the bytes, including the feed
+        # used by the desktop client, before removing any older release.
+        for file in ("release.json", "latest/r2w.json", "latest/r2w.json.sig",
+                     "latest/"+EXE, "latest/"+SOURCE):
+            local = "r2w.json" if file == "release.json" else file.split("/")[-1]
+            for attempt in range(10):
+                try:
+                    data = command(*curl, f'{SITE}/{file}?v={m["release_id"]}-{attempt}')
+                    if data == (directory/local).read_bytes():
+                        break
+                except subprocess.CalledProcessError:
+                    pass
+                time.sleep(6)
+            else:
+                raise ValueError(f"Pages did not deliver the verified file {file}")
+        # Keep older installations on their original endpoint functional.
+        # The new page and updater never contact this optional mirror.
         headers = []
         for name, file in (("manifest","r2w.json"), ("signature","r2w.json.sig")):
             headers.extend(["-H","X-R2W-"+name+": "+base64.b64encode((directory/file).read_bytes()).decode()])
         packet = directory/"upload.bin"
         packet.write_bytes((directory/EXE).read_bytes()+(directory/SOURCE).read_bytes())
-        curl = ["curl", "--retry", "3", "--max-time", "180", "--fail", "--silent", "--show-error"]
-        require(command(*curl, *headers, "-H", "Content-Type: application/octet-stream",
-                        "--data-binary", "@"+str(packet), LEGACY_SITE+"/api/publish") == b"OK",
-                "Site did not accept the signed release")
-        for file in ("r2w.json", "r2w.json.sig", EXE, SOURCE):
-            require(command(*curl, LEGACY_SITE+"/latest/"+file) == (directory/file).read_bytes(),
-                    f"Public download differs: {file}")
-        require(json.loads(command(*curl, LEGACY_SITE+"/api/release")) == m, "Page is not current")
+        try:
+            require(command(*curl, *headers, "-H", "Content-Type: application/octet-stream",
+                            "--data-binary", "@"+str(packet), LEGACY_SITE+"/api/publish") == b"OK",
+                    "Legacy mirror rejected the release")
+            require(command(*curl, LEGACY_SITE+"/latest/r2w.json") == (directory/"r2w.json").read_bytes(),
+                    "Legacy manifest mismatch")
+        except (ValueError, subprocess.CalledProcessError):
+            print("::warning::Older clients may need a manual upgrade from GitHub Releases")
         OUT.mkdir(exist_ok=True, parents=True)
         for file in FILES:
             shutil.copyfile(directory/file, OUT/file)
