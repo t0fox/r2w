@@ -23,7 +23,7 @@ try {
     $p = Start-Process $gui -PassThru
     Start-Sleep 8
     $p.Refresh()
-    if ($p.HasExited -or !$p.MainWindowHandle) {throw 'main window missing'}
+    if ($p.HasExited -or !$p.MainWindowHandle -or $p.MainWindowTitle -ne 'R2O Desktop') {throw 'main window missing'}
     $children = @(Get-CimInstance Win32_Process)
     $ids = @($p.Id)
     foreach ($n in 1..5) {
@@ -44,11 +44,24 @@ try {
     if (!$p.CloseMainWindow()) {throw 'Close failed'}
     Start-Sleep 3
     $p.Refresh()
-    if ($p.HasExited -or $p.MainWindowHandle -or !(Read-ServiceSnapshot).running) {throw 'tray lifecycle'}
+    # The single-instance plugin keeps its own message window when WebView2 closes.
+    if ($p.HasExited -or $p.MainWindowTitle -eq 'R2O Desktop' -or !(Read-ServiceSnapshot).running) {throw 'tray lifecycle'}
     if ($WithDriver) {
-        & $svc --enable
+        $p.Refresh()
+        $measure.trayWorkingSet = $p.WorkingSet64
+        $measure.trayWebViewProcesses = @(Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'msedgewebview2').Count
+        & $svc --enable | Out-Null
         if (!(Read-ServiceSnapshot).enabled) {throw 'WinDivert'}
+        $idle = Get-Process r2o-service
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        $idleTime = $idle.CPU
+        Start-Sleep 5
+        $measure.serviceEnabledIdlePercent = 100*((Get-Process r2o-service).CPU-$idleTime)/($t.Elapsed.TotalSeconds*[Environment]::ProcessorCount)
+        $measure | ConvertTo-Json -Depth 4 | Set-Content build/measurements.json
         & ./tests/measure.ps1
+        $after = Read-ServiceSnapshot
+        if ($after.stats.local_errors -or !$after.stats.packets) {throw 'Packet path failed'}
+
         & $svc --telegram-on | Out-Null
         for ($i=0; $i -lt 30 -and (Read-ServiceSnapshot).telegram_status -notlike 'SOCKS5*'; $i++) { Start-Sleep -Milliseconds 250 }
         $status = (Read-ServiceSnapshot).telegram_status
@@ -85,7 +98,8 @@ try {
     & $svc --stop | Out-Null
     (Get-Service R2ODesktop).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))
 } finally {
-    Invoke-Setup "$base\Uninstall.exe"
+    $removed = Start-Process "$base\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+    if ($removed.ExitCode) {throw "Uninstall failed $($removed.ExitCode)"}
 }
 Start-Sleep 3
 if (Get-Service R2ODesktop -ErrorAction SilentlyContinue) {throw 'Leftover service'}

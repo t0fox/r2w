@@ -82,6 +82,26 @@ FunctionEnd
   Sleep 600
 !macroend
 
+; A loaded SYS may stay mapped until reboot. Never register a delayed
+; deletion against an active slot that a later setup may reuse.
+!macro Retire Folder
+  ${If} ${FileExists} "$INSTDIR\${Folder}\*.*"
+    ClearErrors
+    GetTempFileName $2 "$INSTDIR"
+    ${IfNot} ${Errors}
+      Delete "$2"
+      ClearErrors
+      Rename "$INSTDIR\${Folder}" "$2"
+      ${IfNot} ${Errors}
+        RMDir /r /REBOOTOK "$2"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; If moving the folder was impossible, do not schedule deletes against
+  ; the reusable name. An occupied slot makes the next rename fail safely.
+  RMDir /r "$INSTDIR\${Folder}"
+!macroend
+
 Section
   ; Prevent /D= from redirecting a privileged service into a writable folder.
   StrCpy $INSTDIR "$PROGRAMFILES64\R2O Desktop"
@@ -111,7 +131,8 @@ Section
   IfFileExists "$INSTDIR\previous\r2o-service.exe" 0 haveApp
   Rename "$INSTDIR\previous" "$INSTDIR\app"
   haveApp:
-  RMDir /r "$INSTDIR\stage"
+  !insertmacro Retire stage
+  IfFileExists "$INSTDIR\stage\*.*" error
   ClearErrors
   SetOutPath "$INSTDIR\stage"
   File "${BIN}\r2o-service.exe"
@@ -134,10 +155,12 @@ Section
   StrCpy $StageCode 40
   StrCpy $Failure "Не удалось остановить прежнюю версию. Закройте R2O и повторите установку."
   !insertmacro Stop error
-  RMDir /r "$INSTDIR\previous"
+  StrCpy $StageCode 41
+  !insertmacro Retire previous
   ClearErrors
   Rename "$INSTDIR\app" "$INSTDIR\previous"
   IfErrors resume
+  StrCpy $StageCode 42
   IfFileExists "$INSTDIR\previous\state.json" 0 activate
   ClearErrors
   CopyFiles /SILENT "$INSTDIR\previous\state.json" "$INSTDIR\stage"
@@ -179,7 +202,7 @@ Section
   WriteRegDWORD HKLM "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNKEY}" "NoRepair" 1
   IfErrors rollback
-  RMDir /r /REBOOTOK "$INSTDIR\previous"
+  !insertmacro Retire previous
   IfSilent done
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\app\r2o-desktop.exe"'
   Goto done
@@ -204,7 +227,7 @@ Section
   ${EndIf}
   error:
   SetOutPath "$TEMP"
-  RMDir /r "$INSTDIR\stage"
+  !insertmacro Retire stage
   MessageBox MB_ICONSTOP "$Failure" /SD IDOK
   SetErrorLevel $StageCode
   Abort
@@ -219,10 +242,11 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "R2O Desktop"
   DeleteRegKey HKCU "Software\R2O Desktop"
   DeleteRegKey HKLM "${UNKEY}"
-  RMDir /r /REBOOTOK "$INSTDIR\app"
-  RMDir /r /REBOOTOK "$INSTDIR\previous"
-  RMDir /r /REBOOTOK "$INSTDIR\stage"
+  !insertmacro Retire app
+  !insertmacro Retire previous
+  !insertmacro Retire stage
   Delete /REBOOTOK "$INSTDIR\Uninstall.exe"
+  SetOutPath "$TEMP"
   RMDir /REBOOTOK "$INSTDIR"
   Goto unDone
   unFail:
