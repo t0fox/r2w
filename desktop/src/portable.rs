@@ -209,6 +209,7 @@ impl Session {
                 enabled: false,
                 meta_enabled: s.meta_enabled,
                 telegram: s.telegram,
+                telegram_cf: s.telegram_cf,
                 meta_disabled: s.meta_disabled,
                 catalog: engine::Catalog {
                     rows: s.catalog.clone(),
@@ -235,6 +236,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     let mut c = disk()?.load()?;
     match op {
         Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op),
+        Command::TelegramCf(enabled) => c.telegram_cf = enabled,
         Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
         Command::Clear => c.catalog.clear(),
         Command::Status
@@ -255,6 +257,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         version: VERSION.into(),
         meta_enabled: c.meta_enabled,
         telegram: c.telegram,
+        telegram_cf: c.telegram_cf,
         meta_disabled: c.meta_disabled,
         experience: if matches!(op, Command::Overview | Command::Monitor) {
             Vec::new()

@@ -1,3 +1,6 @@
+pub(crate) mod policy;
+mod response;
+use policy::Policy;
 use std::{
     sync::{Arc, Mutex},
     thread,
@@ -8,6 +11,9 @@ use tokio::sync::oneshot;
 pub struct Telegram {
     pub state: Arc<Mutex<String>>,
     pub report: crate::tg_check::Results,
+    pub cf: bool,
+    pub policy: Arc<Policy>,
+    started: std::time::Instant,
     requests: tokio::sync::mpsc::Sender<Arc<Vec<String>>>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -27,7 +33,7 @@ impl Telegram {
                 .flat_map(|dc| {
                     [false, true]
                         .into_iter()
-                        .flat_map(move |media| tg_ws_proxy_rs::ws_client::ws_domains(dc, media))
+                        .flat_map(move |media| self.policy.names(dc, media))
                 })
                 .collect::<Vec<_>>(),
         );
@@ -46,15 +52,28 @@ impl Telegram {
             }
         }
     }
-    pub fn start() -> Self {
+    pub fn needs_restart(&self, cf: bool) -> bool {
+        cf != self.cf
+            || (self
+                .worker
+                .as_ref()
+                .is_some_and(thread::JoinHandle::is_finished)
+                && self.started.elapsed() >= Duration::from_secs(15))
+    }
+    pub fn start(cf: bool) -> Self {
         let report = crate::tg_check::Results::default();
         let data = report.clone();
         let (requests, jobs) = tokio::sync::mpsc::channel(1);
         let state = Arc::new(Mutex::new("Запуск…".into()));
         let status = state.clone();
         let (stop, rx) = oneshot::channel();
+        let mut cfg = Config::embedded_defaults().with_defaults();
+        let policy = Arc::new(Policy::new(&cfg, cf));
+        let activity = policy.activity.clone();
+        cfg.router = Some(policy.clone());
+        // Выбор адреса выполняет Policy. Внутренний пул сервера при этом не используется.
+        cfg.pool_size = 0;
         let worker = thread::spawn(move || {
-            let mut cfg = Config::embedded_defaults();
             cfg.host = Some("127.0.0.1".into());
             cfg.port = 0;
             cfg.socks_enabled = true;
@@ -74,9 +93,9 @@ impl Telegram {
                     return;
                 }
             };
-            rt.spawn(crate::tg_check::listen(jobs, data));
+            rt.spawn(crate::tg_check::listen(jobs, data, activity));
             let r = rt.block_on(server::run_with_listen(
-                cfg.with_defaults(),
+                cfg,
                 async {
                     let _ = rx.await;
                 },
@@ -93,6 +112,9 @@ impl Telegram {
         });
         Self {
             report,
+            cf,
+            policy,
+            started: std::time::Instant::now(),
             requests,
             state,
             stop: Some(stop),

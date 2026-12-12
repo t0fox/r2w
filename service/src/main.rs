@@ -169,11 +169,12 @@ impl Service {
         }
     }
     fn reconcile(&mut self, force: bool) {
-        let (desired, telegram, meta) = {
+        let (desired, telegram, cf, meta) = {
             let e = self.engine.lock().unwrap();
             (
                 e.config.enabled && !self.sleeping,
                 e.config.telegram,
+                e.config.telegram_cf,
                 e.config.meta_enabled,
             )
         };
@@ -202,8 +203,9 @@ impl Service {
             }
         }
         if self.backend.is_some() && telegram {
-            if self.tg.is_none() {
-                self.tg = Some(telegram::Telegram::start())
+            if self.tg.as_ref().is_none_or(|tg| tg.needs_restart(cf)) {
+                self.tg.take();
+                self.tg = Some(telegram::Telegram::start(cf))
             }
         } else {
             self.tg.take();
@@ -239,6 +241,7 @@ impl Service {
                     | Command::MetaOff
                     | Command::MetaProduct(..)
                     | Command::MetaCheck => e.meta_config(cmd),
+                    Command::TelegramCf(enabled) => e.config.telegram_cf = enabled,
                     Command::TelegramOn | Command::TelegramOff => {
                         e.config.telegram = cmd == Command::TelegramOn
                     }
@@ -303,6 +306,12 @@ impl Service {
             meta_disabled: e.config.meta_disabled,
             protection: e.protection(),
             telegram: e.config.telegram,
+            telegram_cf: e.config.telegram_cf,
+            telegram_activity: self
+                .tg
+                .as_ref()
+                .map(|tg| tg.policy.activity.stats.lock().unwrap().clone())
+                .unwrap_or_default(),
             dc_checks: if brief {
                 Vec::new()
             } else {

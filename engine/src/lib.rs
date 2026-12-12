@@ -54,6 +54,7 @@ pub enum Command {
     MetaProduct(u8, bool),
     MetaCheck,
     TelegramCheck,
+    TelegramCf(bool),
     TelegramOn,
     TelegramOff,
 }
@@ -66,6 +67,8 @@ pub struct Config {
     #[serde(default)]
     pub meta_enabled: bool,
     pub telegram: bool,
+    #[serde(default)]
+    pub telegram_cf: bool,
     #[serde(default)]
     pub meta_disabled: u8,
 }
@@ -115,6 +118,20 @@ pub struct Stats {
     pub warm_ms: Option<u64>,
     pub cold_ms: Option<u64>,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramActivity {
+    pub active: usize,
+    pub confirmed: usize,
+    pub media: usize,
+    pub tcp: usize,
+    pub sent: u64,
+    pub received: u64,
+    pub stalls: u64,
+    pub failures: u64,
+    pub last_error: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DcCheck {
     pub dc: u8,
@@ -152,8 +169,12 @@ pub struct Snapshot {
     pub meta_enabled: bool,
     pub telegram: bool,
     #[serde(default)]
+    pub telegram_cf: bool,
+    #[serde(default)]
     pub meta_disabled: u8,
     pub telegram_status: String,
+    #[serde(default)]
+    pub telegram_activity: TelegramActivity,
     #[serde(default)]
     pub dc_checks: Vec<DcCheck>,
     #[serde(default)]

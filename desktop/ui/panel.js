@@ -177,7 +177,7 @@ function show(id, first = false) {
   put('screen-title', next.dataset.title);
   window.scrollTo(0, 0);
   if (state) renderPage();
-  if (!first && ['live', 'logs', 'diagnostics', 'boxes'].includes(id) && old !== item)
+  if (!first && ['live', 'logs', 'diagnostics', 'boxes', 'telegram'].includes(id) && old !== item)
     request(id === 'boxes' ? 'status' : 'monitor');
   if (!motion() || (!first && old === item)) return;
   fx.enter(next);
@@ -629,9 +629,9 @@ function overview() {
   memoryPanel();
   const values = totals.values;
   [...$('shortcuts').children].forEach((a, i) => count(a.querySelector('b'), ready ? values[i] : null));
-  const tg = s.telegram_status?.startsWith('SOCKS5 ·');
+  const tg = tgReady(), connected = tg && s.telegram_activity?.confirmed > 0;
   const names = [
-    tg ? 'Порт 11443' : s.telegram ? 'Ожидание' : 'Выключен',
+    connected ? 'Подключён' : tg ? 'Порт 11443' : s.telegram ? 'Ожидание' : 'Выключен',
     s.enabled ? voiceTitle(m) : 'Ожидание',
     s.meta_enabled ? (s.enabled ? 'Проверено · ' + num(verified()) : 'Ожидание') : 'Выключен',
   ];
@@ -639,7 +639,7 @@ function overview() {
     put(a.querySelector('small'), ready ? names[i] : 'Нет данных');
     a.querySelector('.lamp').dataset.tone =
       ready &&
-      [tg, s.enabled && [2, 3].includes(m.voice_stage), s.enabled && s.meta_enabled && verified() > 0][i]
+      [connected, s.enabled && m.voice_stage === 3, s.enabled && s.meta_enabled && verified() > 0][i]
         ? 'ok'
         : 'idle';
   });
@@ -990,10 +990,16 @@ function route(id, names, active) {
     });
 }
 const tgReady = () => !!service.telegram_status?.startsWith('SOCKS5 ·');
-function adapters() {
+function telegramPanel() {
   const s = service;
+  $('telegram-cf').checked = !!s.telegram_cf;
+  $('telegram-cf').disabled = !ready;
   $('telegram-on').checked = !!s.telegram;
   $('telegram-on').disabled = !ready;
+  telegramDetails(s);
+}
+function protectorPanel() {
+  const s = service;
   $('meta-on').checked = !!s.meta_enabled;
   $('meta-on').disabled = !ready;
   const active = ready && s.enabled && s.meta_enabled;
@@ -1019,6 +1025,9 @@ function adapters() {
     );
   });
   rows('meta-details', metaRows());
+}
+function voicePanel() {
+  const s = service;
   const m = stats,
     stage = s.enabled ? m.voice_stage || 0 : 0;
   put('voice-state', !ready ? 'Нет данных' : !s.enabled ? 'Обработка выключена' : voiceTitle(m));
@@ -1066,11 +1075,15 @@ function adapters() {
     ['RTP · входящие / исходящие', num(m.voice_in) + ' / ' + num(m.voice_out)],
     ['Подтверждённые сеансы', num(m.voice)],
   ]);
-  const tg = tgReady();
+}
+function telegramDetails(s) {
+  const tg = tgReady(), a = s.telegram_activity || {}, connected = tg && a.confirmed > 0;
   put(
     'telegram-status',
     !ready
       ? 'Нет данных службы'
+      : connected ? 'Подключён · получен ответ MTProto'
+      : tg ? 'Локальный прокси · нет подтверждённых сеансов'
       : s.telegram_status || (s.telegram ? 'Ожидание запуска обработки' : 'Прокси выключен'),
   );
   $('copy-tg').disabled = !tg;
@@ -1082,7 +1095,7 @@ function adapters() {
 
       ['datapath', 'Сеть'],
     ],
-    tg,
+    connected,
   );
   const checks = s.dc_checks || [];
   const waiting = checks.filter(c=>c.stage === 'pending').length;
@@ -1090,6 +1103,12 @@ function adapters() {
   put('dc-check', waiting ? 'Проверяем · ' + (10-waiting) + '/10' : 'Проверить DC1–DC5');
   rows('telegram-details', [
     ['Локальный порт', tg ? 'Открыт' : '—'],
+    ['Активные сеансы · из них медиа', num(a.active || 0) + ' / ' + num(a.media || 0)],
+    ['С ответом MTProto по WSS', num(a.confirmed || 0)],
+    ['Прямой TCP · без проверки MTProto', num(a.tcp || 0)],
+    ['Отправлено / получено', mb(a.sent || 0) + ' / ' + mb(a.received || 0)],
+    ['Ошибки маршрутов · из них зависаний', num(a.failures || 0) + ' / ' + num(a.stalls || 0)],
+    ['Последняя ошибка', a.last_error || '—'],
     ['Подтверждено MTProto', checks.length ? checks.filter(c=>c.stage==='ok').length + ' из 10' : 'Нет измерений'],
   ]);
   const table = $('dc-results');
@@ -1308,7 +1327,9 @@ function renderPage() {
         state.portable && !service.running ? 'Ожидание запуска' : ready ? 'Подключён' : 'Недоступен',
       ],
     ]);
-  } else adapters();
+  } else if (screen === 'voice') voicePanel();
+  else if (screen === 'telegram') telegramPanel();
+  else if (screen === 'protector') protectorPanel();
 }
 const help = {
   missing: 'Установите службу с помощью установщика R2W.',
@@ -1402,7 +1423,7 @@ function render(data) {
   put('rail-version', 'R2W   v' + data.version);
   put('nav-boxes', ready && registry.length ? registry.length : '');
   put('nav-live', stats.active || '');
-  put('nav-telegram', tgReady() ? 'ON' : '');
+  put('nav-telegram', tgReady() ? (service.telegram_activity?.confirmed ? 'ON' : 'Лок.') : '');
   put(
     document.querySelector('.mast-state-text'),
     data.portable
@@ -1503,6 +1524,7 @@ $('stop').onclick = () =>
 $('probe').onclick = () => request('probe');
 $('refresh').onclick = () => request();
 $('dc-check').onclick = () => request('telegram_check');
+$('telegram-cf').onchange = () => request({ telegram_cf: $('telegram-cf').checked });
 $('telegram-on').onchange = () => request($('telegram-on').checked ? 'telegram_on' : 'telegram_off');
 $('meta-on').onchange = () => request($('meta-on').checked ? 'meta_on' : 'meta_off');
 $('meta-check').onclick = () => request('meta_check');

@@ -14,7 +14,7 @@ use tg_ws_proxy_rs::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::TcpSocket,
     sync::mpsc,
 };
 
@@ -46,11 +46,19 @@ fn validate(data: &[u8], nonce: [u8; 16]) -> bool {
     (1..=64).contains(&count) && data.len() == vector + 8 + 8 * count
 }
 
-async fn exchange(dc: u8, media: bool) -> io::Result<bool> {
+async fn exchange(
+    dc: u8,
+    media: bool,
+    activity: &crate::telegram::policy::Activity,
+) -> io::Result<bool> {
     let dst = config::default_dc_ip(u32::from(dc))
         .and_then(|v| v.parse::<Ipv4Addr>().ok())
         .ok_or(io::ErrorKind::InvalidInput)?;
-    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, 11443)).await?;
+    let client = TcpSocket::new_v4()?;
+    client.bind((Ipv4Addr::LOCALHOST, 0).into())?;
+    // Отмечаем точный локальный сокет до начала соединения. Отмена снимает отметку.
+    let _probe = activity.probe(client.local_addr()?);
+    let mut socket = client.connect((Ipv4Addr::LOCALHOST, 11443).into()).await?;
     socket.write_all(&[5, 1, 0]).await?;
     let mut method = [0; 2];
     socket.read_exact(&mut method).await?;
@@ -97,14 +105,20 @@ async fn exchange(dc: u8, media: bool) -> io::Result<bool> {
     Ok(validate(&data, nonce))
 }
 
-pub async fn listen(mut work: mpsc::Receiver<std::sync::Arc<Vec<String>>>, report: Results) {
+pub async fn listen(
+    mut work: mpsc::Receiver<std::sync::Arc<Vec<String>>>,
+    report: Results,
+    activity: Arc<crate::telegram::policy::Activity>,
+) {
+    let activity = activity.as_ref();
     while let Some(_scope) = work.recv().await {
         // Одна пара на каждый DC. Остановка сервера отменяет незавершённые проверки.
         for dc in 1..=5 {
             let one = |media| async move {
                 let started = Instant::now();
                 let result =
-                    tokio::time::timeout(Duration::from_secs(8), exchange(dc, media)).await;
+                    tokio::time::timeout(Duration::from_secs(8), exchange(dc, media, activity))
+                        .await;
                 DcCheck {
                     dc,
                     media,
