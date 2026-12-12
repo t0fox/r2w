@@ -102,6 +102,17 @@ class Downloads(unittest.TestCase):
         self.assertFalse((self.out / "latest").exists())
         self.assertEqual(json.loads((self.out / "release.json").read_bytes())["channel"], "preview")
 
+    def test_latest_advances_when_previous_preview_is_already_public(self):
+        previous = dict(self.item, id=44, tag_name="v0.1.20-preview.1", prerelease=False)
+        self.item["prerelease"] = False
+        self.latest.return_value = [[self.item, previous]], None
+        with patch.object(p.r, "confirm_head"), \
+                patch.object(p.r, "api", side_effect=[previous, self.item, self.item]) as api:
+            p.mark_latest("45")
+            self.assertEqual(api.call_args_list[1].args, (
+                "releases/45", "--method", "PATCH", "-F", "prerelease=false", "-f", "make_latest=true"))
+            api.assert_called_with("releases/latest")
+
     def test_github_latest_skips_signed_channel(self):
         self.latest.return_value = [[self.item]], dict(tag_name="stable")
         with patch.object(p.r, "confirm_head"), patch.object(p.r, "api") as api:
