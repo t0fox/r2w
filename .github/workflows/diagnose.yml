@@ -1,0 +1,44 @@
+name: Check service startup on Windows
+on:
+  push:
+    paths: ['.github/workflows/diagnose.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: R2O-Desktop-x64
+          github-token: ${{ github.token }}
+          run-id: 48960636000
+      - shell: pwsh
+        run: |
+          $bin = 'R2O-Desktop-x64.exe'
+          if ((Get-FileHash $bin).Hash -ne 'ad492543cc6e960b396332bc945a9b2ec3db6c1f55651dcc59f9c8edc29228a1') {throw 'archive hash'}
+          7z x -y $bin "-o$env:ProgramFiles\R2O-Check"
+          $svc = "$env:ProgramFiles\R2O-Check\stage\r2o-service.exe"
+          & $svc --self-test
+          sc.exe create R2ODesktop binPath= "`"$svc`"" start= auto
+          try {
+            sc.exe sdset R2ODesktop "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRP;;;IU)"
+            sc.exe start R2ODesktop
+            Start-Sleep 2
+            sc.exe queryex R2ODesktop
+            & $svc --status
+            & $svc --status
+            $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'R2O.Desktop.v1', [IO.Pipes.PipeDirection]::InOut)
+            $pipe.Connect(3000)
+            $bytes = [Text.Encoding]::ASCII.GetBytes("`"status`"`n")
+            $pipe.Write($bytes,0,$bytes.Length)
+            $reader = [IO.StreamReader]::new($pipe)
+            $reply = $reader.ReadLineAsync()
+            if ($reply.Wait(3000)) {Write-Host $reply.Result}
+            $pipe.Dispose()
+          } finally {
+            sc.exe stop R2ODesktop
+            sc.exe delete R2ODesktop
+          }
