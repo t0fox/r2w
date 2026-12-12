@@ -20,6 +20,9 @@ function Read-ServiceSnapshot {
 Invoke-Setup (Resolve-Path 'dist/R2O-Desktop-x64.exe')
 try {
     if (!(Read-ServiceSnapshot).running -or (Read-ServiceSnapshot).enabled) {throw 'initial state'}
+    $expected = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
+    $registered = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2ODesktop').DisplayVersion
+    if ((Read-ServiceSnapshot).version -ne $expected -or $registered -ne $expected) { throw 'Installed version mismatch' }
     $p = Start-Process $gui -PassThru
     Start-Sleep 8
     $p.Refresh()

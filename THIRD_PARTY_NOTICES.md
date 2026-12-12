@@ -30,3 +30,9 @@ https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD
 
 Corresponding desktop source https://github.com/t0fox/r2w . When distributing
 binaries outside the development team, provide the matching source to recipients.
+
+Release workflow, release note validation, changelog, retention helpers and
+associated tests adapted from t0fox/r2o, GNU AGPL v3 only, as of
+https://github.com/t0fox/r2o/tree/0306f634862ad758a7191d7a0c95fc40a501a5ea
+on 2026-12-12. Windows version stamping, artifact format and download site
+integration are maintained here.

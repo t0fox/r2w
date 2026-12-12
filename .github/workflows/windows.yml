@@ -7,31 +7,37 @@ on:
         description: Run Chrome and crash-recovery checks on separate VMs
         default: false
   push:
-    paths:
-      - '**.rs'
-      - '**.toml'
-      - Cargo.lock
-      - desktop/ui/**
-      - desktop/tauri.conf.json
-      - packaging/**
-      - tests/**
+    branches: [main]
+    paths-ignore: ['docs/**', 'README.md', '.changes/**', '.github/workflows/release.yml', 'scripts/**', 'qa/**', 'website/**']
 permissions:
   contents: read
 jobs:
   release:
+    outputs:
+      binary: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      PYTHONUTF8: '1'
+      R2W_FEED: ${{ vars.R2W_FEED || 'https://r2o-desktop.generousgleam8.chatgpt.site/latest' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
           key: full-workspace-v1
+      - name: Stamp the same Windows version in all components
+        run: |
+          python -B scripts/release_notes.py check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B packaging/version.py "$env:GITHUB_RUN_NUMBER"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test engine and updater
         run: |
           cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-engine -p r2o-desktop
@@ -40,15 +46,17 @@ jobs:
         run: ./packaging/build.ps1
       - name: Install, check IPC, update and remove
         run: ./tests/smoke.ps1 -WithDriver
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
         with:
-          name: R2O-Desktop-x64
+          name: r2w-bin-${{ github.sha }}-x64-a${{ github.run_attempt }}
+          retention-days: 30
           path: dist/*
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: windows-smoke
+          name: windows-smoke-a${{ github.run_attempt }}
           path: build/*.json
           if-no-files-found: ignore
 
@@ -58,12 +66,14 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: R2O-Desktop-x64
+          artifact-ids: ${{ needs.release.outputs.binary }}
+          merge-multiple: true
+          digest-mismatch: error
           path: dist
       - run: ./qa/recovery.ps1
 
@@ -73,12 +83,14 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: R2O-Desktop-x64
+          artifact-ids: ${{ needs.release.outputs.binary }}
+          merge-multiple: true
+          digest-mismatch: error
           path: dist
       - name: Visit public pages in fresh Chrome sessions
         shell: pwsh
@@ -100,7 +112,7 @@ jobs:
             & $svc --disable | Out-Null
             Start-Process "$root\Uninstall.exe" -ArgumentList /S -Wait
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: windows-browser

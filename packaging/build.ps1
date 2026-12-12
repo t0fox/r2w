@@ -32,3 +32,17 @@ $hash = (Get-FileHash dist/R2O-Desktop-x64.exe).Hash.ToLowerInvariant()
 $version = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
 $manifest = [ordered]@{product='io.github.t0fox.r2w'; target='x86_64-pc-windows-msvc'; version=$version; sha256=$hash}
 [IO.File]::WriteAllText((Join-Path $PWD 'dist/r2w.json'), ($manifest | ConvertTo-Json -Compress))
+
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $metadata = [ordered]@{
+        sha=$env:GITHUB_SHA
+        run_id=[long]$env:GITHUB_RUN_ID
+        run_number=[int]$env:GITHUB_RUN_NUMBER
+        attempt=[int]$env:GITHUB_RUN_ATTEMPT
+        repo=$env:GITHUB_REPOSITORY
+        feed=$env:R2W_FEED
+        version=$version
+        sha256=$hash
+    }
+    [IO.File]::WriteAllText((Join-Path $PWD 'dist/build-info.json'), ($metadata | ConvertTo-Json -Compress))
+}
