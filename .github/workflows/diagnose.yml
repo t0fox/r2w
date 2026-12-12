@@ -30,6 +30,39 @@ jobs:
             sc.exe queryex R2ODesktop
             & $svc --status
             & $svc --status
+          @'
+            use std::{io::{Read,Write}, time::*,thread::sleep,os::windows::{fs::OpenOptionsExt,io::AsRawHandle}};
+            type H = *mut std::ffi::c_void;
+            unsafe extern "system" {
+                fn GetNamedPipeServerProcessId(pipe:H, pid:*mut u32)->i32;
+                fn PeekNamedPipe(pipe:H,buf:H,len:u32,n:*mut u32,bytes:*mut u32,rest:*mut u32)->i32;
+            }
+            fn run(access:u32,poll:bool) {
+              let mut pid=0;
+              let t = Instant::now();
+              for _ in 0..50 {
+                let mut f=match std::fs::OpenOptions::new().access_mode(access).security_qos_flags(0x10000).open(r"\\.\pipe\R2O.Desktop.v1") {
+                  Ok(f)=>f,Err(e)=>{if e.raw_os_error()!=Some(231){println!("Open {e}");}sleep(Duration::from_millis(10));continue}
+                };
+                unsafe{ if GetNamedPipeServerProcessId(f.as_raw_handle(),&mut pid)==0{println!("PID {}",std::io::Error::last_os_error());return}}
+                if let Err(e)=f.write_all(b"\"status\"\n"){println!("write {e}");return}
+                if poll {
+                   loop{
+                    let mut bytes=0;
+                    unsafe{ if PeekNamedPipe(f.as_raw_handle(),std::ptr::null_mut(),0,std::ptr::null_mut(),&mut bytes,std::ptr::null_mut())==0{println!("Peek {} {:?}",std::io::Error::last_os_error(),t.elapsed());return}}
+                    if bytes>0 {break}
+                    sleep(Duration::from_millis(10));
+                    if t.elapsed()>Duration::from_secs(2) {println!("timeout");return}
+                   }
+                }
+                let mut b=[0;2000];
+                println!("read {:?} {:?}",f.read(&mut b),t.elapsed());let _=f.write_all(b"!");return;
+              }
+            }
+            fn main(){ for a in [0x100003,0x100083,0xc0000000,0x12019b] {for p in [true,false]{println!("access {a:x} poll {p}");run(a,p);sleep(Duration::from_millis(120));}}}
+          '@ | Set-Content probe.rs
+            rustc --edition 2024 probe.rs
+            ./probe.exe
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'R2O.Desktop.v1', [IO.Pipes.PipeDirection]::InOut)
             $pipe.Connect(3000)
             $bytes = [Text.Encoding]::ASCII.GetBytes("`"status`"`n")
