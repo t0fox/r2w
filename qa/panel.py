@@ -28,6 +28,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  if(op==='stop'){test.enabled=false;test.connection='stopped'}
  if(op==='clear')test.empty=true;
  if(op==='telegram_check')test.checked=true;
+ if(op?.telegram_cf!==undefined)test.cf=op.telegram_cf;
  for(const k of ['meta','telegram'])if(op===k+'_on'||op===k+'_off')test[k]=op===k+'_on';
  if(op?.meta_product)test.disabled=1<<op.meta_product[0];
  if(key==='export')return 'report.json';
@@ -42,7 +43,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  experience:!brief&&filled?catalog.map(r=>({...r,average_ms:r.ms,successes:4,rejected_at:0})):[],
  dc_checks:test.checked?Array.from({length:10},(_,i)=>({dc:Math.floor(i/2)+1,media:!!(i%2),stage:i===3?'timeout':'ok',ms:65+i})):[],
  catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
- log:['1773999890  Обработка отключена'],memory:portable&&!enabled?0:18700000,cpu:.2,meta_enabled:test.meta,meta_disabled:test.disabled||0,protection:Array.from({length:7},(_,i)=>({seen:1,verified:i===4?0:1,failed:0,checking:i===4})),telegram:test.telegram,
+ log:['1773999890  Обработка отключена'],memory:portable&&!enabled?0:18700000,cpu:.2,meta_enabled:test.meta,meta_disabled:test.disabled||0,protection:Array.from({length:7},(_,i)=>({seen:1,verified:i===4?0:1,failed:0,checking:i===4})),telegram:test.telegram,telegram_cf:!!test.cf,telegram_activity:{active:test.active||0,confirmed:test.confirmed||0},
  telegram_status:enabled&&test.telegram?'SOCKS5 · 127.0.0.1:11443':'',
  error:test.connection==='denied'?'Отказано в доступе. (os error 5)':''}};
 }}};
@@ -199,6 +200,13 @@ with sync_playwright() as pw:
     click("#refresh")
     click("#export")
     go("telegram")
+    assert "нет подтверждённых" in page.inner_text("#telegram-status")
+    click("#telegram-cf")
+    assert page.evaluate('test.cf')
+    page.evaluate("test.active=1;test.confirmed=1;request()")
+    assert "получен ответ" in page.inner_text("#telegram-status")
+    page.evaluate("test.active=0;test.confirmed=0;request()")
+    assert "нет подтверждённых" in page.inner_text("#telegram-status")
     click("#dc-check")
     assert page.locator("#dc-results tr").count()==5
     assert "Тайм-аут" in page.inner_text("#dc-results")

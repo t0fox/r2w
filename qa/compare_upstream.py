@@ -71,8 +71,12 @@ for font in ("manrope", "plexmono", "plexmono-semibold", "unbounded"):
     for subset in ("latin", "cyrillic"):
         name = f"fonts/{font}-{subset}.woff2"
         verify_file("desktop/ui/" + name, assets + name)
-print(f"Verified 15 imported files at {rev}")
+verify_file("service/src/telegram/mtproto_response_observer.tsv",
+            "crates/r2o-telegram/tests/fixtures/mtproto_response_observer.tsv")
+print(f"Verified 16 imported files at {rev}")
 
+check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
+      "pub fn cf_ws_domains(", "pub(crate) async fn connect_cf_domain_with_outbound_opts("))
 voice = "crates/r2o-datapath/src/r2o_voice.rs"
 rtp = fragment(voice, "#[derive(Default)]\nstruct RtpSequenceProgress",
                "/// Ждёт валидный Discovery-ответ")

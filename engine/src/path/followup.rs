@@ -69,7 +69,7 @@ impl Followup {
             .is_some_and(|time| at.saturating_duration_since(*time) < RETAIN)
     }
 }
-fn public(ip: std::net::IpAddr) -> bool {
+pub fn public(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr::*;
     match ip {
         V4(ip) => {

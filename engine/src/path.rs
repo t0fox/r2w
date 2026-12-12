@@ -80,7 +80,7 @@ impl Flow {
     }
 }
 mod followup;
-pub use followup::Check;
+pub use followup::{Check, public as public_endpoint};
 mod voice;
 struct Opening {
     ack: u32,
