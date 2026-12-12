@@ -156,94 +156,8 @@ jobs:
           done
           exit 1
 
-  preview-panel:
-    needs: package
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private && github.event.before == 'f8240af8bc1f9e3dffe5f149ed81c3f5f59ea4d4'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.package.outputs.package_id }}
-          digest-mismatch: error
-          merge-multiple: true
-          path: dist
-      - name: Опубликовать проверенную тестовую версию 0.1.18 в GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          PYTHONPATH=scripts python3 -B - <<'PY'
-          import json, os, shutil, tempfile
-          from pathlib import Path
-          import release as r
-          plan = r.preflight()
-          tag = 'v0.1.18-preview.1'
-          expected = '6e524957d3712d3980d8409fc1e1a9ef02dcb8728e51ca23aa00be7fcd4612f2'
-          meta = json.loads((r.OUT/'r2w.json').read_bytes())
-          r.require(plan['ci']['sha'] == 'f8240af8bc1f9e3dffe5f149ed81c3f5f59ea4d4' and plan['ci']['run_id'] == 48978328669, 'CI mismatch')
-          r.require(not plan['base'] and meta['version'] == '0.1.18' and r.sha((r.OUT/r.EXE).read_bytes()) == expected, 'Unexpected build')
-          r.require(not json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Expected public R2W')
-          r.require(not r.git('tag','--list',tag), 'Tag already exists')
-          r.require((r.OUT/'SHA256SUMS').read_bytes() == r.sums(r.OUT), 'Checksum mismatch')
-          r.require(r.sha((r.OUT/r.PORTABLE).read_bytes()) == '538e959cb030af2b806f9f181ae0c7d0d2446d0e01b73093cb3931517c70edd8' and meta['portable_sha256']=='538e959cb030af2b806f9f181ae0c7d0d2446d0e01b73093cb3931517c70edd8', 'Portable mismatch')
-          files = (r.PORTABLE, r.EXE, r.SOURCE, 'SHA256SUMS')
-          (r.OUT/'SHA256SUMS').write_text(''.join(f'{r.sha((r.OUT/f).read_bytes())}  {f}\n' for f in files[:3]))
-          body = (
-              f'**[Скачать R2W.exe без установки · Windows 11 x64](https://github.com/{r.REPO}/releases/download/{tag}/{r.PORTABLE})**\n\n'
-              'Сохраните файл в отдельной папке с правом записи. Запустите R2W.exe, нажмите «Включить» и подтвердите запрос Windows для WinDivert. Архив и установка службы R2W не нужны.\n\n'
-              'Если на ПК работает прежняя версия, выключите в ней обработку. Сетевой движок переносной версии работает вместе с приложением. Каталог и настройки находятся в R2W.data рядом с EXE. Для обновления выйдите из трея и замените только R2W.exe.\n\n'
-              f'[Отдельный установщик со службой](https://github.com/{r.REPO}/releases/download/{tag}/{r.EXE}) пригодится для обновления ранее установленного R2W.\n\n'
-              '### Что изменилось\n\n'
-              '- Discord Voice получил отдельный экран. Видны запросы RTC, ответы UDP, тайм-ауты и встречный RTP. Учитываются сигнальные порты R2O и последовательность из трёх RTP-пакетов в каждом направлении. Добавлены подготовка соединения через STUN и прямой вариант при повторном запросе. Проверка входа в живой голосовой канал ещё нужна.\n'
-              '- Убраны WARP и общий монитор DNS. В Meta Protector можно выбрать семь групп сервисов. Функция выключена по умолчанию. При включении проверяет имена через Cloudflare по HTTPS, диапазоны Meta и сертификаты TLS. Восстановление адресов работает для обычных A-запросов по UDP.\n'
-              '- Установка начинается после подтверждения. При переносе сохраняются каталог и настройки. Повторный запуск установщика той же версии позволяет сразу открыть приложение.\n'
-              '- Основной индикатор CPU показывает сумму для движка, панели и её процессов WebView2 за один интервал. Доступен график за одну или пять минут.\n'
-              '- При смене активного поиска обзор обновляет показания на месте. Движок передаёт короткую сводку. Эффекты переходов между экранами сохранены.\n'
-              '- При сворачивании в трей освобождается WebView2, а движок продолжает работать. Обычное сворачивание на панель задач можно вернуть в настройках.\n'
-              '- В коробках видны подтверждённые цели и разбор планов. Нажмите на план в таблице опыта Discovery, чтобы перейти к нему в коробке.\n\n'
-              f'![Discord Voice с демонстрационными данными](https://raw.githubusercontent.com/{r.REPO}/{plan["head"]}/docs/discord.png)\n\n'
-              'Запуск одного EXE, выход, повторное открытие, установка, перенос, обновление, откат, трей и удаление проверены на Windows Server 2025 x64. Проверка на Windows 11 ещё нужна.\n\n'
-              '**Тестовая версия.** Файлы R2W без подписи издателя Authenticode. В подписанный канал обновлений и на сайт эта сборка не поступает.\n\n'
-              f'[Отчёт](https://github.com/{r.REPO}/blob/main/docs/validation.md) · [Проверка Windows](https://github.com/{r.REPO}/actions/runs/{plan["ci"]["run_id"]}) · [Сайт R2W]({r.SITE}/)\n\n'
-              f'SHA-256 R2W.exe `{meta["portable_sha256"]}`\n\n'
-              f'SHA-256 установщика `{expected}`')
-          payload = dict(name='R2W Desktop 0.1.18 · Тестовая версия для Windows 11 x64',tag_name=tag,target_commitish=plan['head'],draft=True,prerelease=False,body=body)
-          draft = r.api('releases','--method','POST','--input','-',data=r.encode(payload))
-          rid = draft['id']
-          for name in files:
-              url = f'https://uploads.github.com/repos/{r.REPO}/releases/{rid}/assets?name={name}'
-              auth = 'header = "Authorization: Bearer ' + os.environ['GH_TOKEN'] + '"\n'
-              r.command('curl','--config','-','--fail','--silent','--show-error','--max-time','180',
-                        '-H','Content-Type: application/octet-stream','--data-binary','@'+str(r.OUT/name),url,data=auth.encode())
-          def check(item):
-              r.require(not item['prerelease'] and item['tag_name']==tag and set(files)=={a['name'] for a in item['assets']}, 'Bad assets')
-              with tempfile.TemporaryDirectory() as work:
-                  folder = Path(work)
-                  r.download_assets(item, folder, files)
-                  r.require(all((r.OUT/f).read_bytes()==(folder/f).read_bytes() for f in files), 'GitHub byte mismatch')
-          check(r.api(f'releases/{rid}'))
-          r.confirm_head(plan['head'])
-          r.require(not json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Expected public R2W')
-          r.api(f'releases/{rid}','--method','PATCH','-F','draft=false','-F','prerelease=false','-f','make_latest=true')
-          result = r.api('releases/tags/'+tag)
-          r.require(result['published_at'] and not result['draft'], 'Not visible')
-          check(result)
-          r.require(r.api('releases/latest')['id']==rid,'Latest mismatch')
-          print('Verified published release',result['html_url'])
-          for asset in result['assets']:
-              print(asset['name'],asset['size'],asset['browser_download_url'])
-          PY
-
   linguist:
-    if: github.event_name == 'push' && github.event.before == 'f8240af8bc1f9e3dffe5f149ed81c3f5f59ea4d4'
+    if: github.event_name == 'push' || inputs.validate_only
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -256,7 +170,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          image=ghcr.io/github-linguist/linguist:latest
+          image=ghcr.io/github-linguist/linguist@sha256:0cf12f43244b755c3c6cf19ee41db47afe2417649a7e92b4bfe5025e6fe7cd24
           docker pull "$image"
           docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/app:ro" -w /app \
             "$image" github-linguist --breakdown --json | tee "$RUNNER_TEMP/linguist.json"
@@ -279,3 +193,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/$GITHUB_REPOSITORY/languages"
+
+  compare-sources:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-upstream]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_INCREMENTAL: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: ref
+        run: |
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import re,tomllib
+          sha = tomllib.load(open('engine/Cargo.toml','rb'))['dependencies']['r2o-core']['rev']
+          assert re.fullmatch('[a-f0-9]{40}',sha)
+          print('sha='+sha)
+          PYTHON
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: t0fox/r2o
+          ref: ${{ steps.ref.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - name: Сверить общие исходники, ресурсы и закреплённые версии
+        run: python3 qa/compare_upstream.py upstream
+      - name: Прогнать тесты R2O на закреплённой ревизии
+        working-directory: upstream
+        run: |
+          cargo +stable test --locked -p r2o-core
+          cargo +stable test --locked --lib --no-fail-fast -p r2o-datapath -p r2o-controller -p r2o-telegram -p r2o-manager -p r2o-panel

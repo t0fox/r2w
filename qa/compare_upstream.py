@@ -1,47 +1,108 @@
-"""Check the upstream revision, imports and supported panel fragments locally.
+"""Audit R2O inputs without changing either checkout.
 
-Usage: python qa/compare_upstream.py ../r2o
-The reference checkout may be on another branch. Only Git blobs at the locked
-revision are consulted. This is a source consistency check, not an E2E test.
+python3 qa/compare_upstream.py ../r2o [--against origin/main]
+The optional comparison reads Git trees only. Never run code from a moving ref.
 """
 import argparse
+import re
 import subprocess
 import tomllib
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument("upstream",type=Path)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("upstream", type=Path)
+parser.add_argument("--against", help="additional R2O commit or local ref to compare to the pin")
 args = parser.parse_args()
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def git(*command):
+    return subprocess.check_output(["git", "-C", args.upstream, *command])
+
 
 def load(path):
     return tomllib.loads((root / path).read_text(encoding="utf-8"))
+
+
 core = load("engine/Cargo.toml")["dependencies"]["r2o-core"]
 tg = load("service/Cargo.toml")["dependencies"]["tg-ws-proxy-rs"]
-assert core == tg
+require(core == tg, "Engine and Telegram use different revisions")
 rev = core["rev"]
+require(core["git"] == "https://github.com/t0fox/r2o" and re.fullmatch("[0-9a-f]{40}", rev),
+        "Expected an immutable t0fox/r2o revision")
+lock = load("Cargo.lock")
 for pkg in ("r2o-core", "tg-ws-proxy-rs"):
-    (dep,) = [p for p in load("Cargo.lock")["package"] if p["name"] == pkg]
-    assert dep["source"] == f"git+{core['git']}?rev={rev}#{rev}"
+    sources = [p.get("source") for p in lock["package"] if p["name"] == pkg]
+    require(sources == [f"git+{core['git']}?rev={rev}#{rev}"], f"Check Cargo.lock for {pkg}")
 
 
 def source(name):
-    return subprocess.check_output(["git", "-C", args.upstream, "show", rev + ":" + name]).decode()
+    return git("show", rev + ":" + name)
 
 
 def fragment(name, start, end):
-    s = source(name)
-    return s[s.index(start):s.index(end, s.index(start))].strip()
+    s = source(name).decode()
+    i = s.index(start)
+    return s[i:s.index(end, i)].strip()
+
 
 def check(name, code):
-    assert code in (root / name).read_text(encoding="utf-8"), f"Upstream mismatch: {name}"
+    require(code in (root / name).read_text(encoding="utf-8"), f"Upstream mismatch: {name}")
     print(f"{name} matches {rev[:7]} ({len(code.encode())} bytes)")
 
-check("engine/src/meta-ranges.txt", source("router/files/meta-ranges.txt"))
-check("engine/src/path/rtp.rs", fragment("crates/r2o-datapath/src/r2o_voice.rs",
-      "#[derive(Default)]\nstruct RtpSequenceProgress", "/// Ждёт валидный Discovery-ответ"))
-check("desktop/ui/cpu-history.js", fragment("crates/r2o-panel/assets/panel.js",
+
+def verify_file(name, original):
+    require((root / name).read_bytes() == source(original), f"File differs: {name} vs {original}")
+
+
+verify_file("engine/src/meta-ranges.txt", "router/files/meta-ranges.txt")
+verify_file("engine/tests/fixtures/client.bin",
+            "crates/r2o-controller/tests/fixtures/legacy-youtube-c.bin")
+verify_file("engine/tests/fixtures/quic_v1_initial.bin",
+            "crates/r2o-core/tests/fixtures/quic_v1_initial.bin")
+verify_file("desktop/release-public.pem", "crates/r2o-manager/release-public.pem")
+assets = "crates/r2o-panel/assets/"
+for name in ("gsap.js", "favicon.svg", "meta-marks.png"):
+    verify_file("desktop/ui/" + name, assets + name)
+for font in ("manrope", "plexmono", "plexmono-semibold", "unbounded"):
+    for subset in ("latin", "cyrillic"):
+        name = f"fonts/{font}-{subset}.woff2"
+        verify_file("desktop/ui/" + name, assets + name)
+print(f"Verified 15 imported files at {rev}")
+
+voice = "crates/r2o-datapath/src/r2o_voice.rs"
+rtp = fragment(voice, "#[derive(Default)]\nstruct RtpSequenceProgress",
+               "/// Ждёт валидный Discovery-ответ")
+body = (root / "engine/src/path/rtp.rs").read_text(encoding="utf-8")
+require(body.split("\n", 2)[2].strip() == rtp, "RTP sequence tracker or parser differs")
+check("engine/src/path/voice.rs",
+      "const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;")
+check("desktop/ui/cpu-history.js", fragment(assets + "panel.js",
       "App.prototype.renderCpuHistory =", "App.prototype.renderDiscoveryMetrics ="))
-check("desktop/ui/upstream.css", fragment("crates/r2o-panel/assets/panel.css",
+check("desktop/ui/upstream.css", fragment(assets + "panel.css",
       ".cpu-history {", ".discovery-cpu-details {"))
-check("desktop/ui/gsap.js", source("crates/r2o-panel/assets/gsap.js"))
+
+if args.against:
+    head = git("rev-parse", "--verify", "--end-of-options",
+               args.against + "^{commit}").decode().strip()
+    print(f"Comparing R2O inputs at {rev} and {head}")
+    paths = ["Cargo.toml", "Cargo.lock", "crates/r2o-core", "crates/r2o-datapath",
+             "crates/r2o-controller", "crates/r2o-telegram", "crates/r2o-manager",
+             "vendor", "router/files/meta-ranges.txt", "crates/r2o-panel"]
+    # This compares two R2O trees. Only the two Cargo dependencies above are
+    # linked directly. A matching tree does not imply Windows feature parity.
+    different = []
+    for path in paths:
+        before = git("rev-parse", "--verify", rev + ":" + path).decode().strip()
+        after = git("rev-parse", "--verify", head + ":" + path).decode().strip()
+        print(f"{path}  {before}" + (" == latest" if before == after else f" -> {after}"))
+        if before != after:
+            different.append(path)
+    if different:
+        print(git("diff", "--name-status", rev, head, "--", *different).decode().strip())
+        raise SystemExit("Review upstream changes in " + ", ".join(different))
