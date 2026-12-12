@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070a0f">
+<meta name="description" content="R2W Desktop подбирает настройки подключения для приложений на компьютере. Официальная страница загрузки для Windows 11 x64.">
+<title>R2W Desktop для Windows 11</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/page.js"></script>
+<script defer src="/motion.js"></script>
+</head>
+<body>
+<svg hidden xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="win" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 1h10v10H1zm12 0h10v10H13zM1 13h10v10H1zm12 0h10v10H13z"/></symbol>
+<symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3v.1"/></symbol>
+</defs></svg>
+<div class="layout">
+<header>
+<div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="tint"><stop stop-color="#6fefea"/><stop offset="1" stop-color="#ffbf81"/></linearGradient></defs><!--icon--></svg>R2W</div>
+<button id="about"><svg aria-hidden="true"><use href="#info"/></svg>О приложении</button>
+</header>
+<main>
+<div class="stage" aria-hidden="true">
+<canvas></canvas><svg id="still" viewBox="-320 -145 640 290"><path stroke="url(#tint)" stroke-width="14" d="M0 0C128-132 260-140 260 0S128 132 0 0S-260-140-260 0S-128 132 0 0Z"/></svg>
+</div>
+<h1>R2W <span>Desktop</span></h1>
+<p class="intro">Автоматический подбор настроек подключения<br class="narrow"> для приложений на вашем ПК.</p>
+<div class="actions">
+<a id="download" aria-disabled="true" role="link"><svg aria-hidden="true"><use href="#win"/></svg><span>Скачать для Windows</span><small>Скоро</small></a>
+<div class="status" role="status"><span id="status">Готовим первый подписанный выпуск</span><button hidden id="release">О выпуске</button></div>
+</div>
+</main>
+<footer><span class="system"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></svg>Windows 11 <b>·</b> x64</span>
+<button id="motion" aria-pressed="true" aria-label="Анимация"><svg viewBox="0 0 20 18" aria-hidden="true"><path d="M2 7v4M6 4v10M10 1v16M14 5v8M18 7v4"/></svg>Анимация<i></i></button></footer>
+</div>
+<dialog aria-labelledby="modal-title"><article>
+<button aria-label="Закрыть" id="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+<h2 id="modal-title">R2W Desktop</h2>
+<section id="description"><p>R2W подбирает настройки сетевого подключения для приложений и запоминает удачные варианты для каждой сети.</p>
+<p>После установки откройте R2W и нажмите «Включить». Окно можно закрыть. Служба продолжит работать, а управление останется в трее.</p>
+<p class="dim">Для установки на Windows 11 x64 нужны права администратора.</p>
+<a href="/LICENSE" target="_blank" rel="noopener">AGPL v3</a></section>
+<section hidden id="changes">
+<p id="date"></p><div id="notes"></div><label>SHA-256 установщика<code></code></label>
+<div class="links"><a id="source">Исходный код</a><a href="/latest/r2w.json">Манифест</a><a href="/latest/r2w.json.sig">Подпись</a></div>
+</section>
+</article></dialog>
+</body></html>

@@ -1,0 +1,147 @@
+name: Подписанный выпуск R2W
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml', 'scripts/**']
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Описание выпуска вручную вместо автоматического
+        type: string
+      validate_only:
+        description: Только проверка без публикации и доступа к ключу
+        type: boolean
+        default: false
+      changelog_base:
+        description: Предыдущий тег только для проверки описания
+        type: string
+      build_sha:
+        description: Полный SHA проверенной сборки при изменении только документации или выпуска
+        type: string
+      mirror_only:
+        description: Повторить доставку последнего подписанного выпуска на сайт без новой подписи
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: r2w-release-${{ github.event_name == 'workflow_dispatch' && !inputs.validate_only && 'publish' || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  DRY_RUN: ${{ github.event_name != 'workflow_dispatch' || inputs.validate_only }}
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && !inputs.mirror_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    outputs:
+      package_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Проверить заметки, подписи и отбор артефактов
+        run: |
+          python3 -B scripts/release_notes.py check
+          for script in scripts/test-*.py; do python3 -B "$script"; done
+          cd website
+          cmp release-public.pem ../desktop/release-public.pem
+          node build.mjs
+          node test.mjs
+      - name: Проверить установленную на Windows сборку и подготовить выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_NOTES: ${{ inputs.notes }}
+          REQUESTED_BUILD_SHA: ${{ inputs.build_sha }}
+          CHANGELOG_BASE: ${{ inputs.changelog_base }}
+        run: python3 -B scripts/release.py package
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r2w-release-inputs-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.validate_only && !inputs.mirror_only
+    environment: r2w-signing
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.package.outputs.package_id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist
+      - name: Повторно проверить сборку и ветку
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py preflight
+      - name: Подписать манифест, каталог и контрольные суммы Ed25519
+        env:
+          R2W_ED25519_PRIVATE_KEY: ${{ secrets.R2W_ED25519_PRIVATE_KEY }}
+        run: python3 -B scripts/release.py sign
+      - name: Проверить файлы черновика и опубликовать на GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py publish
+
+  mirror:
+    needs: publish
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && !inputs.validate_only &&
+      (needs.publish.result == 'success' || inputs.mirror_only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Передать подписанный выпуск и сравнить публичные файлы
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py mirror
+      - name: Оставить 15 управляемых выпусков на GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py cleanup
+      - name: Удалить неизменённые заметки опубликованного выпуска
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(python3 -c 'import json;print(json.load(open("dist/release/r2w.json"))["release_id"])')
+          cp scripts/release_notes.py "$RUNNER_TEMP/release_notes.py"
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "refs/tags/$tag:refs/tags/$tag"
+          released=$(git rev-parse "refs/tags/$tag^{commit}")
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git switch --detach FETCH_HEAD
+            python3 -B "$RUNNER_TEMP/release_notes.py" prune "$released"
+            git diff --cached --quiet && exit 0
+            git commit -m "chore(release): prune notes for $tag"
+            git push origin HEAD:main && exit 0
+          done
+          exit 1
