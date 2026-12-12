@@ -79,6 +79,8 @@ check("engine/src/protector.rs", fragment("crates/r2o-telegram/src/meta_edge.rs"
       "pub const META_HOSTS", "/// Возвращает точное"))
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
       "pub fn cf_ws_domains(", "pub(crate) async fn connect_cf_domain_with_outbound_opts("))
+check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
+      "type CandidateFuture", "async fn race_direct_ws_domains"))
 voice = "crates/r2o-datapath/src/r2o_voice.rs"
 rtp = fragment(voice, "#[derive(Default)]\nstruct RtpSequenceProgress",
                "/// Ждёт валидный Discovery-ответ")
