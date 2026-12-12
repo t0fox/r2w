@@ -188,3 +188,46 @@ fn parity_quic_initial() {
     }
     println!("QUIC Initial decisions: {cases}");
 }
+
+// Сценарий voice_flow_reply_check_is_scoped_to_the_same_client_port из
+// r2o-controller a663b28. Оба потока используют один сервер и одинаковый SSRC.
+#[test]
+fn parity_voice_reply_matches_the_local_port() {
+    for v6 in [false, true] {
+        let mut engine = init();
+        let mut sink = Capture::default();
+        let packet = |port: u16, out: bool, payload: &[u8]| {
+            let mut p = frame(v6, out, 50004, true, payload);
+            let off = PacketView::parse(&p).unwrap().l4_offset + if out { 0 } else { 2 };
+            p[off..off + 2].copy_from_slice(&port.to_be_bytes());
+            p
+        };
+        for port in [51000, 51001] {
+            engine.process(&packet(port, true, &discovery(false)), true, 1, &mut sink);
+        }
+        assert_eq!(
+            (engine.stats.voice_requests, engine.stats.voice_stun),
+            (2, 2)
+        );
+        engine.process(&packet(51000, false, &discovery(true)), false, 1, &mut sink);
+        assert_eq!(engine.stats.voice_replies, 1);
+        assert_eq!(engine.stats.voice_stage, 1);
+        for out in [false, true] {
+            for seq in 1..=3 {
+                let mut rtp = [0; 16];
+                rtp[0] = 128;
+                rtp[1] = 111;
+                rtp[3] = seq;
+                rtp[11] = 9;
+                engine.process(&packet(51001, out, &rtp), out, 1, &mut sink);
+            }
+        }
+        assert_eq!(engine.stats.voice, 0);
+        assert!(engine.config.catalog.rows.is_empty());
+        engine.process(&packet(51001, false, &discovery(true)), false, 1, &mut sink);
+        assert_eq!(
+            (engine.stats.voice_replies, engine.stats.voice_stage),
+            (2, 2)
+        );
+    }
+}
