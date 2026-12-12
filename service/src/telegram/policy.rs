@@ -1,5 +1,6 @@
 //! Адаптация RouterPolicy и WssFeedback из r2o-telegram/src/upstream.rs.
 //! Прозрачная маршрутизация Linux не участвует в локальном режиме SOCKS5.
+use super::cf_h2;
 use super::response::MtprotoResponseObserver;
 use engine::TelegramActivity;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -45,10 +46,31 @@ pub(crate) struct Activity {
     pub stats: Mutex<TelegramActivity>,
     failed: Mutex<HashMap<Edge, Instant>>,
     preferred: Mutex<HashMap<(Transport, u32, bool), String>>,
-    probes: Mutex<HashMap<SocketAddr, &'static str>>,
+    limited: Mutex<HashMap<String, (u8, Instant)>>,
+    probes: Mutex<HashMap<SocketAddr, (u8, bool, &'static str)>>,
 }
 
 impl Activity {
+    fn limited(&self, zone: &str) -> bool {
+        self.limited
+            .lock()
+            .unwrap()
+            .get(zone)
+            .is_some_and(|(_, until)| *until > Instant::now())
+    }
+
+    // Как в cf_domain_pool R2O, HTTP 429 относится ко всей зоне, включая WebSocket.
+    fn rate_limit(&self, zone: &str) {
+        let now = Instant::now();
+        let mut limits = self.limited.lock().unwrap();
+        limits.retain(|_, (_, until)| {
+            now.saturating_duration_since(*until) < Duration::from_secs(86400)
+        });
+        let (failures, until) = limits.entry(zone.into()).or_insert((0, now));
+        *until = now + Duration::from_secs((45u64 << (*failures).min(3)).min(300));
+        *failures = failures.saturating_add(1);
+    }
+
     fn available(&self, edge: &Edge) -> bool {
         self.failed
             .lock()
@@ -87,12 +109,18 @@ impl Activity {
         stats.last_error = format!("{} · DC{} · {kind} · {reason}", edge.path.label(), edge.dc);
     }
     fn selected(&self, peer: SocketAddr, path: Transport) {
-        if let Some(via) = self.probes.lock().unwrap().get_mut(&peer) {
+        if let Some((_, _, via)) = self.probes.lock().unwrap().get_mut(&peer) {
             *via = path.label();
         }
     }
-    pub(crate) fn probe<'a>(&'a self, peer: SocketAddr, via: &'a mut String) -> Probe<'a> {
-        self.probes.lock().unwrap().insert(peer, "");
+    pub(crate) fn probe<'a>(
+        &'a self,
+        peer: SocketAddr,
+        dc: u8,
+        media: bool,
+        via: &'a mut String,
+    ) -> Probe<'a> {
+        self.probes.lock().unwrap().insert(peer, (dc, media, ""));
         Probe(self, peer, via)
     }
 }
@@ -100,7 +128,7 @@ impl Activity {
 pub(crate) struct Probe<'a>(&'a Activity, SocketAddr, &'a mut String);
 impl Drop for Probe<'_> {
     fn drop(&mut self) {
-        if let Some(path) = self.0.probes.lock().unwrap().remove(&self.1) {
+        if let Some((_, _, path)) = self.0.probes.lock().unwrap().remove(&self.1) {
             *self.2 = path.into();
         }
     }
@@ -114,7 +142,7 @@ struct Pending {
     active: bool,
 }
 
-struct Session {
+pub(super) struct Session {
     activity: Arc<Activity>,
     edge: Edge,
     diagnostic: bool,
@@ -143,6 +171,13 @@ impl Session {
         stats.media += usize::from(self.edge.media);
         *self.edge.path.count(&mut stats) += 1;
         stats.dc203 += usize::from(self.edge.dc == 203);
+    }
+    pub(super) fn media_confirmed(&self) {
+        let mut p = self.pending.lock().unwrap();
+        if p.active && !p.confirmed {
+            p.confirmed = true;
+            self.activity.stats.lock().unwrap().confirmed += 1;
+        }
     }
     fn close(&self) {
         let mut p = self.pending.lock().unwrap();
@@ -404,6 +439,7 @@ const CF_EDGE_HEDGE_DELAY: Duration = Duration::from_millis(125);
 #[derive(Debug)]
 pub(crate) struct Policy {
     pub activity: Arc<Activity>,
+    media_pool: cf_h2::Pool,
     direct: HashMap<u32, String>,
     domains: Vec<String>,
     routes: super::Routes,
@@ -412,6 +448,7 @@ pub(crate) struct Policy {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Transport {
     Worker,
+    MediaH2,
     Proxy,
     Direct,
     Tcp,
@@ -421,6 +458,7 @@ impl Transport {
     fn label(self) -> &'static str {
         match self {
             Self::Worker => "CFWorker",
+            Self::MediaH2 => "HTTP/2",
             Self::Proxy => "CFProxy",
             Self::Direct => "Прямой WSS",
             Self::Tcp => "Прямой TCP",
@@ -429,6 +467,7 @@ impl Transport {
     fn count(self, stats: &mut TelegramActivity) -> &mut usize {
         match self {
             Self::Worker => &mut stats.cf_worker,
+            Self::MediaH2 => &mut stats.cf_h2,
             Self::Proxy => &mut stats.cf_proxy,
             Self::Direct => &mut stats.direct_wss,
             Self::Tcp => &mut stats.tcp,
@@ -440,6 +479,7 @@ impl Policy {
     pub fn new(cfg: &Config, routes: &super::Routes) -> Self {
         Self {
             activity: Arc::default(),
+            media_pool: cf_h2::Pool::default(),
             direct: cfg.dc_redirects(),
             domains: if routes.cf {
                 FALLBACK_ENCODED
@@ -455,10 +495,12 @@ impl Policy {
 
     // В обычном режиме R2O прямой WSS выключен. Прямой TCP разрешён только
     // после исчерпания очереди и только если пользователь оставил этот резерв.
-    fn order(&self) -> impl Iterator<Item = Transport> {
+    fn order(&self, dc: u32, media: bool) -> impl Iterator<Item = Transport> {
         [
             (self.routes.cf && !self.routes.workers.hosts().is_empty())
                 .then_some(Transport::Worker),
+            (self.routes.cf && !self.domains.is_empty() && media && (1..=5).contains(&dc))
+                .then_some(Transport::MediaH2),
             (self.routes.cf && !self.domains.is_empty()).then_some(Transport::Proxy),
             (!self.routes.cf).then_some(Transport::Direct),
             (!self.routes.no_tcp).then_some(Transport::Tcp),
@@ -472,12 +514,13 @@ impl Policy {
             Transport::Worker => self.routes.workers.hosts().to_vec(),
             Transport::Proxy => cf_ws_domains(dc, &self.domains, media),
             Transport::Direct => ws_client::ws_domains(dc, media),
+            Transport::MediaH2 => self.domains.clone(),
             Transport::Tcp => vec![],
         }
     }
 
     pub fn names(&self, dc: u32, media: bool) -> Vec<String> {
-        self.order()
+        self.order(dc, media)
             .flat_map(|path| self.hosts(path, dc, media))
             .collect()
     }
@@ -638,6 +681,12 @@ impl Policy {
         let dc = req.dc;
         let media = req.media;
         let mut hosts = self.hosts(path, dc, media);
+        if path == Transport::Proxy {
+            hosts.retain(|host| {
+                host.split_once('.')
+                    .is_some_and(|(_, zone)| !self.activity.limited(zone))
+            });
+        }
         if path == Transport::Direct {
             let endpoint = SocketAddr::new(self.direct.get(&dc)?.parse().ok()?, 443);
             let (winner, _) = race_ws_candidates(
@@ -690,11 +739,74 @@ impl Policy {
         winner.map(|(_, route)| route)
     }
 
+    async fn cf_media(&self, dc: u32, diagnostic: bool) -> Option<RouterUpstream> {
+        let preferred = self
+            .activity
+            .preferred
+            .lock()
+            .unwrap()
+            .get(&(Transport::Proxy, dc, true))
+            .cloned();
+        let sticky = preferred
+            .as_deref()
+            .and_then(|host| host.split_once('.'))
+            .map(|(_, zone)| zone);
+        let qualifies = |zone: &str| {
+            !self.activity.limited(zone) && (diagnostic || !self.media_pool.cooling(dc, zone))
+        };
+        let zone = sticky
+            .filter(|z| self.domains.iter().any(|name| name == z) && qualifies(z))
+            .or_else(|| {
+                self.domains
+                    .iter()
+                    .find(|zone| qualifies(zone))
+                    .map(String::as_str)
+            })?;
+        // Проверка из панели не расходует единственную попытку живого клиента.
+        let route = if diagnostic {
+            cf_h2::LiveRoute::admit(&cf_h2::Pool::default(), dc)?
+        } else {
+            cf_h2::LiveRoute::admit(&self.media_pool, dc)?
+        };
+        match cf_h2::connect(&self.media_pool, dc, zone).await {
+            Ok(Some((upstream, _))) => {
+                let edge = Edge {
+                    path: Transport::MediaH2,
+                    dc,
+                    media: true,
+                    name: upstream.host.clone(),
+                    endpoint: upstream.peer,
+                };
+                Some(RouterUpstream::Media(Box::new(RouterMedia {
+                    upstream,
+                    zone: zone.into(),
+                    route,
+                    session: Session::new(self.activity.clone(), edge, diagnostic),
+                })))
+            }
+            #[cfg(test)]
+            Err(error) if diagnostic => {
+                eprintln!("DC{dc} HTTP/2 · {} · {}", error.stage, error.reason);
+                None
+            }
+            Err(error) if !diagnostic && error.is_upstream_failure() => {
+                route.failed(zone);
+                if error.http_status == Some(429) {
+                    self.activity.rate_limit(zone);
+                }
+                self.activity
+                    .dial_failure(Transport::MediaH2, dc, true, &error.reason);
+                None
+            }
+            _ => None,
+        }
+    }
+
     async fn route(&self, req: &RouteRequest, diagnostic: bool) -> Option<RouterUpstream> {
         // Как в cf_tiers R2O, Worker получает до половины общего времени.
         let budget = Duration::from_secs(if self.routes.cf { 10 } else { 5 });
         let deadline = Instant::now() + budget;
-        for path in self.order() {
+        for path in self.order(req.dc, req.media) {
             if path == Transport::Tcp {
                 let edge = Edge {
                     path,
@@ -713,12 +825,22 @@ impl Policy {
                     observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic)),
                 });
             }
-            let end = if path == Transport::Worker && !self.domains.is_empty() {
+            let now = Instant::now();
+            let end = if path == Transport::MediaH2 {
+                now + deadline.saturating_duration_since(now) / 2
+            } else if path == Transport::Worker && !self.domains.is_empty() {
                 deadline - budget / 2
             } else {
                 deadline
             };
-            match tokio::time::timeout_at(end, self.websocket(path, req, diagnostic)).await {
+            let connect = async {
+                if path == Transport::MediaH2 {
+                    self.cf_media(req.dc, diagnostic).await
+                } else {
+                    self.websocket(path, req, diagnostic).await
+                }
+            };
+            match tokio::time::timeout_at(end, connect).await {
                 Ok(Some(route)) => {
                     if diagnostic {
                         self.activity.selected(req.peer, path);
@@ -741,6 +863,50 @@ impl Policy {
     }
 }
 
+struct RouterMedia {
+    upstream: cf_h2::MediaClient,
+    zone: String,
+    route: cf_h2::LiveRoute,
+    session: Session,
+}
+
+impl tg_ws_proxy_rs::router::MediaBridge for RouterMedia {
+    fn relay(self: Box<Self>, client: tg_ws_proxy_rs::router::MediaClient) -> Task<'static, ()> {
+        Box::pin(async move {
+            let Self {
+                upstream,
+                zone,
+                mut route,
+                session,
+            } = *self;
+            session.activate(None);
+            let result = upstream
+                .relay_with_ciphers(
+                    (client.reader, client.writer),
+                    (client.decrypt, client.encrypt),
+                    client.proto,
+                    &mut route,
+                    &session,
+                )
+                .await;
+            if let Err(error) = result
+                && error.is_upstream_failure()
+                && !session.diagnostic
+            {
+                route.failed(&zone);
+                if error.http_status == Some(429) {
+                    session.activity.rate_limit(&zone);
+                }
+                let stalled =
+                    error.reason.starts_with("тайм-аут") || error.reason.starts_with("нет первого");
+                session
+                    .activity
+                    .failure(&session.edge, &error.reason, stalled);
+            }
+        })
+    }
+}
+
 impl RouterPolicy for Policy {
     fn interception_ip(&self) -> Option<IpAddr> {
         None
@@ -751,16 +917,25 @@ impl RouterPolicy for Policy {
     fn intercepted_route(&self, _: SocketAddr, _: &mut [u8; 64]) -> Option<InterceptedRoute> {
         None
     }
-    fn dc_destination(&self, dc: u32, _: bool) -> Option<SocketAddr> {
+    fn dc_destination(&self, dc: u32, media: bool) -> Option<SocketAddr> {
         Some(SocketAddr::new(
-            config::default_dc_ip(dc)?.parse().ok()?,
+            crate::tg_check::dc_address(dc, media)
+                .or_else(|| crate::tg_check::dc_address(dc, false))?
+                .into(),
             443,
         ))
     }
-    fn select_upstream(&self, req: RouteRequest) -> Task<'_, Option<RouterUpstream>> {
+    fn select_upstream(&self, mut req: RouteRequest) -> Task<'_, Option<RouterUpstream>> {
         Box::pin(async move {
-            let diagnostic = self.activity.probes.lock().unwrap().contains_key(&req.peer);
-            self.route(&req, diagnostic).await
+            let probe = self.activity.probes.lock().unwrap().get(&req.peer).copied();
+            if let Some((dc, media, _)) = probe {
+                if u32::from(dc) != req.dc || (dc != 203 && media != req.media) {
+                    return None;
+                }
+                // У DC203 один адрес для обоих классов. Уточняем только свою пробу.
+                req.media = media;
+            }
+            self.route(&req, probe.is_some()).await
         })
     }
 }
@@ -794,20 +969,37 @@ mod tests {
     fn cloud_routes_precede_last_resort_and_never_race_direct_wss() {
         use Transport::*;
         let defaults = test_policy(true, "", false);
-        assert_eq!(defaults.order().collect::<Vec<_>>(), [Proxy, Tcp]);
+        assert_eq!(defaults.order(1, false).collect::<Vec<_>>(), [Proxy, Tcp]);
         assert_eq!(defaults.domains.len(), 20);
         let full = test_policy(true, "w.example.org, backup.example.org", false);
-        assert_eq!(full.order().collect::<Vec<_>>(), [Worker, Proxy, Tcp]);
+        assert_eq!(
+            full.order(1, false).collect::<Vec<_>>(),
+            [Worker, Proxy, Tcp]
+        );
         let cloud_only = test_policy(true, "w.example.org", true);
-        assert_eq!(cloud_only.order().collect::<Vec<_>>(), [Worker, Proxy]);
+        assert_eq!(
+            cloud_only.order(1, false).collect::<Vec<_>>(),
+            [Worker, Proxy]
+        );
         let legacy = test_policy(false, "w.example.org", false);
-        assert_eq!(legacy.order().collect::<Vec<_>>(), [Direct, Tcp]);
+        assert_eq!(legacy.order(1, false).collect::<Vec<_>>(), [Direct, Tcp]);
         for dc in [1, 2, 3, 4, 5, 203] {
             for media in [true, false] {
                 let names = full.names(dc, media);
+                let h2 = media && dc <= 5;
+                assert_eq!(
+                    full.order(dc, media).collect::<Vec<_>>(),
+                    if h2 {
+                        vec![Worker, MediaH2, Proxy, Tcp]
+                    } else {
+                        vec![Worker, Proxy, Tcp]
+                    }
+                );
+                assert_eq!(legacy.order(dc, media).collect::<Vec<_>>(), [Direct, Tcp]);
                 assert_eq!(&names[..2], ["w.example.org", "backup.example.org"]);
                 assert!(
-                    names[2].starts_with(&format!("kws{dc}{}.", if media { "-1" } else { "" }))
+                    names[2 + usize::from(h2) * full.domains.len()]
+                        .starts_with(&format!("kws{dc}{}.", if media { "-1" } else { "" }))
                 );
                 assert!(!names.iter().any(|name| name.ends_with("web.telegram.org")));
                 assert_eq!(legacy.names(dc, media), ws_client::ws_domains(dc, media));
@@ -842,6 +1034,47 @@ mod tests {
         assert_eq!(policy.activity.stats.lock().unwrap().failures, 0);
         assert!(policy.route(&req, false).await.is_none());
         assert_eq!(policy.activity.stats.lock().unwrap().failures, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn media_diagnostics_do_not_consume_a_live_trial_or_confirm_traffic() {
+        let activity = Arc::<Activity>::default();
+        let create = |diagnostic| {
+            Session::new(
+                activity.clone(),
+                Edge {
+                    path: Transport::MediaH2,
+                    ..edge()
+                },
+                diagnostic,
+            )
+        };
+        let diagnostic = create(true);
+        diagnostic.activate(None);
+        diagnostic.media_confirmed();
+        TcpObserver::download(&diagnostic, 80);
+        let live = create(false);
+        live.activate(None);
+        TcpObserver::upload(&live, 40);
+        let s = activity.stats.lock().unwrap().clone();
+        assert_eq!(
+            (s.cf_h2, s.media, s.confirmed, s.received, s.sent),
+            (1, 1, 0, 0, 40)
+        );
+        live.media_confirmed();
+        live.media_confirmed();
+        assert_eq!(activity.stats.lock().unwrap().confirmed, 1);
+        drop(live);
+        let s = activity.stats.lock().unwrap().clone();
+        assert_eq!((s.cf_h2, s.media, s.confirmed), (0, 0, 0));
+        for seconds in [45, 90, 180, 300, 300] {
+            activity.rate_limit("zone.example");
+            tokio::time::advance(Duration::from_secs(seconds - 1)).await;
+            assert!(activity.limited("zone.example"));
+            assert!(!activity.limited("other.example"));
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(!activity.limited("zone.example"));
+        }
     }
 
     #[test]

@@ -152,6 +152,7 @@ pub struct TelegramActivity {
     pub tcp: usize,
     pub cf_proxy: usize,
     pub cf_worker: usize,
+    pub cf_h2: usize,
     pub direct_wss: usize,
     pub dc203: usize,
     pub dial_failures: u64,

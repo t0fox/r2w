@@ -20,7 +20,22 @@ use tokio::{
 
 pub type Results = Arc<Mutex<Vec<DcCheck>>>;
 
-fn validate(data: &[u8], nonce: [u8; 16]) -> bool {
+pub(crate) fn plain_probe_request() -> io::Result<([u8; 16], [u8; 40])> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| io::ErrorKind::Other)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let id = (now.as_secs() << 32) | (((u64::from(now.subsec_nanos()) << 32) / 1_000_000_000) & !3);
+    let mut request = [0u8; 40];
+    request[8..16].copy_from_slice(&id.to_le_bytes());
+    request[16..20].copy_from_slice(&20u32.to_le_bytes());
+    request[20..24].copy_from_slice(&0xbe7e8ef1u32.to_le_bytes());
+    request[24..].copy_from_slice(&nonce);
+    Ok((nonce, request))
+}
+
+pub(crate) fn validate(data: &[u8], nonce: [u8; 16]) -> bool {
     if data.len() < 76 || data[..8] != [0; 8] {
         return false;
     }
@@ -46,6 +61,23 @@ fn validate(data: &[u8], nonce: [u8; 16]) -> bool {
     (1..=64).contains(&count) && data.len() == vector + 8 + 8 * count
 }
 
+// Первые адреса отрицательных DC из карты SOCKS5 в tg-ws-proxy-rs.
+// Для DC203 отдельного адреса медиа в этой карте нет.
+pub(crate) fn dc_address(dc: u32, media: bool) -> Option<Ipv4Addr> {
+    if media {
+        let octets = match dc {
+            1 => [149, 154, 175, 52],
+            2 => [149, 154, 167, 151],
+            3 => [149, 154, 175, 102],
+            4 => [149, 154, 164, 250],
+            5 => [91, 108, 56, 102],
+            _ => return None,
+        };
+        return Some(octets.into());
+    }
+    config::default_dc_ip(dc)?.parse().ok()
+}
+
 async fn exchange(
     port: u16,
     via: &mut String,
@@ -53,13 +85,13 @@ async fn exchange(
     media: bool,
     activity: &crate::telegram::policy::Activity,
 ) -> io::Result<bool> {
-    let dst = config::default_dc_ip(u32::from(dc))
-        .and_then(|v| v.parse::<Ipv4Addr>().ok())
+    let dst = dc_address(u32::from(dc), media)
+        .or_else(|| dc_address(u32::from(dc), false))
         .ok_or(io::ErrorKind::InvalidInput)?;
     let client = TcpSocket::new_v4()?;
     client.bind((Ipv4Addr::LOCALHOST, 0).into())?;
     // Отмечаем точный локальный сокет до начала соединения. Отмена снимает отметку.
-    let _probe = activity.probe(client.local_addr()?, via);
+    let _probe = activity.probe(client.local_addr()?, dc, media, via);
     let mut socket = client.connect((Ipv4Addr::LOCALHOST, port).into()).await?;
     socket.write_all(&[5, 1, 0]).await?;
     let mut method = [0; 2];
@@ -79,18 +111,10 @@ async fn exchange(
     let index = if media { -i16::from(dc) } else { i16::from(dc) };
     let init = crypto::generate_relay_init(ProtoTag::Intermediate, index);
     let (mut send, mut receive) = crypto::build_raw_ciphers(&init);
-    let mut nonce = [0u8; 16];
-    getrandom::fill(&mut nonce).map_err(|_| io::ErrorKind::Other)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?;
-    let id = (now.as_secs() << 32) | (((u64::from(now.subsec_nanos()) << 32) / 1_000_000_000) & !3);
+    let (nonce, packet) = plain_probe_request()?;
     let mut request = [0u8; 44];
     request[..4].copy_from_slice(&40u32.to_le_bytes());
-    request[12..20].copy_from_slice(&id.to_le_bytes());
-    request[20..24].copy_from_slice(&20u32.to_le_bytes());
-    request[24..28].copy_from_slice(&0xbe7e8ef1u32.to_le_bytes());
-    request[28..].copy_from_slice(&nonce);
+    request[4..].copy_from_slice(&packet);
     crypto::apply_keystream(&mut send, &mut request);
     socket.write_all(&init).await?;
     socket.write_all(&request).await?;
@@ -193,7 +217,8 @@ mod tests {
                 )
                 .await;
                 if matches!(result, Ok(Ok(true))) {
-                    assert_eq!(via, "CFProxy");
+                    assert!(via == "CFProxy" || (via == "HTTP/2" && media && dc <= 5));
+                    eprintln!("DC{dc} медиа={media} через {via}");
                 }
                 result
             };

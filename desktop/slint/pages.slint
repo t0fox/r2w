@@ -73,12 +73,12 @@ component Routes inherits Card {
             }
         }
         Image {x: parent.width * 0.21; y: 67px; width: parent.width * 0.22; height: 189px; source: D.globe; image-fit: contain;}
-        Mono {x: parent.width * 0.21; y: 253px; text: "TCP   TLS   WS"; horizontal-alignment: center; width: parent.width * 0.22; font-size: 11px;}
+        Mono {x: parent.width * 0.21; y: 253px; text: "TLS   H2   WS"; horizontal-alignment: center; width: parent.width * 0.22; font-size: 11px;}
         for r[i] in D.routes: Card {
-            x: parent.width * 0.45; y: 44px + i * 61px; width: parent.width * 0.32; height: 56px; border-radius: 8px;
+            x: parent.width * 0.45; y: 44px + i * 49px; width: parent.width * 0.32; height: 45px; border-radius: 8px;
             Rectangle {x: 9px; y: 16px; width: 6px; height: 6px; border-radius: 3px; background: D.tone(r.tone);}
-            Label {x: 22px; y: 7px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
-            Label {x: 22px; y: 29px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
+            Label {x: 22px; y: 3px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
+            Label {x: 22px; y: 23px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
         }
         for r[i] in D.dc: Card {
             x: parent.width * 0.805; y: 44px + i * 40px; width: parent.width * 0.18; height: 38px; border-radius: 6px;

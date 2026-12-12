@@ -97,6 +97,15 @@ check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_cli
       "pub fn cf_ws_domains(", "pub(crate) async fn connect_cf_domain_with_outbound_opts("))
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
       "type CandidateFuture", "async fn race_direct_ws_domains"))
+socks = source("vendor/tg-ws-proxy-rs/src/inbound/socks.rs").decode()
+for dc in range(1, 6):
+    octets = socks.split(f"(-{dc}, v4(", 1)[1].split(")", 1)[0]
+    check("service/src/tg_check.rs", f"{dc} => [{octets}],")
+h2 = "crates/r2o-telegram/src/cf_h2.rs"
+for begin, end in (("const MAX_PACKET:", "static CONNECTIONS:"),
+                   ("fn reserve_media_window(", "pub(crate) async fn relay("),
+                   ("fn no_first_response(", "#[cfg(test)]")):
+    check("service/src/telegram/cf_h2.rs", fragment(h2, begin, end))
 check("service/src/divert/pacing.rs",
       fragment("crates/r2o-datapath/src/scheduler.rs", "const MAX_SCHEDULED_PACKETS:", ";") + ";")
 voice = "crates/r2o-datapath/src/r2o_voice.rs"

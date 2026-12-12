@@ -110,9 +110,9 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             }
             let shot = v.ui.window().take_snapshot()?;
             if page == 3 {
-                assert_eq!(d.get_routes().row_count(), 4);
+                assert_eq!(d.get_routes().row_count(), 5);
                 assert_eq!(d.get_dc().row_count(), engine::TELEGRAM_DCS.len());
-                for (i, label) in ["CFWorker", "CFProxy", "Прямой WSS", "Прямой TCP"]
+                for (i, label) in ["CFWorker", "HTTP/2", "CFProxy", "Прямой WSS", "Прямой TCP"]
                     .iter()
                     .enumerate()
                 {

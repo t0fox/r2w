@@ -734,9 +734,9 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
         let primary = if !s.telegram_cf {
             "Cloudflare выключен. Основной маршрут — прямой WSS."
         } else if workers == 0 {
-            "Основной маршрут — CFProxy. CFWorker не настроен."
+            "CFProxy. Для медиа DC1–DC5 сначала HTTP/2."
         } else {
-            "Сначала CFWorker, затем CFProxy."
+            "CFWorker, затем HTTP/2 для медиа DC1–DC5 и CFProxy."
         };
         d.set_progress_label(format!("{primary} {fallback}").into());
         let route = |name: &str, n: usize, enabled: bool, idle: &str, tone: i32| {
@@ -772,6 +772,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 },
                 1,
             ),
+            route("HTTP/2", a.cf_h2, s.telegram_cf, "Медиа DC1–DC5", 1),
             route(
                 "CFProxy",
                 a.cf_proxy,

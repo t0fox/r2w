@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes = "1"
+h2 = "0.4"
+http = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 cipher = "0.4"
 futures-util = {version = "0.3", default-features = false}
 getrandom = "0.3"
@@ -15,5 +22,9 @@ windows-sys.workspace = true
 windows-service = "0.8"
 socket2 = "0.6"
 native-tls = "0.2"
-tg-ws-proxy-rs = { git = "https://github.com/t0fox/r2o", rev = "561f58516b340f2cbf7c129e9aa8d4b53f8353c0" }
+tg-ws-proxy-rs = { git = "https://github.com/t0fox/r2o", rev = "021027c484897a910b17639adb32e3c89d4a8157" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
+
+[dev-dependencies]
+rcgen = "0.12"
+tokio = { version = "1", features = ["test-util"] }

@@ -48,7 +48,7 @@ snapshot = dict(catalog_revision="fixture", network_epoch="1", process_times=Non
                 outcomes=[dict(a, stage="protocol") for a in activity[:6]], stats=dict(active=32, application=19, applied=432, pending_checks=5,
                 started=61, protocol=306, voice_stage=3, voice_in=62, voice_out=75, voice_recent=1), capacity=128, log=["1 Тест"],
                 telegram=True, telegram_cf=True, telegram_workers=["demo.example.org"], telegram_status="SOCKS5 · 127.0.0.1:11443", telegram_activity=dict(active=3, confirmed=2,
-                media=1, cf_worker=2, cf_proxy=1, dc203=1, dial_failures=4, sent=514, received=1201000), dc_checks=checks, meta_enabled=True, protection=[])
+                media=1, cf_worker=1, cf_h2=1, cf_proxy=1, dc203=1, dial_failures=4, sent=514, received=1201000), dc_checks=checks, meta_enabled=True, protection=[])
 fixture = base / "snapshot.json"
 fixture.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
 runs = []
