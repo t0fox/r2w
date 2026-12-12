@@ -1,12 +1,12 @@
 {
-  "tag": "v0.1.21-preview.1",
-  "commit": "2340ff9aa4becd04d87c10a32fc01546513c776c",
-  "run": 48995654298,
+  "tag": "v0.1.25-preview.1",
+  "commit": "c9964b38efee6fb159c51e3508d223339e1e4083",
+  "run": 49015565994,
   "sha256": {
-    "R2W.exe": "544599b19ff5578ee87d4a70468364d59e9a5a8316fd0d6abf86d61898933044",
-    "R2W-Desktop-x64.exe": "546aeed998c6ffb33b6ab75522684ccae6d4a1a943b2412a3c5642f0825c3831",
-    "r2w-source.tar.xz": "e7f58f8fa9edae804a4baacec830474d6b45cec0b16b68be51f367040f7427c9",
-    "SHA256SUMS": "e577f93c13599ef7f52865c38fa031408134d0cc4d3e145f3acb1c23e7df6613"
+    "R2W.exe": "91cfe755961dcd4f508b7ca6c1bd984261bebd883abac04c8450d161e1260902",
+    "R2W-Desktop-x64.exe": "268d86abe42eeeb1c819023168da9914d8091c1709936cc5823b735397a115d8",
+    "r2w-source.tar.xz": "10b010383d943783501897af518e6b6dbf64b82bae713697f478f59094fa5772",
+    "SHA256SUMS": "251a723415aaf775211c5d4cec743eb8a0a2b14981483c9ee71b0e709d8885a3"
   },
-  "notes": "Тестовая версия для Windows 11 x64 без установки. Выйдите из старой версии через трей, замените R2W.exe и сохраните папку R2W.data.\n\n• Исправлен учёт параллельных соединений в Discovery.\n• Discord Voice отслеживает смену клиентских портов.\n• Ускорен выбор маршрутов Telegram.\n\nФайлы проверены по подписи GitHub Actions (Sigstore). Подписи издателя Windows Authenticode у R2W.exe нет."
+  "notes": "Тестовая версия для Windows 11 x64. Закройте R2W через трей, замените R2W.exe и сохраните папку R2W.data.\n\n• Нативная панель Slint открывается без интернета.\n• В коробках видны планы, цели и подтверждения. Поиск открывает точную привязку.\n• При уходе в трей программа освобождает окно и графики.\n\nФайлы проверены по подписи GitHub Actions (Sigstore). Подписи издателя Authenticode у R2W.exe нет."
 }

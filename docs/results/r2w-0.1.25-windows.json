@@ -1,0 +1,297 @@
+{
+  "commit": "c9964b38efee6fb159c51e3508d223339e1e4083",
+  "run": 49015565994,
+  "sha256": {
+    "R2W.exe": "91cfe755961dcd4f508b7ca6c1bd984261bebd883abac04c8450d161e1260902",
+    "R2W-Desktop-x64.exe": "268d86abe42eeeb1c819023168da9914d8091c1709936cc5823b735397a115d8",
+    "r2w-source.tar.xz": "10b010383d943783501897af518e6b6dbf64b82bae713697f478f59094fa5772",
+    "SHA256SUMS": "251a723415aaf775211c5d4cec743eb8a0a2b14981483c9ee71b0e709d8885a3"
+  },
+  "panel": {
+    "sha256": "91cfe755961dcd4f508b7ca6c1bd984261bebd883abac04c8450d161e1260902",
+    "frames": 60,
+    "catalog_frames": 30,
+    "catalog": {
+      "evidence": "обмен прошёл",
+      "first": "node1.example1.org",
+      "history": 64,
+      "protocol": "TLS 1.2 с TCP-метками · IPv4",
+      "rejection": true,
+      "targets": 204,
+      "wins": "2"
+    },
+    "navigation": {
+      "experience": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "expired": true,
+      "history": "2",
+      "search": [
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    "maximum": {
+      "evidence": "сервер ответил",
+      "first": "n0.example.org",
+      "history": 0,
+      "protocol": "QUIC · IPv4",
+      "rejection": false,
+      "targets": 512,
+      "wins": "—"
+    },
+    "filters": {
+      "matched": 74,
+      "new": 511,
+      "old": 0,
+      "protocol": "QUIC",
+      "removed": true,
+      "summary": "Общая коробка · обмен подтверждён у 110 из 512",
+      "total": 512,
+      "voice": 37,
+      "voice_protocol": 36
+    },
+    "sizes": [
+      [
+        "normal",
+        1280,
+        832
+      ],
+      [
+        "small",
+        720,
+        520
+      ],
+      [
+        "large",
+        1440,
+        960
+      ]
+    ],
+    "bindings": 306,
+    "history": 5760
+  },
+  "appcontainer": [
+    {
+      "sha256": "91cfe755961dcd4f508b7ca6c1bd984261bebd883abac04c8450d161e1260902",
+      "os": 26100,
+      "app_container": true,
+      "capabilities": 0,
+      "frames": 20
+    },
+    {
+      "sha256": "91cfe755961dcd4f508b7ca6c1bd984261bebd883abac04c8450d161e1260902",
+      "os": 26300,
+      "app_container": true,
+      "capabilities": 0,
+      "frames": 20
+    }
+  ],
+  "offline": {
+    "ci_blocked": true,
+    "cycles_ci": 3,
+    "cycles_local": 3
+  },
+  "ci_portable": {
+    "bindings": 7,
+    "experience": 7,
+    "size": 17142272,
+    "driverPending": true,
+    "service": false
+  },
+  "browser": [
+    [
+      {
+        "domain": "youtube.com",
+        "http": 200,
+        "challenge": true,
+        "playback": false
+      },
+      {
+        "domain": "discord.com",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/"
+      },
+      {
+        "domain": "rutracker.org",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "rutor.info",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "nnmclub.to",
+        "http": 200,
+        "challenge": false
+      }
+    ],
+    [
+      {
+        "domain": "youtube.com",
+        "http": 200,
+        "challenge": true,
+        "playback": false
+      },
+      {
+        "domain": "discord.com",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/"
+      },
+      {
+        "domain": "rutracker.org",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "rutor.info",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "nnmclub.to",
+        "http": 200,
+        "challenge": false
+      }
+    ],
+    [
+      {
+        "domain": "youtube.com",
+        "http": 200,
+        "challenge": true,
+        "playback": false
+      },
+      {
+        "domain": "discord.com",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/"
+      },
+      {
+        "domain": "rutracker.org",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "rutor.info",
+        "http": 200,
+        "challenge": false
+      },
+      {
+        "domain": "nnmclub.to",
+        "http": 200,
+        "challenge": false
+      }
+    ]
+  ],
+  "control": [
+    {
+      "enabled": false,
+      "domain": "youtube.com",
+      "http": 200,
+      "challenge": true,
+      "playback": false,
+      "documents": [
+        [
+          "www.youtube.com",
+          200
+        ]
+      ],
+      "state": "complete"
+    },
+    {
+      "enabled": false,
+      "domain": "x.com",
+      "http": null,
+      "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+      "documents": [
+        [
+          "x.com",
+          403
+        ]
+      ],
+      "state": "unavailable"
+    },
+    {
+      "enabled": false,
+      "domain": "rutracker.org",
+      "http": 200,
+      "challenge": false,
+      "documents": [
+        [
+          "rutracker.org",
+          301
+        ],
+        [
+          "rutracker.org",
+          200
+        ]
+      ],
+      "state": "complete"
+    },
+    {
+      "enabled": true,
+      "domain": "youtube.com",
+      "http": 200,
+      "challenge": true,
+      "playback": false,
+      "documents": [
+        [
+          "www.youtube.com",
+          200
+        ]
+      ],
+      "state": "complete"
+    },
+    {
+      "enabled": true,
+      "domain": "x.com",
+      "http": null,
+      "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+      "documents": [
+        [
+          "x.com",
+          403
+        ]
+      ],
+      "state": "unavailable"
+    },
+    {
+      "enabled": true,
+      "domain": "rutracker.org",
+      "http": 200,
+      "challenge": false,
+      "documents": [
+        [
+          "rutracker.org",
+          301
+        ],
+        [
+          "rutracker.org",
+          200
+        ]
+      ],
+      "state": "complete"
+    }
+  ]
+}
