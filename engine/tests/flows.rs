@@ -388,6 +388,55 @@ fn split_client_hello_waits_for_the_entire_record() {
 }
 
 #[test]
+fn meta_aaaa_is_independent_and_survives_failed_refresh_within_ttl() {
+    use std::{net::IpAddr, time::Instant};
+    let name = "www.instagram.com";
+    let mut e = init();
+    e.meta_config(Command::MetaOn);
+    let mut sink = Capture::default();
+    let ip: IpAddr = "2a03:2880::1234".parse().unwrap();
+    assert!(meta_edge(ip));
+    assert!(meta_edge("2620:0:1cff::1".parse().unwrap()));
+    assert!(!meta_edge("2620:0:1d00::1".parse().unwrap()));
+    assert!(!meta_edge("::ffff:157.240.1.1".parse().unwrap()));
+    let query = r2o_core::dns::build_address_query(42, name, 28).unwrap();
+    let request = frame(true, true, 53, true, &query);
+    let mut negative = query.clone();
+    negative[2..4].copy_from_slice(&[0x81, 0x83]);
+    let response = frame(true, false, 53, true, &negative);
+    e.process(&request, true, 1, &mut sink);
+    let job = e.meta_job(Instant::now()).unwrap();
+    assert_eq!(&job.query().unwrap()[2..], &query[2..]);
+    e.meta_result(job, Some((ip, 60)));
+    e.meta_config(Command::MetaCheck);
+    for _ in 0..8 {
+        let Some(job) = e.meta_job(Instant::now()) else {
+            break;
+        };
+        e.meta_result(job, None);
+    }
+    assert_eq!(e.protection()[1].verified, 1);
+    assert!(e.protection()[1].failed > 0);
+    e.process(&request, true, 1, &mut sink);
+    e.process(&response, false, 1, &mut sink);
+    let packet = sink.0.last().unwrap();
+    assert_eq!(
+        r2o_core::dns::parse_address_reply(&packet[48..], &query, name).unwrap(),
+        [ip]
+    );
+    let a = r2o_core::dns::build_a_query(42, name).unwrap();
+    let mut nx = a.clone();
+    nx[2..4].copy_from_slice(&[0x81, 0x83]);
+    e.process(&frame(true, true, 53, true, &a), true, 1, &mut sink);
+    e.process(&frame(true, false, 53, true, &nx), false, 1, &mut sink);
+    assert_eq!(e.stats.meta_repaired, 1);
+    e.reset("B".into());
+    e.process(&request, true, 1, &mut sink);
+    e.process(&response, false, 1, &mut sink);
+    assert_eq!(sink.0.last().unwrap(), &response);
+}
+
+#[test]
 fn protector_only_repairs_verified_matching_a_records() {
     let mut e = init();
     let mut sink = Capture::default();

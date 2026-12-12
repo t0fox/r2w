@@ -75,6 +75,8 @@ verify_file("service/src/telegram/mtproto_response_observer.tsv",
             "crates/r2o-telegram/tests/fixtures/mtproto_response_observer.tsv")
 print(f"Verified 16 imported files at {rev}")
 
+check("engine/src/protector.rs", fragment("crates/r2o-telegram/src/meta_edge.rs",
+      "pub const META_HOSTS", "/// Возвращает точное"))
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
       "pub fn cf_ws_domains(", "pub(crate) async fn connect_cf_domain_with_outbound_opts("))
 voice = "crates/r2o-datapath/src/r2o_voice.rs"

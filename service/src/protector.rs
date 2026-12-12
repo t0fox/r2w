@@ -5,7 +5,7 @@ use native_tls::{TlsConnector, TlsStream};
 use socket2::{Domain, Socket, Type};
 use std::{
     io::{self, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,12 +18,16 @@ fn connect(
     engine: &Mutex<Engine>,
     job: &MetaJob,
     tls: &TlsConnector,
-    ip: Ipv4Addr,
+    ip: IpAddr,
     host: &str,
 ) -> io::Result<TlsStream<TcpStream>> {
-    let peer = SocketAddr::new(ip.into(), 443);
-    let s = Socket::new(Domain::IPV4, Type::STREAM, None)?;
-    s.bind(&SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0).into())?;
+    let peer = SocketAddr::new(ip, 443);
+    let s = Socket::new(Domain::for_address(peer), Type::STREAM, None)?;
+    let any = match ip {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    s.bind(&SocketAddr::new(any, 0).into())?;
     {
         let mut state = engine.lock().unwrap();
         if !state.meta_current(job) {
@@ -38,11 +42,17 @@ fn connect(
     tls.connect(host, TcpStream::from(s))
         .map_err(io::Error::other)
 }
-fn checked(engine: &Mutex<Engine>, job: &MetaJob) -> io::Result<(Ipv4Addr, u32)> {
+fn checked(engine: &Mutex<Engine>, job: &MetaJob) -> io::Result<(IpAddr, u32)> {
     let tls = TlsConnector::new().map_err(io::Error::other)?;
     let query = job.query().ok_or(io::ErrorKind::InvalidInput)?;
     const RESOLVER: &str = "cloudflare-dns.com";
-    let mut stream = connect(engine, job, &tls, Ipv4Addr::new(1, 1, 1, 1), RESOLVER)?;
+    let mut stream = connect(
+        engine,
+        job,
+        &tls,
+        Ipv4Addr::new(1, 1, 1, 1).into(),
+        RESOLVER,
+    )?;
     write!(
         stream,
         "POST /dns-query HTTP/1.1\r\nHost: {RESOLVER}\r\nAccept: application/dns-message\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
