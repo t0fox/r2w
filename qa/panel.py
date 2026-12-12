@@ -41,7 +41,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  if(!enabled)for(const k in stats)stats[k]=k.endsWith('_ms')?null:0;
  return {portable,version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,minimize:test.minimize??true,connection:test.connection,
  resources:{system:88.1,svc:portable&&!enabled?null:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans,domains:['example.org','example.org','example.net','example.net']},
- service:{enabled,running:portable?enabled:running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
+ service:{enabled,running:portable?enabled:running,desired:enabled,version:'0.1.0',network:'ethernet',network_epoch:test.epoch||'1',stats:running?stats:{},capacity:2048,
  experience:!brief&&filled?catalog.map(r=>({...r,average_ms:r.ms,successes:4,rejected_at:0})):[],
  dc_checks:test.checked?Array.from({length:10},(_,i)=>({dc:Math.floor(i/2)+1,media:!!(i%2),stage:i===3?'timeout':'ok',ms:65+i})):[],
  catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
@@ -121,7 +121,8 @@ with sync_playwright() as pw:
       return !samples && test.lastControl.op === 'overview' && !test.lastControl.sample &&
         current === document.querySelector('#active-flows .flow-detail');
     }""")
-    click("#freeze")
+    page.evaluate("test.epoch='2'; poll()")
+    page.wait_for_function("document.getElementById('freeze').getAttribute('aria-pressed')==='false'")
     go("now")
     click("#shortcuts a[href='#boxes-list-title']")
     page.wait_for_timeout(600)

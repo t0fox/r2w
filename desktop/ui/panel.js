@@ -511,8 +511,10 @@ function searches() {
   }
 }
 let frozen = null;
+const currentSnapshot = () => frozen && ready && service.enabled &&
+  frozen.network === service.network && frozen.network_epoch === service.network_epoch;
 function livePage() {
-  if (!ready || !service.enabled || frozen?.network !== service.network) frozen = null;
+  if (!currentSnapshot()) frozen = null;
   const data = frozen || service;
   const counters = data.stats || {};
   put('search-ranked',ready ? num(counters.ranked || 0) : '—');
@@ -1519,7 +1521,7 @@ function render(data) {
   if (document.hidden) return;
   if (state.resources) recordMemory();
   if (first) show('now', true);
-  else if (!(screen === 'live' && frozen && ready && service.enabled && frozen.network === service.network))
+  else if (!(screen === 'live' && currentSnapshot()))
     renderPage();
 }
 function poll() {

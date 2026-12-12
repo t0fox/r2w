@@ -149,6 +149,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub catalog_revision: String,
     #[serde(default)]
+    pub network_epoch: String,
+    #[serde(default)]
     pub process_times: Option<(u64, u64)>,
     pub version: String,
     pub running: bool,

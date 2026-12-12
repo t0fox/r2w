@@ -265,6 +265,7 @@ impl Service {
         let e = self.engine.lock().unwrap();
         Snapshot {
             process_times,
+            network_epoch: format!("{}:{}", process_times.map_or(0, |t| t.0), e.network_epoch()),
             catalog_revision: format!(
                 "{}:{}",
                 process_times.map_or(0, |t| t.0),

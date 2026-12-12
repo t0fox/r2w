@@ -127,6 +127,9 @@ pub struct Engine {
     pub log: std::collections::VecDeque<String>,
 }
 impl Engine {
+    pub fn network_epoch(&self) -> u64 {
+        self.generation
+    }
     pub fn live_stats(&self) -> Stats {
         Stats {
             active: self.flows.len(),
