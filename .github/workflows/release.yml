@@ -145,3 +145,20 @@ jobs:
             git push origin HEAD:main && exit 0
           done
           exit 1
+
+  reproduce:
+    if: github.event_name == 'push' && github.event.before == '9089a4fe6f481059cc06d49ea4b179327116c347'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Проверить 0.1.8 из обычной учётной записи
+        run: |
+          Invoke-WebRequest 'https://github.com/t0fox/r2w/releases/download/v0.1.8-preview.1/R2W-Desktop-x64.exe' -OutFile old.exe
+          if ((Get-FileHash old.exe).Hash -ne '5cec1752baab03939890f80e7ff13fe932a2c50777f3265e9bfb5fa6fa85801b') { throw 'Unexpected build' }
+          $process = Start-Process ./old.exe -ArgumentList /S -PassThru -Wait
+          if ($process.ExitCode) {throw 'Installer failed'}
+          try { ./qa/standard-user.ps1 }
+          finally { Start-Process "$env:ProgramFiles\R2W Desktop\Uninstall.exe" -ArgumentList /S -Wait }
