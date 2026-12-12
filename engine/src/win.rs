@@ -190,6 +190,24 @@ impl Server {
         let start = Instant::now();
         let mut data = Vec::new();
         while start.elapsed().as_millis() < timeout as u128 {
+            // On a PIPE_NOWAIT server an empty ReadFile can report EOF
+            // while the peer is still connected. Don't discard a buffered
+            // reply until the client has had time to read and acknowledge it.
+            let mut pending = 0;
+            unsafe {
+                check(PeekNamedPipe(
+                    self.0.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut pending,
+                    null_mut(),
+                ))?;
+            }
+            if pending == 0 {
+                sleep(WAIT);
+                continue;
+            }
             let mut b = [0; 64];
             match self.0.read(&mut b) {
                 Ok(0) => return Err(invalid()),
@@ -211,7 +229,10 @@ impl Server {
     pub fn poll(&mut self, answer: impl FnOnce(Command) -> Snapshot) -> io::Result<()> {
         let h = self.0.as_raw_handle();
         unsafe {
-            if ConnectNamedPipe(h, null_mut()) == 0 {
+            if ConnectNamedPipe(h, null_mut()) != 0 {
+                // In nonblocking mode a successful first call means listening.
+                return Ok(());
+            } else {
                 match GetLastError() {
                     ERROR_PIPE_LISTENING => return Ok(()),
                     ERROR_PIPE_CONNECTED => (),

@@ -33,18 +33,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             network::Adapters.context()?;
         }
         Some("--health") => {
-            for _ in 0..50 {
-                if let Ok(s) = Local.request(Command::Status)
-                    && s.version == VERSION
-                    && s.running
-                    && (!s.desired || s.enabled)
-                    && s.error.is_empty()
-                {
-                    return Ok(());
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let reason = match Local.request(Command::Status) {
+                    Ok(s)
+                        if s.version == VERSION
+                            && s.running
+                            && (!s.desired || s.enabled)
+                            && s.error.is_empty() =>
+                    {
+                        return Ok(());
+                    }
+                    Ok(s) => format!("service {}: {}", s.version, s.error),
+                    Err(e) => e.to_string(),
+                };
+                if Instant::now() >= deadline {
+                    return Err(format!("IPC health check: {reason}").into());
                 }
                 thread::sleep(Duration::from_millis(200));
             }
-            return Err("IPC health check".into());
         }
         Some(
             cmd @ ("--status" | "--enable" | "--disable" | "--clear" | "--telegram-on"

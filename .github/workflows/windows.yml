@@ -26,6 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          key: full-workspace-v1
       - name: Test engine and updater
         run: |
           cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-engine -p r2o-desktop
