@@ -168,6 +168,9 @@ jobs:
         run: |
           python -m pip install --quiet playwright
           if ($LASTEXITCODE) {throw 'playwright install'}
+          $env:PANEL_BROWSER = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          python -X utf8 qa/panel.py
+          if ($LASTEXITCODE) {throw 'panel regression'}
           $setup = Start-Process 'dist/R2W-Desktop-x64.exe' -ArgumentList /S -PassThru
           if (!$setup.WaitForExit(120000) -or $setup.ExitCode) {throw "Setup failed $($setup.ExitCode)"}
           $root = "$env:ProgramFiles\R2W Desktop"
