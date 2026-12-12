@@ -46,6 +46,8 @@ struct Trial {
 }
 struct Flow {
     id: u64,
+    catalog_revision: u64,
+    level: Option<ClientTlsLevel>,
     superseded: bool,
     address_only: bool,
     attempt: usize,
@@ -79,6 +81,8 @@ impl Flow {
         }
     }
 }
+mod client_tls;
+pub use client_tls::ClientDiagnostics;
 mod followup;
 pub use followup::{Check, public as public_endpoint};
 mod voice;
@@ -109,6 +113,7 @@ pub struct Engine {
     flows: HashMap<Key, Flow>,
     syn: HashMap<Key, Opening>,
     checks: followup::Followup,
+    alerts: client_tls::Alerts,
     partials: HashMap<Key, PartialQuic>,
     latest_rtc: u64,
     voice_serial: u64,
@@ -171,6 +176,7 @@ impl Engine {
         self.flows.clear();
         self.syn.clear();
         self.checks = Default::default();
+        self.alerts = Default::default();
         self.partials.clear();
         self.outcomes.clear();
         self.protector.reset();
@@ -191,7 +197,7 @@ impl Engine {
     pub fn exclude_probe(&mut self, local_port: u16, peer: SocketAddr) {
         self.own.insert((local_port, peer), Instant::now());
     }
-    fn reject(&mut self, f: Flow, at: Instant, alert: bool) {
+    fn reject(&mut self, f: &Flow, at: Instant) {
         if f.superseded
             || f.address_only
             || f.generation != self.generation
@@ -215,17 +221,11 @@ impl Engine {
         if f.id <= entry.last_flow {
             return;
         }
-        self.checks.schedule(&f, at);
+        self.checks.schedule(f, at);
         entry.last_flow = f.id;
         entry.attempt = entry.attempt.saturating_add(1);
         entry.tried |= f.recipe.bit();
         entry.last = at;
-        if alert {
-            self.config.catalog.strike(&f.target, f.recipe, now());
-            self.stats.strikes += 1;
-            self.catalog_revision += 1;
-            self.dirty = true;
-        }
     }
     pub fn tick(&mut self, at: Instant) {
         if self
@@ -244,6 +244,7 @@ impl Engine {
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
         self.protector.tick(at);
         self.checks.prune(at);
+        self.alerts.prune(at);
         self.syn
             .retain(|_, t| at.saturating_duration_since(t.start) < Duration::from_secs(30));
         self.partials
@@ -256,17 +257,23 @@ impl Engine {
             .extract_if(|_, f| at.duration_since(f.start) > Duration::from_secs(5))
             .map(|(_, f)| f)
             .collect();
-        for f in lost {
+        for mut f in lost {
+            self.stats
+                .client_tls
+                .promote(&mut f, ClientTlsLevel::Recheck, "recheck-only");
             self.observe(&f, at, "timeout");
             self.stats.timeouts += 1;
-            self.reject(f, at, false)
+            self.reject(&f, at)
         }
         self.stats.active = self.flows.len();
     }
-    fn confirm(&mut self, f: Flow, at: Instant, evidence: Evidence) {
+    fn confirm(&mut self, mut f: Flow, at: Instant, evidence: Evidence) {
         if f.generation != self.generation || f.target.network != self.network {
             return;
         }
+        self.stats
+            .client_tls
+            .promote(&mut f, ClientTlsLevel::ServerHello, "handshake-progress");
         self.observe(
             &f,
             at,
@@ -422,16 +429,26 @@ impl Engine {
                 }
                 return None;
             }
-            let f = self.flows.get_mut(&k)?;
+            let Some(f) = self.flows.get_mut(&k) else {
+                if let Some(t) = tcp.filter(|t| t.flags & 0x16 == 0x10) {
+                    self.later_hello(&k, t.sequence, t.acknowledgment, data, at);
+                }
+                return None;
+            };
             if at.duration_since(f.start) > Duration::from_secs(5) {
                 return None;
             }
             let evidence = if let Some(t) = tcp {
                 if t.flags & 4 != 0 {
                     if t.sequence == f.next && (t.flags & 0x10 == 0 || t.acknowledgment == f.end) {
-                        let f = self.flows.remove(&k)?;
+                        let mut f = self.flows.remove(&k)?;
+                        self.stats.client_tls.promote(
+                            &mut f,
+                            ClientTlsLevel::Recheck,
+                            "recheck-only",
+                        );
                         self.observe(&f, at, "reset");
-                        self.reject(f, at, false);
+                        self.reject(&f, at);
                     }
                     return None;
                 }
@@ -443,6 +460,9 @@ impl Engine {
                 }
                 if !f.acked {
                     f.acked = true;
+                    self.stats
+                        .client_tls
+                        .promote(f, ClientTlsLevel::Ack, "transport-only");
                     self.stats.ack += 1
                 }
                 if f.http.is_none()
@@ -450,9 +470,7 @@ impl Engine {
                     && matches!(data, [21, 3, 1..=3, 0, 2, 2, 1..=255])
                 {
                     let f = self.flows.remove(&k)?;
-                    self.stats.tls_alerts += 1;
-                    self.observe(&f, at, "alert");
-                    self.reject(f, at, true);
+                    self.client_alert(k, f, at);
                     return None;
                 }
                 if let Some(http) = &mut f.http {
@@ -477,11 +495,18 @@ impl Engine {
                     Evidence::Application
                 } else {
                     let reply = tls::parse(data);
+                    if reply.record_type == 23 && reply.record_end.is_some() {
+                        self.stats.client_tls.promote(
+                            f,
+                            ClientTlsLevel::EncryptedRecord,
+                            "encrypted-content-unknown",
+                        );
+                    }
                     if !reply.is_server_hello || reply.record_end.is_none() || data.len() < 47 {
                         if t.flags & 1 != 0 {
                             let f = self.flows.remove(&k)?;
                             self.observe(&f, at, "closed");
-                            self.reject(f, at, false);
+                            self.reject(&f, at);
                         }
                         return None;
                     }
@@ -509,6 +534,7 @@ impl Engine {
                 return None;
             }
             if t.flags & 2 != 0 {
+                self.alerts.forget(&k);
                 if t.flags & 0x14 == 0 && self.syn.len() < MAX_FLOWS {
                     let ack = t.sequence.wrapping_add(1);
                     if self
@@ -596,6 +622,7 @@ impl Engine {
                 if !hello.is_client_hello {
                     return None;
                 }
+                self.alerts.forget(&k);
                 if peer.port() == 443
                     && hello.sni_range.is_none()
                     && valid_no_sni_client_hello(data)
@@ -812,26 +839,29 @@ impl Engine {
                 self.stats.voice_ms = None;
             }
         }
-        self.flows.insert(
-            k,
-            Flow {
-                id: self.next_id,
-                superseded: false,
-                address_only,
-                attempt: step.saturating_add(1),
-                target,
-                recipe: chosen,
-                warm,
-                start: at,
-                acked: false,
-                first_seq: input.seq,
-                end,
-                next,
-                http,
-                quic: qid,
-                generation: self.generation,
-            },
-        );
+        let mut f = Flow {
+            id: self.next_id,
+            catalog_revision: self.catalog_revision,
+            level: None,
+            superseded: false,
+            address_only,
+            attempt: step.saturating_add(1),
+            target,
+            recipe: chosen,
+            warm,
+            start: at,
+            acked: false,
+            first_seq: input.seq,
+            end,
+            next,
+            http,
+            quic: qid,
+            generation: self.generation,
+        };
+        self.stats
+            .client_tls
+            .promote(&mut f, ClientTlsLevel::Applied, "execution-only");
+        self.flows.insert(k, f);
         Some(true)
     }
 }

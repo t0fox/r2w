@@ -815,6 +815,191 @@ fn rtp_progress_matches_upstream_with_wrap_duplicates_and_invalid_headers() {
     assert_eq!(e.stats.voice, 1);
 }
 
+fn tls_frame(v6: bool, out: bool, port: u16, data: &[u8]) -> Vec<u8> {
+    let mut p = frame(v6, out, 443, false, data);
+    let offset = if v6 { 40 } else { 20 };
+    if out {
+        p[offset..offset + 2].copy_from_slice(&port.to_be_bytes());
+    } else {
+        p[offset + 2..offset + 4].copy_from_slice(&port.to_be_bytes());
+        p[offset + 8..offset + 12].copy_from_slice(
+            &(u32::MAX - 30)
+                .wrapping_add(HELLO.len() as u32)
+                .to_be_bytes(),
+        );
+    }
+    p
+}
+const FATAL: &[u8] = &[21, 3, 3, 0, 2, 2, 40];
+
+#[test]
+fn tls_strongest_signal_counts_once_for_each_execution() {
+    for v6 in [true, false] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let send = tls_frame(v6, true, 32100, HELLO);
+        for _ in 0..2 {
+            e.process(&send, true, 2, &mut sink);
+        }
+        assert_eq!(e.stats.client_tls.applied_only, 1);
+        for data in [&[][..], &FATAL[..6], &[]] {
+            e.process(&tls_frame(v6, false, 32100, data), false, 2, &mut sink);
+        }
+        assert_eq!(e.stats.client_tls.transport_ack, 1);
+        assert_eq!(e.stats.client_tls.applied_only, 0);
+        let encrypted = tls_frame(v6, false, 32100, &[23, 3, 3, 0, 1, 1]);
+        e.process(&encrypted, false, 2, &mut sink);
+        assert_eq!(e.stats.client_tls.encrypted_record, 1);
+        assert_eq!(e.stats.client_tls.transport_ack, 0);
+        assert_eq!(e.stats.protocol, 0);
+        for _ in 0..2 {
+            e.process(&tls_frame(v6, false, 32100, FATAL), false, 2, &mut sink);
+        }
+        assert_eq!(e.stats.client_tls.encrypted_record, 0);
+        assert_eq!(e.stats.client_tls.explicit_peer_alert, 1);
+        assert_eq!(e.stats.strikes, 0);
+        assert!(e.config.catalog.experience.is_empty());
+        assert!(!e.dirty);
+        e.process(&send, true, 2, &mut sink);
+        assert_eq!(e.latest()[0].attempt, 2);
+        assert_ne!(e.latest()[0].recipe, e.outcomes[0].recipe);
+        let answer = tls_frame(v6, false, 32100, &server());
+        e.process(&answer, false, 2, &mut sink);
+        assert_eq!(e.stats.client_tls.explicit_peer_alert, 1);
+        assert_eq!(e.stats.client_tls.server_hello, 1);
+        assert_eq!(e.stats.application, 0);
+        assert_eq!(e.config.catalog.experience.len(), 1);
+        let snapshot: Stats =
+            serde_json::from_slice(&serde_json::to_vec(&e.stats).unwrap()).unwrap();
+        assert_eq!(
+            snapshot.client_tls.last.as_deref(),
+            Some("handshake-progress")
+        );
+    }
+}
+
+#[test]
+fn later_tls_hello_only_reverses_the_matching_live_rejection() {
+    use std::time::{Duration, Instant};
+    for v6 in [true, false] {
+        for case in 0..5 {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let send = tls_frame(v6, true, 32100, HELLO);
+            let answer = tls_frame(v6, false, 32100, &server());
+            e.process(&send, true, 1, &mut sink);
+            e.process(&answer, false, 1, &mut sink);
+            let owner = e.config.catalog.rows[0].clone();
+            e.process(&send, true, 1, &mut sink);
+            e.process(&tls_frame(v6, false, 32100, FATAL), false, 1, &mut sink);
+            assert_eq!(e.stats.strikes, 1);
+            assert_eq!(e.config.catalog.exact(&owner.target, now()), None);
+            e.process(&answer, false, 2, &mut sink);
+            e.process(&tls_frame(v6, false, 32101, &server()), false, 1, &mut sink);
+            let mut wrong = answer.clone();
+            wrong[if v6 { 51 } else { 31 }] ^= 1;
+            e.process(&wrong, false, 1, &mut sink);
+            assert_eq!(e.stats.client_tls.recovered, 0);
+            match case {
+                1 => e.tick(Instant::now() + Duration::from_secs(31)),
+                2 => e.reset("B".into()),
+                3 => {
+                    let mut syn = tls_frame(v6, true, 32100, &[]);
+                    syn[if v6 { 53 } else { 33 }] = 2;
+                    e.process(&syn, true, 1, &mut sink);
+                }
+                4 => {
+                    e.process(&tls_frame(v6, true, 32101, HELLO), true, 1, &mut sink);
+                    e.process(&tls_frame(v6, false, 32101, FATAL), false, 1, &mut sink);
+                }
+                _ => {}
+            }
+            for _ in 0..2 {
+                e.process(&answer, false, 1, &mut sink);
+            }
+            let corrected = matches!(case, 0 | 4);
+            assert_eq!(
+                e.config.catalog.exact(&owner.target, now()),
+                corrected.then_some(owner.recipe)
+            );
+            assert_eq!(e.stats.client_tls.recovered, u64::from(corrected));
+            assert_eq!(e.config.catalog.experience[0].successes, 1);
+            if corrected {
+                assert_eq!(e.stats.client_tls.server_hello, 2);
+                assert_eq!(e.stats.client_tls.explicit_peer_alert, u64::from(case == 4));
+                assert_eq!(e.outcomes.len(), if case == 4 { 3 } else { 2 });
+                e.process(&send, true, 1, &mut sink);
+                assert_eq!(e.latest()[0].attempt, if case == 4 { 3 } else { 1 });
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_catalog_or_missing_history_cannot_penalize_a_binding() {
+    for reason in [
+        "catalog-changed",
+        "no-comparable-local-success",
+        "no-current-owner",
+    ] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let send = tls_frame(false, true, 32100, HELLO);
+        let answer = tls_frame(false, false, 32100, &server());
+        e.process(&send, true, 1, &mut sink);
+        e.process(&answer, false, 1, &mut sink);
+        e.process(&send, true, 1, &mut sink);
+        match reason {
+            "catalog-changed" => {
+                e.process(&send, true, 3, &mut sink);
+                e.process(&answer, false, 3, &mut sink);
+            }
+            "no-comparable-local-success" => e.config.catalog.experience.clear(),
+            _ => e.config.catalog.rows.clear(),
+        }
+        e.process(&tls_frame(false, false, 32100, FATAL), false, 1, &mut sink);
+        assert_eq!(e.stats.client_tls.last.as_deref(), Some(reason));
+        assert_eq!(e.stats.strikes, 0);
+        assert!(
+            e.config
+                .catalog
+                .experience
+                .iter()
+                .all(|e| !e.suspended(now()))
+        );
+    }
+}
+
+#[test]
+fn limit_rejections_but_keep_their_successful_history() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let send = tls_frame(false, true, 32100, HELLO);
+    let answer = tls_frame(false, false, 32100, &server());
+    let alert = tls_frame(false, false, 32100, FATAL);
+    for interface in 1..=17 {
+        e.process(&send, true, interface, &mut sink);
+        e.process(&answer, false, interface, &mut sink);
+        e.process(&send, true, interface, &mut sink);
+        e.process(&alert, false, interface, &mut sink);
+    }
+    assert_eq!(e.config.catalog.experience.len(), 17);
+    for entry in &e.config.catalog.experience {
+        assert_eq!(entry.suspended(now()), entry.target.interface != 1);
+    }
+    let mut restored: Config =
+        serde_json::from_slice(&serde_json::to_vec(&e.config).unwrap()).unwrap();
+    restored.catalog.prune(now() + 601);
+    assert_eq!(restored.catalog.experience.len(), 17);
+    assert!(
+        restored
+            .catalog
+            .experience
+            .iter()
+            .all(|e| e.rejected_at == 0)
+    );
+}
+
 #[test]
 fn experience_survives_reload_without_promoting_other_paths() {
     let mut e = init();

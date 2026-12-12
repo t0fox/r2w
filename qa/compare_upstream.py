@@ -99,6 +99,12 @@ check("desktop/ui/cpu-history.js", fragment(assets + "panel.js",
 check("desktop/ui/upstream.css", fragment(assets + "panel.css",
       ".cpu-history {", ".discovery-cpu-details {"))
 
+client = "crates/r2o-controller/src/discovery/outcomes/client.rs"
+check("engine/src/path/client_tls.rs", fragment(client, "impl ClientDiagnostics {", "pub fn applies_to_client_tls"))
+for const, path in (("FLOW", "engine/src/path/client_tls.rs"), ("STRIKE", "engine/src/learning.rs")):
+    for suffix in ("CAPACITY", "TTL"):
+        check(path, fragment(client, f"const {const}_{suffix}:", ";") + ";")
+
 outcomes = "crates/r2o-controller/src/discovery/outcomes.rs"
 check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struct Outcomes {"))
 check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))

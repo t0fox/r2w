@@ -92,6 +92,7 @@ pub struct Stats {
     pub rtc_port: Option<u16>,
     pub rtc_stage: u8,
     pub tls_alerts: u64,
+    pub client_tls: ClientDiagnostics,
     pub family_trials: u64,
     pub ranked: u64,
     pub strikes: u64,

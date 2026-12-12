@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const CAPACITY: usize = 64;
 const DAY: u64 = 86400;
 const MAX_AGE: u64 = 7 * DAY;
+const STRIKE_CAPACITY: usize = 16;
 const STRIKE_TTL: u64 = 10 * 60;
 const REPEATED_EVIDENCE_RANK: u32 = 1 << 17;
 
@@ -17,20 +18,27 @@ pub struct Entry {
     pub average_ms: u16,
     pub average_probes: u8,
     pub rejected_at: u64,
+    // Номер исполнения уникален только в текущем процессе.
+    #[serde(skip)]
+    rejected_by: u64,
     pub application: bool,
     #[serde(default)]
     cost_fraction: u8,
 }
 impl Entry {
     pub fn suspended(&self, now: u64) -> bool {
-        self.rejected_at != 0
+        self.successes > 0
+            && self.rejected_at != 0
             && now
                 .checked_sub(self.rejected_at)
                 .is_some_and(|age| age <= STRIKE_TTL)
     }
+    fn clear_rejection(&mut self) {
+        self.rejected_at = 0;
+        self.rejected_by = 0;
+    }
     fn valid(&self, now: u64) -> bool {
-        self.recipe.compatible(&self.target)
-            && (self.suspended(now) || self.successes > 0 && fresh(self.success_at, now))
+        self.recipe.compatible(&self.target) && self.successes > 0 && fresh(self.success_at, now)
     }
     fn score(&self, now: u64) -> u32 {
         if self.successes == 0 || !fresh(self.success_at, now) || self.suspended(now) {
@@ -105,6 +113,29 @@ impl Catalog {
     pub(crate) fn prune_history(&mut self, now: u64) {
         self.experience.retain(|entry| entry.valid(now));
         self.experience.truncate(CAPACITY);
+        self.limit_strikes(now, STRIKE_CAPACITY);
+    }
+    fn limit_strikes(&mut self, now: u64, limit: usize) {
+        let mut active = 0;
+        for entry in &mut self.experience {
+            if entry.suspended(now) {
+                active += 1;
+            } else {
+                entry.clear_rejection();
+            }
+        }
+        while active > limit {
+            let Some(oldest) = self
+                .experience
+                .iter_mut()
+                .filter(|e| e.rejected_at != 0)
+                .min_by_key(|e| (e.rejected_at, e.rejected_by))
+            else {
+                break;
+            };
+            oldest.clear_rejection();
+            active -= 1;
+        }
     }
     fn touch(&mut self, target: &Target, recipe: Recipe) -> &mut Entry {
         let entries = &mut self.experience;
@@ -122,6 +153,7 @@ impl Catalog {
                 average_ms: 0,
                 average_probes: 0,
                 rejected_at: 0,
+                rejected_by: 0,
                 application: false,
                 cost_fraction: 0,
             }
@@ -139,10 +171,31 @@ impl Catalog {
         );
         record.success_at = b.at;
         record.application = b.evidence == Evidence::Application;
-        record.rejected_at = 0;
+        record.clear_rejection();
     }
-    pub(crate) fn strike(&mut self, t: &Target, recipe: Recipe, at: u64) {
-        self.touch(t, recipe).rejected_at = at;
+    pub(crate) fn strike(&mut self, t: &Target, recipe: Recipe, at: u64, id: u64) -> bool {
+        let Some(index) = self.experience.iter().position(|e| {
+            &e.target == t && e.recipe == recipe && e.successes > 0 && fresh(e.success_at, at)
+        }) else {
+            return false;
+        };
+        self.experience[index].clear_rejection();
+        self.limit_strikes(at, STRIKE_CAPACITY - 1);
+        let entry = &mut self.experience[index];
+        entry.rejected_at = at;
+        entry.rejected_by = id;
+        true
+    }
+    pub(crate) fn recover(&mut self, t: &Target, recipe: Recipe, id: u64) -> bool {
+        let Some(entry) = self
+            .experience
+            .iter_mut()
+            .find(|e| id != 0 && e.rejected_by == id && &e.target == t && e.recipe == recipe)
+        else {
+            return false;
+        };
+        entry.clear_rejection();
+        true
     }
     pub(crate) fn paused(&self, t: &Target, recipe: Recipe, at: u64) -> bool {
         self.experience
