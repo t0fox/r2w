@@ -171,10 +171,11 @@ def extract_portable(archive, digest):
 
 def sources(commit):
     # Export an allowlist from the exact tested tree, never the CI working directory.
+    # Git pathspecs without glob magic match slashes, including reports in docs/results/.
     archive = command("git", "archive", "--format=tar", "--prefix=r2w-source/", commit, "--",
                       "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "desktop", "engine",
                       "service", "packaging", "tests", "LICENSE", "THIRD_PARTY_NOTICES.md",
-                      "docs/*.txt", "docs/build.md")
+                      ":(glob)docs/*.txt", "docs/build.md")
     return lzma.compress(archive)
 
 

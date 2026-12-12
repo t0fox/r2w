@@ -127,7 +127,8 @@ class DesktopRelease(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(r.sources(head))) as archive:
             names=[n.removeprefix("r2w-source/") for n in archive.getnames()]
             for name in ["LICENSE","THIRD_PARTY_NOTICES.md","Cargo.lock","packaging/version.py",
-                         "desktop/release-public.pem","docs/traffic-components-mit.txt"]:
+                         "desktop/release-public.pem","docs/traffic-components-mit.txt",
+                         "docs/r2o-prior-mit.txt","docs/tg-ws-proxy-MIT.txt"]:
                 self.assertIn(name,names)
             self.assertFalse(any(n.startswith((".git","docs/results","website/","qa/")) for n in names))
 
