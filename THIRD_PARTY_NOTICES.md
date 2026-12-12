@@ -4,7 +4,7 @@ Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 
 Originally derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
 on 2026-12-12. The r2o-core and tg-ws-proxy-rs dependencies now use upstream
-commit 7ee6b345976f91077a9730d4e64786a0e03f5f7c. Desktop adaptations
+commit dd945ccde90dc0e7de102553a69ea4f074a219f9. Desktop adaptations
 are in engine/src, service/src and desktop/slint and desktop/src. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
@@ -55,7 +55,7 @@ integration are maintained here.
 
 The native Slint panel is adapted from the R2O design, palette, symbols,
 favicon.svg, meta-marks.png, fonts and dashboard motion at
-https://github.com/t0fox/r2o/tree/7ee6b345976f91077a9730d4e64786a0e03f5f7c/crates/r2o-panel/assets
+https://github.com/t0fox/r2o/tree/dd945ccde90dc0e7de102553a69ea4f074a219f9/crates/r2o-panel/assets
 (AGPL-3.0-only). No web scripts are shipped. Manrope, IBM Plex Mono and Unbounded
 are supplied as merged and renamed static variants (R2W Sans, R2W Mono, R2W Display).
 See desktop/slint/assets/OFL-*.txt for copyright and SIL Open Font License terms

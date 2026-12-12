@@ -1,5 +1,5 @@
 //! Карточки коробок и опыт Discovery по снимку службы Windows.
-//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 7ee6b34.
+//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O dd945cc.
 use super::*;
 use crate::{BoxInfo, PlanInfo, Proof};
 use engine::{Binding, Entry, Evidence};
