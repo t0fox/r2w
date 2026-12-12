@@ -1,0 +1,54 @@
+{
+  "Rust": {
+    "size": 176244,
+    "percentage": "47.15",
+    "files": [
+      "desktop/build.rs",
+      "desktop/src/bin/r2w-folder.rs",
+      "desktop/src/catalog.rs",
+      "desktop/src/main.rs",
+      "desktop/src/portable.rs",
+      "desktop/src/resources.rs",
+      "desktop/src/update.rs",
+      "engine/src/discovery.rs",
+      "engine/src/learning.rs",
+      "engine/src/lib.rs",
+      "engine/src/path.rs",
+      "engine/src/path/followup.rs",
+      "engine/src/path/rtp.rs",
+      "engine/src/path/voice.rs",
+      "engine/src/protector.rs",
+      "engine/src/win.rs",
+      "service/src/divert.rs",
+      "service/src/main.rs",
+      "service/src/network.rs",
+      "service/src/protector.rs",
+      "service/src/telegram.rs",
+      "service/src/tg_check.rs"
+    ]
+  },
+  "JavaScript": {
+    "size": 115218,
+    "percentage": "30.82",
+    "files": [
+      "desktop/ui/catalog.js",
+      "desktop/ui/cpu-history.js",
+      "desktop/ui/panel-motion.js",
+      "desktop/ui/panel.js"
+    ]
+  },
+  "HTML": {
+    "size": 53716,
+    "percentage": "14.37",
+    "files": [
+      "desktop/ui/index.html"
+    ]
+  },
+  "CSS": {
+    "size": 28606,
+    "percentage": "7.65",
+    "files": [
+      "desktop/ui/panel.css"
+    ]
+  }
+}
