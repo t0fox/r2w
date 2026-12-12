@@ -27,7 +27,7 @@ component BoxHeader inherits Rectangle {
     in property <BoxInfo> data;
     in property <bool> opened;
     private property <bool> narrow: self.width < 805px;
-    private property <int> shown: min(data.tags.length, opened && !narrow ? 12 : 2);
+    private property <int> shown: min(data.tags.length, opened && narrow ? 2 : 12);
     private property <int> columns: root.width > 850px && root.shown > 2 ? 2 : 1;
     private property <length> meta-width: columns * (narrow ? 186px : 191px);
     height: max(86px, 42px + ceil(shown / columns) * 26px);
@@ -88,7 +88,8 @@ component FamilyHeader inherits Card {
 export component CatalogLine inherits Rectangle {
     in property <Item> data;
     private property <BoxInfo> info: data.box-row ? D.box-list[data.mark] : { };
-    height: data.family-row ? 77px : data.box-row ? max(86px,42px + min(2,info.tags.length) * 26px) + 7px :
+    private property <int> tag-rows: ceil(min(12, info.tags.length) / (self.width > 854px && info.tags.length > 2 ? 2 : 1));
+    height: data.family-row ? 77px : data.box-row ? max(86px,42px + tag-rows * 26px) + 7px :
         data.header ? 50px : data.note != "" ? 67px : 44px;
     if root.data.box-row: Card {
         y: 0px; height: parent.height - 7px; border-radius: 10px;
@@ -108,6 +109,13 @@ component PlanTile inherits Rectangle {
         triggered => {
             self.stop();
             if root.active { root.reveal(root.y,root.height); }
+        }
+    }
+    function toggle-plan() {
+        D.plan-key = self.active ? "" : self.data.id;
+        if D.plan-filter != "" {
+            D.plan-filter = D.plan-key;
+            D.filter-targets();
         }
     }
     private property <bool> active: data.id == D.plan-key;
@@ -134,8 +142,8 @@ component PlanTile inherits Rectangle {
             text: root.data.wins; font-size: 10px; }
         Arrow { x: parent.width - 19px; y: root.narrow ? 10px : (parent.height - self.height)/2; opened: root.active; }
         accessible-role: button; accessible-label: root.data.title;
-        accessible-action-default => { D.plan-key = root.active ? "" : root.data.id; }
-        area := TouchArea {mouse-cursor: pointer; clicked => {D.plan-key = root.active ? "" : root.data.id;}}
+        accessible-action-default => { root.toggle-plan(); }
+        area := TouchArea {mouse-cursor: pointer; clicked => {root.toggle-plan();}}
     }
     body := VerticalLayout {
         x: 1px; width: parent.width - 2px; y: root.head-height; height: self.preferred-height; spacing: 6px;
@@ -144,6 +152,15 @@ component PlanTile inherits Rectangle {
             Label {text: "Как работает план"; font-size: 13px; font-weight: 800;}
             Label {text: root.data.explanation; font-size: 13px; color: D.sub; wrap: word-wrap; overflow: clip; }
             Label {text: root.data.proof; color: D.ok; font-size: 12px; wrap: word-wrap; }
+            Btn {
+                text: D.plan-filter == root.data.id ? "Все цели коробки" : "Только цели плана";
+                selected: D.plan-filter == root.data.id; size: 12px; height: 30px;
+                clicked => {
+                    D.plan-filter = self.selected ? "" : root.data.id;
+                    D.box-query = ""; D.exact-target = ""; D.box-protocol = "";
+                    D.filter-targets();
+                }
+            }
         }
         Rectangle {
             background: D.bg;
@@ -247,18 +264,18 @@ export component BoxInspector inherits Card {
         }
         Rectangle {
             x: root.right; width: parent.width - self.x - root.pad;
-            private property <bool> filtered: D.box-protocol != "";
+            private property <bool> filtered: D.box-protocol != "" || D.plan-filter != "";
             private property <bool> stacked: filtered && self.width < 480px;
             private property <length> top: stacked ? 81px : 50px;
             Heading { x: 5px; y: 11px; height: 33px;
                 width: search.x - (parent.filtered && !parent.stacked ? 94px : 10px);
                 text: D.target-count; font-size: parent.width < 535px ? 12px : 14px; }
-            if D.box-protocol != "": Btn {
-                text: D.box-protocol + "  ×"; selected: true; size: 12px;
+            if self.filtered: Btn {
+                text: (D.plan-filter != "" ? "План" : D.box-protocol) + "  ×"; selected: true; size: 12px;
                 x: parent.stacked ? 5px : search.x - 84px; y: parent.stacked ? 48px : 13px;
                 width: 77px; height: 28px;
-                accessible-label: "Снять фильтр протокола " + D.box-protocol;
-                clicked => { D.box-protocol = ""; D.filter-targets(); }
+                accessible-label: D.plan-filter != "" ? "Показать все планы" : "Снять фильтр протокола " + D.box-protocol;
+                clicked => { D.box-protocol = ""; D.plan-filter = ""; D.filter-targets(); }
             }
             search := Field {
                 x: parent.width - self.width - 1px; y: 10px; width: min(247px, parent.width * 0.52); height: 33px;
@@ -274,7 +291,7 @@ export component BoxInspector inherits Card {
                 text: D.exact-target != "" ? "Привязки больше нет в каталоге" : "Целей по запросу нет"; }
             ListView {
                 y: parent.top + 30px; height: parent.height - self.y - 5px;
-                private property <string> q: D.box-query + D.box-protocol;
+                private property <string> q: D.box-query + D.box-protocol + D.plan-filter;
                 changed q => {self.content-y = 0px;}
                 for r in D.targets: TargetLine {data: r; width: parent.width;}
             }

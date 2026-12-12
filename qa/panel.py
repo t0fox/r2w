@@ -108,13 +108,18 @@ shots = base / "maximum"
 subprocess.run([exe, "--ui-test", shots, maximum, "normal"], cwd=base, timeout=60, check=True)
 report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
 limit = json.loads((shots / "catalog.json").read_text(encoding="utf-8"))
-assert report[2]["summary"][1:] == ["1", "7", "512"], report[2]
-assert limit["targets"] == 512 and limit["history"] == 0 and limit["wins"] == "—", limit
+assert report[2]["summary"][1:] == ["4", "8", "512"], report[2]
+assert limit["targets"] == 37 and limit["history"] == 0 and limit["wins"] == "—", limit
 assert limit["protocol"] == "QUIC · IPv4" and limit["evidence"] == "сервер ответил", limit
 assert (shots / "box-dark.png").stat().st_size > 5000
 filtered = json.loads((shots / "filters.json").read_text(encoding="utf-8"))
-assert filtered == dict(summary="Общая коробка · обмен подтверждён у 110 из 512", protocol="QUIC",
-                        matched=74, total=512, voice=37, voice_protocol=36, old=0, new=511, removed=True), filtered
+distribution = filtered.pop("distribution")
+assert len({key for key, _, _ in distribution}) == 4, distribution
+assert sorted((n, m) for key, n, m in distribution if key.startswith("auto-") and key != "auto-voice") == [(37, 1)] * 2
+assert ["auto-voice", 73, 1] in distribution and ["box-без-приметы", 365, 5] in distribution, distribution
+assert filtered == dict(summary="QUIC · IPv4", protocol="QUIC",
+                        matched=37, total=37, voice=37, voice_protocol=36, old=0, new=511, removed=True), filtered
+filtered["distribution"] = distribution
 assert (shots / "box-filter.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()

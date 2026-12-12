@@ -39,12 +39,15 @@ fn client_cid(data: &[u8], outbound: bool) -> Option<[u8; 21]> {
     Some(id)
 }
 struct Trial {
+    signal: Option<BoxSignal>,
     attempt: usize,
     tried: u16,
     last: Instant,
     last_flow: u64,
 }
 struct Flow {
+    received_payload: bool,
+    signal: Option<BoxSignal>,
     id: u64,
     catalog_revision: u64,
     level: Option<ClientTlsLevel>,
@@ -217,6 +220,7 @@ impl Engine {
             }
         }
         let entry = self.failed.entry(f.target.clone()).or_insert(Trial {
+            signal: None,
             attempt: 0,
             tried: 0,
             last: at,
@@ -226,6 +230,7 @@ impl Engine {
             return;
         }
         self.checks.schedule(f, at);
+        entry.signal = f.signal.or(entry.signal);
         entry.last_flow = f.id;
         entry.attempt = entry.attempt.saturating_add(1);
         entry.tried |= f.recipe.bit();
@@ -265,6 +270,10 @@ impl Engine {
             self.stats
                 .client_tls
                 .promote(&mut f, ClientTlsLevel::Recheck, "recheck-only");
+            // Только уже истёкший запрос TLS без данных от сервера.
+            if f.target.transport == 6 && f.http.is_none() && !f.received_payload {
+                f.signal = Some(BoxSignal::Silent);
+            }
             self.observe(&f, at, "timeout");
             self.stats.timeouts += 1;
             self.reject(&f, at)
@@ -317,7 +326,7 @@ impl Engine {
                 other.superseded = true;
             }
         }
-        self.failed.remove(&f.target);
+        let signal = self.failed.remove(&f.target).and_then(|trial| trial.signal);
         self.checks.cancel(&f.target);
         // Учитываем задержку повторов. После восьми свежих подтверждений
         // ограничиваем частоту записи на диск и передачи полного каталога.
@@ -337,6 +346,10 @@ impl Engine {
             Binding {
                 target: f.target,
                 recipe: f.recipe,
+                report: BindingReport {
+                    signal,
+                    ..Default::default()
+                },
                 evidence,
                 at: now(),
                 ms,
@@ -451,6 +464,11 @@ impl Engine {
                             ClientTlsLevel::Recheck,
                             "recheck-only",
                         );
+                        f.signal = Some(BoxSignal::Rst {
+                            ttl: v.hop_limit,
+                            tos: v.traffic_class,
+                            ipid: v.ip_id,
+                        });
                         self.observe(&f, at, "reset");
                         self.reject(&f, at);
                     }
@@ -462,6 +480,7 @@ impl Engine {
                 {
                     return None;
                 }
+                f.received_payload |= !data.is_empty();
                 if !f.acked {
                     f.acked = true;
                     self.stats
@@ -844,6 +863,8 @@ impl Engine {
             }
         }
         let mut f = Flow {
+            received_payload: false,
+            signal: None,
             id: self.next_id,
             catalog_revision: self.catalog_revision,
             level: None,

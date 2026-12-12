@@ -556,11 +556,10 @@ impl Index {
         let mut groups = BTreeMap::<String, (bool, std::cmp::Reverse<u64>)>::new();
         let mut plans = BTreeSet::new();
         let mut search = Vec::with_capacity(s.catalog.len());
-        for b in &s.catalog {
+        for (b, group) in s.catalog.iter().zip(catalog::box_keys(&s.catalog)) {
             let t = &b.target;
             let name = engine::registrable_domain(&t.host).unwrap_or_else(|| t.host.clone());
             let scope = catalog::context(t);
-            let group = catalog::group(t);
             let plan_id = boxes::plan_id(t, b.recipe);
             families.insert(name.clone());
             let order = (t.network != s.network, std::cmp::Reverse(b.at));
@@ -585,7 +584,10 @@ impl Index {
                 .experience
                 .iter()
                 .find(|r| r.target == *t && r.recipe == b.recipe)
-                .map(|r| r.successes);
+                .map(|r| r.successes)
+                .into_iter()
+                .chain((b.report.confirmations > 0).then_some(b.report.confirmations))
+                .max();
             search.push(Indexed {
                 family: name,
                 number: 0,

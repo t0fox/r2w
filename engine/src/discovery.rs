@@ -118,7 +118,7 @@ impl Recipe {
             })
             .unwrap_or_else(|| "Direct".into())
     }
-    fn text(self) -> Option<String> {
+    pub fn text(self) -> Option<String> {
         let body = match self {
             Self::Middle => "tcp tls\nsplit sni_middle +0\norder forward",
             Self::Reverse => "tcp tls\nsplit sni_start +1\norder reverse",
@@ -208,11 +208,29 @@ pub enum Evidence {
     Protocol,
     Application,
 }
+// Пассивные наблюдения для панели. Не участвуют в выборе или исполнении плана.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum BoxSignal {
+    Rst { ttl: u8, tos: u8, ipid: u16 },
+    Silent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BindingReport {
+    pub signal: Option<BoxSignal>,
+    pub first: u64,
+    pub confirmations: u16,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Binding {
     pub target: Target,
     pub recipe: Recipe,
     pub evidence: Evidence,
+    #[serde(default)]
+    pub report: BindingReport,
     pub at: u64,
     pub ms: u64,
 }
@@ -319,9 +337,37 @@ impl Catalog {
         }
         best.map(|(_, recipe)| recipe)
     }
-    pub(crate) fn save(&mut self, row: Binding, attempt: usize) {
+    pub(crate) fn save(&mut self, mut row: Binding, attempt: usize) {
         self.learn(&row, attempt);
-        self.rows.retain(|b| b.target != row.target);
+        // В истории всего 64 записи. Не теряем известные подтверждения привязки
+        // при вытеснении истории и не переносим успехи на другой план.
+        row.report.first = row.at;
+        row.report.confirmations = self
+            .experience
+            .iter()
+            .find(|e| e.target == row.target && e.recipe == row.recipe)
+            .map_or(1, |e| e.successes.max(1));
+        self.rows.retain(|b| {
+            if b.target != row.target {
+                return true;
+            }
+            row.report.signal = row.report.signal.or(b.report.signal);
+            if b.recipe == row.recipe {
+                let first = if b.report.first == 0 {
+                    b.at
+                } else {
+                    b.report.first
+                };
+                if first != 0 {
+                    row.report.first = row.report.first.min(first);
+                }
+                row.report.confirmations = row
+                    .report
+                    .confirmations
+                    .max(b.report.confirmations.max(1).saturating_add(1));
+            }
+            false
+        });
         self.rows.insert(0, row);
         self.rows.truncate(MAX);
     }

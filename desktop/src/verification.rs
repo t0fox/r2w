@@ -334,22 +334,56 @@ fn check_box_refresh(
     v.navigate(2);
     v.action("tab:2");
     let d = v.ui.global::<D>();
-    let card = d.get_rows().iter().find(|r| r.box_row).unwrap();
-    let total = d.get_box_list().row_data(card.mark as usize).unwrap();
+    let cards = d
+        .get_rows()
+        .iter()
+        .filter(|r| r.box_row)
+        .collect::<Vec<_>>();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut distribution = Vec::new();
+    let (mut voice, mut protocol) = (0, 0);
+    for card in &cards {
+        v.action(&card.id);
+        let d = v.ui.global::<D>();
+        let info = d.get_box_info();
+        let all = d.get_targets();
+        distribution.push((
+            info.code.to_string(),
+            all.row_count(),
+            d.get_plans().row_count(),
+        ));
+        for target in all.iter() {
+            assert!(seen.insert(target.index));
+            let b = &data.catalog[target.index as usize];
+            assert_eq!(b.target.shape == 5, info.code == catalog::VOICE);
+            if b.target.shape == 3 {
+                assert!(info.code.starts_with("auto-"));
+            }
+            voice += usize::from(target.evidence == "RTP в обе стороны");
+            protocol += usize::from(
+                target.protocol.starts_with("Голос") && target.evidence == "сервер ответил",
+            );
+        }
+        for plan in d.get_plans().iter() {
+            d.set_plan_filter(plan.id.clone());
+            v.filter_targets();
+            let rows = v.ui.global::<D>().get_targets();
+            assert!(rows.row_count() > 0 && rows.iter().all(|target| target.plan == plan.id));
+            assert_eq!(
+                rows.row_count(),
+                all.iter().filter(|target| target.plan == plan.id).count()
+            );
+        }
+        v.action("back");
+        assert!(v.ui.global::<D>().get_plan_filter().is_empty());
+    }
+    assert_eq!(seen.len(), data.catalog.len());
+    let card = &cards[0];
     v.action(&card.id);
     let d = v.ui.global::<D>();
+    let total = d.get_box_info();
     let first = d.get_targets().row_data(0).unwrap();
     let count = d.get_targets().row_count();
-    let voice = d
-        .get_targets()
-        .iter()
-        .filter(|r| r.evidence == "RTP в обе стороны")
-        .count();
-    let protocol = d
-        .get_targets()
-        .iter()
-        .filter(|r| r.protocol.starts_with("Голос") && r.evidence == "сервер ответил")
-        .count();
     v.action("back");
     let d = v.ui.global::<D>();
     let kind = first.plan.split_once('-').unwrap().0.to_owned();
@@ -420,7 +454,7 @@ fn check_box_refresh(
     serde_json::to_writer_pretty(
         std::fs::File::create_new(dir.join("filters.json"))?,
         &serde_json::json!({"summary":total.signal.as_str(),"protocol":kind,"matched":matched,"total":count,
-            "voice":voice,"voice_protocol":protocol,"old":first.index,"new":selected.index,"removed":count>1}),
+            "distribution":distribution,"voice":voice,"voice_protocol":protocol,"old":first.index,"new":selected.index,"removed":count>1}),
     )?;
     Ok(())
 }

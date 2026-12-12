@@ -44,7 +44,7 @@
 
 ## Сборка
 
-На Windows x64 нужны Rust stable MSVC, Visual Studio Build Tools с C++ и Windows SDK с SignTool, Git, PowerShell 7 и NSIS 3. При отсутствии NSIS скрипт может установить его через Chocolatey.
+На Windows x64 нужны Rust stable MSVC, Visual Studio Build Tools с C++ и Windows SDK с SignTool, Git, PowerShell 7, NSIS 3 и Python 3.11 или новее. При отсутствии NSIS скрипт может установить его через Chocolatey.
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
@@ -106,6 +106,7 @@ openssl pkeyutl -verify -pubin -inkey desktop/release-public.pem -rawin -in dist
 
 В GitHub Actions при ручном запуске Windows Desktop параметр `extended` добавляет проверку исходников R2O и две отдельные виртуальные машины после основного теста. Одна повторяет проверку восстановления, другая запускает браузерные измерения. Успешный статус сценария браузера означает, что отчёт сформирован. Приёмку сайтов определяют по данным browser.json и compare.json.
 
+Сценарии сборки указывают `/INPUTCHARSET UTF8` для NSIS. Мастер и проверка отката используют одну кодировку. Команда `python -B packaging/check_dialog.py dist/R2W-Desktop-x64.exe` проверяет русские строки в скомпилированном заголовке NSIS до публикации, без запуска установки.
 
 ## Проверка интерфейса
 

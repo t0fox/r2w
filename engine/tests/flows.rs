@@ -1468,3 +1468,42 @@ fn old_history_expires_during_a_long_session_without_restarting() {
     assert!(e.dirty && e.catalog_revision > revision);
     assert!(e.config.catalog.experience.is_empty() && e.config.catalog.rows.is_empty());
 }
+
+#[test]
+fn catalog_report_keeps_observations_only_for_the_confirmed_target() {
+    for v6 in [false, true] {
+        for reset in [false, true] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let request = frame(v6, true, 443, false, HELLO);
+            let response = frame(v6, false, 443, false, &server());
+            e.process(&request, true, 1, &mut sink);
+            let expected = if reset {
+                let mut rst = frame(v6, false, 443, false, &[]);
+                rst[if v6 { 53 } else { 33 }] = 4;
+                e.process(&rst, false, 1, &mut sink);
+                BoxSignal::Rst {
+                    ttl: 64,
+                    tos: 0,
+                    ipid: 0,
+                }
+            } else {
+                e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+                BoxSignal::Silent
+            };
+            assert!(e.config.catalog.rows.is_empty());
+            for interface in [2, 1, 1] {
+                e.process(&request, true, interface, &mut sink);
+                e.process(&response, false, interface, &mut sink);
+                let row = &e.config.catalog.rows[0];
+                assert_eq!(row.report.signal, (interface == 1).then_some(expected));
+            }
+            assert_eq!(e.config.catalog.rows.len(), 2);
+            let saved = serde_json::to_vec(&e.config.catalog).unwrap();
+            let restored: Catalog = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(restored.rows[0].report.signal, Some(expected));
+            assert_eq!(restored.rows[0].report.confirmations, 2);
+            assert_eq!(restored.rows[1].report.confirmations, 1);
+        }
+    }
+}

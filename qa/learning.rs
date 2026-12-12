@@ -62,6 +62,7 @@ mod outcomes_replay {
                     Binding {
                         target: target.clone(),
                         recipe: Recipe::Middle,
+                        report: Default::default(),
                         evidence: Evidence::Protocol,
                         at,
                         ms,

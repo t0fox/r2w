@@ -115,6 +115,10 @@ outcomes = "crates/r2o-controller/src/discovery/outcomes.rs"
 check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struct Outcomes {"))
 check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))
 
+discovery = "crates/r2o-controller/src/discovery.rs"
+check("desktop/src/catalog.rs", fragment(discovery, "pub(crate) fn stable_plan_id(", "#[cfg(test)]"))
+check("desktop/src/catalog.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))
+
 if args.against:
     head = git("rev-parse", "--verify", "--end-of-options",
                args.against + "^{commit}").decode().strip()

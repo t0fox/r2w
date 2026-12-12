@@ -438,6 +438,7 @@ impl View {
         d.set_inspector("".into());
         d.set_box_query("".into());
         d.set_box_protocol("".into());
+        d.set_plan_filter("".into());
         d.set_exact_target("".into());
         d.set_proof_key("".into());
         d.set_plan_key("".into());

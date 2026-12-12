@@ -86,13 +86,27 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
     let mut latest = 0;
     let mut total = 0;
     let mut exchange = 0;
+    let mut held = 0;
+    let mut observed = None;
     let t = &s.catalog[plans.values().next().unwrap()[0]].target;
     for &i in plans.values().flatten() {
         let b = &s.catalog[i];
         if b.at != 0 {
-            oldest = oldest.min(b.at)
+            oldest = oldest.min(if b.report.first > 0 {
+                b.report.first
+            } else {
+                b.at
+            })
         }
         latest = latest.max(b.at);
+        if observed.is_none() {
+            observed = b.report.signal;
+        }
+        held += usize::from(
+            s.experience
+                .iter()
+                .any(|e| e.target == b.target && e.recipe == b.recipe && e.suspended(now)),
+        );
         exchange += usize::from(b.evidence == Evidence::Application);
         tags.insert(shape(&b.target));
         if b.target.endpoint.is_ipv6() {
@@ -116,18 +130,42 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
     } else {
         format!("Подтверждения с {} по {}", time(oldest), time(latest))
     };
+    let code = catalog::code(key);
+    let signal = match (code, observed) {
+        (catalog::VOICE, _) => "Голосовые каналы · UDP".to_owned(),
+        (catalog::GENERIC, _) => "Общая коробка · поведение соединения не измерено".to_owned(),
+        (_, Some(engine::BoxSignal::Silent)) => "Нет ответа на ClientHello".to_owned(),
+        (_, Some(engine::BoxSignal::Rst { ttl, tos, ipid })) => {
+            format!("Сброс TCP · RST · TTL {ttl} · ToS 0x{tos:02x} · IP ID {ipid}")
+        }
+        _ => format!(
+            "QUIC · {}",
+            if t.endpoint.is_ipv6() { "IPv6" } else { "IPv4" }
+        ),
+    };
+    let behavior = match (code,observed) {
+        (catalog::VOICE, _) => format!("Подтверждён двусторонний RTP у {exchange} из {total}. Адрес и UDP-порт проверяются для каждого канала."),
+        (catalog::GENERIC, _) => format!("Единое поведение соединения не измерено. Обмен подтверждён у {exchange} из {total}. Выберите план, чтобы посмотреть связанные с ним цели."),
+        (_, Some(engine::BoxSignal::Silent)) => "До подтверждения плана истёк срок ожидания ответа на ClientHello. Сервер не прислал данных.".to_owned(),
+        (_, Some(engine::BoxSignal::Rst { .. })) => "До подтверждения плана получен TCP RST. Сходные сбросы объединены по TTL, ToS и IP ID. Причина сброса не установлена.".to_owned(),
+        _ => "Привязки QUIC с одним планом и семейством адресов. Ответ сервера не подтверждает загрузку страницы.".to_owned(),
+    };
+    if !s.network.is_empty() && t.network != s.network {
+        tags.insert(place.to_string());
+    }
+    if held > 0 {
+        tags.insert(format!("На паузе · {held}"));
+    }
     BoxInfo {
         id: key.into(),
         title: format!("Коробка {number}").into(),
-        code: format!("{place} · интерфейс {}", t.interface).into(),
-        signal: format!("Общая коробка · обмен подтверждён у {exchange} из {total}").into(),
-        behavior:
-            "Общий признак сбоя не измерен. Для каждой цели показаны её план и подтверждение."
-                .into(),
+        code: code.into(),
+        signal: signal.into(),
+        behavior: behavior.into(),
         count: count_text.into(),
         plans: plans_text.into(),
         when: ago(now, latest).into(),
-        dates: dates.into(),
+        dates: format!("{place} · интерфейс {}\n{dates}", t.interface).into(),
         tags: model(tags.into_iter().map(Into::into).collect()),
     }
 }
@@ -168,13 +206,16 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             wins: wins.into(),
             explanation: how(b.recipe).into(),
             proof: format!("Цели с подтверждением · {confirmed}").into(),
-            source: format!("# {:?}\n{}", b.recipe, b.recipe.description()).into(),
+            source: catalog::display_plan(b).into(),
         };
         selected |= d.get_plan_key() == id;
         left.push((Reverse(successes), Reverse(group.len()), info))
     }
     if !selected {
         d.set_plan_key("".into())
+    }
+    if !d.get_plan_filter().is_empty() && !plans.contains_key(d.get_plan_filter().as_str()) {
+        d.set_plan_filter("".into());
     }
     left.sort_by_key(|(wins, n, _)| (*wins, *n));
     sync(
@@ -229,7 +270,9 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                     } else {
                         "Целиком"
                     },
-                    if x.successes.is_some() {
+                    if b.report.confirmations > 0 {
+                        "Подтверждения привязки"
+                    } else if x.successes.is_some() {
                         "Данные опыта"
                     } else {
                         "Нет счётчика в истории"
@@ -252,16 +295,21 @@ pub fn filter_targets(d: &D, index: &Index) {
     let total = all.row_count();
     let exact = d.get_exact_target();
     let protocol = d.get_box_protocol();
+    let plan = d.get_plan_filter();
     let rows = if !exact.is_empty() {
         let key = format!("binding:{exact}");
         ModelRc::new(all.filter(move |r| r.id == key.as_str()))
-    } else if q.is_empty() && protocol.is_empty() {
+    } else if q.is_empty() && protocol.is_empty() && plan.is_empty() {
         all
     } else {
         let visible: Vec<_> = index
             .search
             .iter()
-            .map(|x| (protocol.is_empty() || protocol == x.protocol) && x.text.contains(&q))
+            .map(|x| {
+                (protocol.is_empty() || protocol == x.protocol)
+                    && (plan.is_empty() || plan == x.plan_id.as_str())
+                    && x.text.contains(&q)
+            })
             .collect();
         ModelRc::new(all.filter(move |r| visible.get(r.index as usize) == Some(&true)))
     };
@@ -570,6 +618,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             d.set_proof_key("".into());
             d.set_exact_target("".into());
             d.set_plan_key("".into());
+            d.set_plan_filter("".into());
             d.set_targets(Default::default());
             d.set_all_targets(Default::default());
             d.set_plans(Default::default());

@@ -288,6 +288,7 @@ impl Engine {
                 let binding = Binding {
                     target: m.target.clone(),
                     recipe: m.recipe,
+                    report: Default::default(),
                     evidence: Evidence::Application,
                     at: now(),
                     ms: m.reply.unwrap(),
