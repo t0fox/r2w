@@ -1,4 +1,4 @@
-// Сводка и раскрытая коробка. Подписи и порядок колонок взяты из панели R2O 4ec4003.
+// Сводка и раскрытая коробка. Подписи и порядок колонок взяты из панели R2O 561f585.
 import { D, Item, BoxInfo, PlanInfo, Proof, Heading, Label, Mono, Glyph, Card, Field, Btn, Line } from "base.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -40,10 +40,10 @@ component BoxHeader inherits Rectangle {
         Glyph { width: 19px; height: 19px; ink: D.amber; source: @image-url("assets/boxes.svg"); }
     }
     Rectangle {
-        x: 62px; width: tags.x - self.x - 12px; height: 62px;
+        x: 62px; width: tags.x - self.x - 12px; height: self.width < 305px ? 76px : 62px;
         Heading { x: 0px; y: parent.width < 305px ? 0px : 6px; text: root.data.title; font-size: 15px; height: 22px; }
         Label { x: parent.width < 305px ? 0px : 103px; y: parent.width < 305px ? 21px : 6px; text: root.data.code; height: 21px; width: parent.width - self.x; font-size: 12px; color: D.dim; }
-        Label { x: 0px; y: parent.width < 305px ? 41px : 31px; text: root.data.signal; height: 21px; width: parent.width; color: D.sub; font-size: parent.width < 305px ? 11px : 13px; }
+        Label { x: 0px; y: parent.width < 305px ? 41px : 31px; text: root.data.signal; height: parent.width < 305px ? 35px : 21px; width: parent.width; wrap: word-wrap; color: D.sub; font-size: parent.width < 305px ? 11px : 13px; }
     }
     tags := Rectangle {
         width: root.meta-width; x: parent.width - self.width - 124px;
@@ -247,8 +247,20 @@ export component BoxInspector inherits Card {
         }
         Rectangle {
             x: root.right; width: parent.width - self.x - root.pad;
-            Heading { x: 5px; y: 11px; height: 33px; width: parent.width * 0.43; text: D.target-count; font-size: parent.width < 465px ? 12px : 14px; }
-            Field {
+            private property <bool> filtered: D.box-protocol != "";
+            private property <bool> stacked: filtered && self.width < 480px;
+            private property <length> top: stacked ? 81px : 50px;
+            Heading { x: 5px; y: 11px; height: 33px;
+                width: search.x - (parent.filtered && !parent.stacked ? 94px : 10px);
+                text: D.target-count; font-size: parent.width < 535px ? 12px : 14px; }
+            if D.box-protocol != "": Btn {
+                text: D.box-protocol + "  ×"; selected: true; size: 12px;
+                x: parent.stacked ? 5px : search.x - 84px; y: parent.stacked ? 48px : 13px;
+                width: 77px; height: 28px;
+                accessible-label: "Снять фильтр протокола " + D.box-protocol;
+                clicked => { D.box-protocol = ""; D.filter-targets(); }
+            }
+            search := Field {
                 x: parent.width - self.width - 1px; y: 10px; width: min(247px, parent.width * 0.52); height: 33px;
                 inset: 33px; value <=> D.box-query; hint: "Найти цель или IP";
                 private property <bool> take: D.focus-query;
@@ -257,11 +269,12 @@ export component BoxInspector inherits Card {
                 if D.box-query != "": Btn {width: 27px; height: 27px; x: parent.width - 30px; flat: true; glyph: @image-url("assets/close.svg");
                     clicked => {D.box-query = ""; D.proof-key = ""; D.exact-target = ""; D.filter-targets();}}
             }
-            TargetLine {y: 50px; header: true;}
-            if D.targets.length == 0: Label { y: 91px; height: 30px; color: D.dim; text: "Целей по запросу нет"; }
+            TargetLine {y: parent.top; header: true;}
+            if D.targets.length == 0: Label { y: parent.top + 41px; height: 30px; color: D.dim;
+                text: D.exact-target != "" ? "Привязки больше нет в каталоге" : "Целей по запросу нет"; }
             ListView {
-                y: 80px; height: parent.height - self.y - 5px;
-                private property <string> q: D.box-query;
+                y: parent.top + 30px; height: parent.height - self.y - 5px;
+                private property <string> q: D.box-query + D.box-protocol;
                 changed q => {self.content-y = 0px;}
                 for r in D.targets: TargetLine {data: r; width: parent.width;}
             }

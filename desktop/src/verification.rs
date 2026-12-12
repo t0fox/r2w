@@ -20,7 +20,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let index = screen::Index::new(&snapshot);
     v.receive(Reply {
         op: Command::Status,
-        snapshot,
+        snapshot: snapshot.clone(),
         index: Some(index),
     });
     let size = match args.get(3).map(String::as_str) {
@@ -31,7 +31,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     v.ui.window()
         .set_size(slint::LogicalSize::new(size.0, size.1));
     slint::Timer::single_shot(Duration::from_millis(220), move || {
-        if let Err(e) = capture(v, dir) {
+        if let Err(e) = capture(v, dir, snapshot) {
             eprintln!("{e}");
             std::process::exit(4)
         }
@@ -40,7 +40,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     slint::run_event_loop_until_quit()?;
     Ok(())
 }
-fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std::error::Error>> {
     let mut report = vec![];
     let mut checks = 0;
     for light in [false, true] {
@@ -260,8 +260,110 @@ fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
     v.action("purge");
     v.dismiss();
     assert!(v.ui.global::<D>().get_dialog().is_empty());
+    if !data.catalog.is_empty() {
+        check_box_refresh(&mut v, &dir, data)?;
+    }
     v.ui.hide()?;
     serde_json::to_writer_pretty(std::fs::File::create_new(dir.join("report.json"))?, &report)?;
+    Ok(())
+}
+
+fn check_box_refresh(
+    v: &mut View,
+    dir: &std::path::Path,
+    mut data: Snapshot,
+) -> Result<(), Box<dyn std::error::Error>> {
+    v.navigate(2);
+    v.action("tab:2");
+    let d = v.ui.global::<D>();
+    let card = d.get_rows().iter().find(|r| r.box_row).unwrap();
+    let total = d.get_box_list().row_data(card.mark as usize).unwrap();
+    v.action(&card.id);
+    let d = v.ui.global::<D>();
+    let first = d.get_targets().row_data(0).unwrap();
+    let count = d.get_targets().row_count();
+    let voice = d
+        .get_targets()
+        .iter()
+        .filter(|r| r.evidence == "RTP в обе стороны")
+        .count();
+    let protocol = d
+        .get_targets()
+        .iter()
+        .filter(|r| r.protocol.starts_with("Голос") && r.evidence == "сервер ответил")
+        .count();
+    v.action("back");
+    let d = v.ui.global::<D>();
+    let kind = first.plan.split_once('-').unwrap().0.to_owned();
+    d.set_protocol(kind.as_str().into());
+    v.render();
+    let d = v.ui.global::<D>();
+    let preview = d.get_box_list().iter().find(|b| b.id == total.id).unwrap();
+    assert_eq!(total.count, preview.count);
+    assert_eq!(total.plans, preview.plans);
+    v.action(&card.id);
+    let d = v.ui.global::<D>();
+    let matched = d.get_targets().row_count();
+    assert!(matched > 0);
+    assert!(
+        d.get_targets()
+            .iter()
+            .all(|r| r.plan.starts_with(&format!("{kind}-")))
+    );
+    assert_eq!(d.get_box_info().count, total.count);
+    assert_eq!(d.get_all_targets().row_count(), count);
+    snapshot(v, dir, "box-filter")?;
+    d.set_box_protocol("".into());
+    v.filter_targets();
+    let d = v.ui.global::<D>();
+    assert_eq!(d.get_targets().row_count(), count);
+    assert_eq!(d.get_protocol(), kind.as_str());
+    d.set_proof_key(first.id.clone());
+
+    // После перестановки строк та же цель должна остаться раскрытой.
+    let update = |v: &mut View, s: &Snapshot| {
+        v.receive(Reply {
+            op: Command::Status,
+            snapshot: s.clone(),
+            index: Some(screen::Index::new(s)),
+        });
+    };
+    data.catalog.reverse();
+    update(v, &data);
+    let d = v.ui.global::<D>();
+    assert_eq!(first.id, d.get_proof_key());
+    let selected = d.get_targets().iter().find(|r| r.id == first.id).unwrap();
+    assert_eq!(selected.index, data.catalog.len() as i32 - first.index - 1);
+    assert_eq!(selected.wins, first.wins);
+    assert_eq!(selected.details, first.details);
+
+    // Удаление цели не должно переносить выделение на её соседа.
+    if count > 1 {
+        data.catalog.remove(selected.index as usize);
+        update(v, &data);
+        let d = v.ui.global::<D>();
+        assert!(d.get_proof_key().is_empty());
+        assert_eq!(d.get_targets().row_count(), count - 1);
+    }
+    v.action("back");
+    assert_eq!(v.ui.global::<D>().get_protocol(), kind.as_str());
+    v.action("tab:4");
+    let d = v.ui.global::<D>();
+    if let Some(row) = d.get_rows().iter().find(|r| r.id.starts_with("plan:")) {
+        let q = d.get_protocol().to_lowercase();
+        d.set_query(q.as_str().into());
+        v.action(&row.id);
+        let d = v.ui.global::<D>();
+        assert_eq!(d.get_box_query(), q.as_str());
+        assert_eq!(d.get_box_protocol(), kind.as_str());
+        assert!(d.get_targets().row_count() > 0);
+        v.action("back");
+    }
+    serde_json::to_writer_pretty(
+        std::fs::File::create_new(dir.join("filters.json"))?,
+        &serde_json::json!({"summary":total.signal.as_str(),"protocol":kind,"matched":matched,"total":count,
+            "voice":voice,"voice_protocol":protocol,"old":first.index,"new":selected.index,"removed":count>1}),
+    )?;
     Ok(())
 }
 

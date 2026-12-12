@@ -182,7 +182,6 @@ impl View {
         let same_revision =
             snapshot.catalog_revision == self.index.revision && snapshot.network == prev.network;
         if let Some(i) = index {
-            self.ui.global::<D>().set_proof_key("".into());
             self.index = i
         } else {
             snapshot.catalog = std::mem::take(&mut prev.catalog);
@@ -438,6 +437,7 @@ impl View {
         let d = self.ui.global::<D>();
         d.set_inspector("".into());
         d.set_box_query("".into());
+        d.set_box_protocol("".into());
         d.set_exact_target("".into());
         d.set_proof_key("".into());
         d.set_plan_key("".into());
@@ -501,8 +501,9 @@ impl View {
                 self.close_box();
                 let (key, plan) = arg.split_once(':').unwrap_or((arg, ""));
                 d.set_plan_key(plan.into());
-                if cmd == "box" {
-                    d.set_box_query(d.get_query());
+                d.set_box_query(d.get_query());
+                if d.get_protocol() != screen::PROTOCOLS[0] {
+                    d.set_box_protocol(d.get_protocol());
                 }
                 d.set_inspector(key.into());
                 self.render()
@@ -530,7 +531,7 @@ impl View {
                 d.set_plan_key(entry.plan_id.as_str().into());
                 d.set_box_query(format!("{} {}", t.host, t.endpoint).into());
                 d.set_exact_target(arg.into());
-                d.set_proof_key(format!("binding:{i}").into());
+                d.set_proof_key(format!("binding:{arg}").into());
                 self.render()
             }
             "lookup" => {
@@ -575,7 +576,8 @@ impl View {
                 }
             }
             "binding" => {
-                if let Some(b) = arg.parse::<usize>().ok().and_then(|i| s.catalog.get(i)) {
+                if let Some(i) = self.index.search.iter().position(|r| r.identity == arg) {
+                    let b = &s.catalog[i];
                     self.copy(format!(
                         "{} · {} · {:?} · {} мс · {}",
                         b.target.host,

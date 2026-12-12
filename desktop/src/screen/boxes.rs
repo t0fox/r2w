@@ -1,5 +1,5 @@
 //! Карточки коробок и опыт Discovery по снимку службы Windows.
-//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 4ec4003.
+//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 561f585.
 use super::*;
 use crate::{BoxInfo, PlanInfo, Proof};
 use engine::{Binding, Entry, Evidence};
@@ -28,12 +28,10 @@ pub(super) fn shape(t: &Target) -> String {
     format!("{name}{suffix}")
 }
 pub(super) fn evidence(b: &Binding) -> (&'static str, i32) {
-    if b.target.shape == 5 {
-        ("RTP в обе стороны", 3)
-    } else if matches!(b.evidence, Evidence::Application) {
-        ("обмен прошёл", 3)
-    } else {
-        ("сервер ответил", 2)
+    match b.evidence {
+        Evidence::Application if b.target.shape == 5 => ("RTP в обе стороны", 3),
+        Evidence::Application => ("обмен прошёл", 3),
+        Evidence::Protocol => ("сервер ответил", 2),
     }
 }
 fn how(r: Recipe) -> &'static str {
@@ -87,6 +85,7 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
     let mut oldest = u64::MAX;
     let mut latest = 0;
     let mut total = 0;
+    let mut exchange = 0;
     let t = &s.catalog[plans.values().next().unwrap()[0]].target;
     for &i in plans.values().flatten() {
         let b = &s.catalog[i];
@@ -94,6 +93,7 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
             oldest = oldest.min(b.at)
         }
         latest = latest.max(b.at);
+        exchange += usize::from(b.evidence == Evidence::Application);
         tags.insert(shape(&b.target));
         if b.target.endpoint.is_ipv6() {
             tags.insert("IPv6".into());
@@ -120,7 +120,7 @@ fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64)
         id: key.into(),
         title: format!("Коробка {number}").into(),
         code: format!("{place} · интерфейс {}", t.interface).into(),
-        signal: format!("Общая коробка · {count_text} · {plans_text}").into(),
+        signal: format!("Общая коробка · обмен подтверждён у {exchange} из {total}").into(),
         behavior:
             "Общий признак сбоя не измерен. Для каждой цели показаны её план и подтверждение."
                 .into(),
@@ -192,7 +192,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             let (level, tone) = evidence(b);
             Proof {
                 index: i as i32,
-                id: format!("binding:{i}").into(),
+                id: format!("binding:{}", x.identity).into(),
                 plan: x.plan_id.as_str().into(),
                 host: if t.host == "@discord-voice" {
                     "Голос Discord"
@@ -251,23 +251,25 @@ pub fn filter_targets(d: &D, index: &Index) {
     let all = d.get_all_targets();
     let total = all.row_count();
     let exact = d.get_exact_target();
+    let protocol = d.get_box_protocol();
     let rows = if !exact.is_empty() {
-        let i = index
-            .search
-            .iter()
-            .position(|v| v.identity == exact.as_str());
-        if let Some(i) = i {
-            d.set_proof_key(format!("binding:{i}").into());
-        } else {
-            d.set_proof_key("".into());
-        }
-        ModelRc::new(all.filter(move |r| Some(r.index as usize) == i))
-    } else if q.is_empty() {
+        let key = format!("binding:{exact}");
+        ModelRc::new(all.filter(move |r| r.id == key.as_str()))
+    } else if q.is_empty() && protocol.is_empty() {
         all
     } else {
-        let visible: Vec<_> = index.search.iter().map(|x| x.text.contains(&q)).collect();
+        let visible: Vec<_> = index
+            .search
+            .iter()
+            .map(|x| (protocol.is_empty() || protocol == x.protocol) && x.text.contains(&q))
+            .collect();
         ModelRc::new(all.filter(move |r| visible.get(r.index as usize) == Some(&true)))
     };
+    // После обновления списка оставляем раскрытой только ту же привязку.
+    let selected = d.get_proof_key();
+    if !selected.is_empty() && !rows.iter().any(|r| r.id == selected) {
+        d.set_proof_key("".into());
+    }
     d.set_target_count(
         if total == rows.row_count() {
             targets(total)
@@ -348,7 +350,7 @@ fn history(
                     format!(
                         "{} · {} · в среднем проб за проверку {}",
                         t.endpoint,
-                        if t.shape == 5 {
+                        if r.application && t.shape == 5 {
                             "RTP в обе стороны"
                         } else if r.application {
                             "Полный HTTP"
@@ -503,8 +505,22 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
     };
     let mut families = BTreeMap::<&str, Vec<usize>>::new();
     let mut boxes = BTreeMap::<&str, Plans>::new();
+    let mut complete = BTreeMap::<&str, Plans>::new();
+    let tab = d.get_filter();
+    let focus = d.get_inspector();
+    let filtered = !query.is_empty() || protocol != PROTOCOLS[0] || network;
     let mut n = 0;
     for (i, (b, item)) in s.catalog.iter().zip(&index.search).enumerate() {
+        // Фильтры меняют список найденных целей. В шапке коробки и у планов
+        // сохраняются общие числа, как в renderBoxes панели R2O.
+        if filtered && (tab == 0 || tab == 2 || item.group == focus.as_str()) {
+            complete
+                .entry(&item.group)
+                .or_default()
+                .entry(&item.plan_id)
+                .or_default()
+                .push(i);
+        }
         if !matches(&b.target, &item.text) {
             continue;
         }
@@ -528,7 +544,6 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         .into(),
     );
     let mut rows = Vec::new();
-    let tab = d.get_filter();
     let now = now();
     if tab == 0 || tab == 1 {
         rows.push(head("Семейства доменов", families.len()));
@@ -544,23 +559,17 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             family(&mut rows, s, index, domain, &ids, open);
         }
     }
-    let focus = d.get_inspector();
+    let groups = if filtered { &complete } else { &boxes };
     if !focus.is_empty() {
-        if let Some(number) = index.groups.iter().position(|k| k == focus.as_str()) {
-            // Отбор в общем каталоге не меняет статистику самой коробки.
-            let mut plans = Plans::new();
-            for (i, item) in index
-                .search
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.group == focus.as_str())
-            {
-                plans.entry(&item.plan_id).or_default().push(i);
-            }
-            d.set_box_info(describe(s, &focus, number + 1, &plans, now));
-            details(d, s, index, &plans, now);
+        if let Some(plans) = groups.get(focus.as_str()) {
+            let number = index.search[plans.values().next().unwrap()[0]].number;
+            d.set_box_info(describe(s, &focus, number, plans, now));
+            details(d, s, index, plans, now);
         } else {
             d.set_inspector("".into());
+            d.set_proof_key("".into());
+            d.set_exact_target("".into());
+            d.set_plan_key("".into());
             d.set_targets(Default::default());
             d.set_all_targets(Default::default());
             d.set_plans(Default::default());
@@ -589,7 +598,13 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             let Some(plans) = boxes.get(key.as_str()) else {
                 continue;
             };
-            let card = describe(s, key, i + 1, plans, now);
+            let all = &groups[key.as_str()];
+            let mut card = describe(s, key, i + 1, all, now);
+            if filtered {
+                let found: usize = plans.values().map(Vec::len).sum();
+                let total: usize = all.values().map(Vec::len).sum();
+                card.signal = format!("Найдено {found} из {total}").into();
+            }
             rows.push(Item {
                 box_row: true,
                 mark: cards.len() as i32,

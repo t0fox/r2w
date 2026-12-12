@@ -1,0 +1,29 @@
+engine/src/domain.rs matches 561f585 (4770 bytes)
+Verified imported files and Slint icons at 561f58516b340f2cbf7c129e9aa8d4b53f8353c0
+engine/src/protector.rs matches 561f585 (734 bytes)
+service/src/telegram/policy.rs matches 561f585 (368 bytes)
+service/src/telegram/policy.rs matches 561f585 (2863 bytes)
+service/src/divert/pacing.rs matches 561f585 (41 bytes)
+engine/src/path/voice.rs matches 561f585 (83 bytes)
+engine/src/path/voice.rs matches 561f585 (55 bytes)
+engine/src/path/voice.rs matches 561f585 (69 bytes)
+engine/src/path/voice.rs matches 561f585 (59 bytes)
+engine/src/path/voice.rs matches 561f585 (26 bytes)
+engine/src/path/client_tls.rs matches 561f585 (458 bytes)
+engine/src/path/client_tls.rs matches 561f585 (32 bytes)
+engine/src/path/client_tls.rs matches 561f585 (51 bytes)
+engine/src/learning.rs matches 561f585 (34 bytes)
+engine/src/learning.rs matches 561f585 (32 bytes)
+engine/src/learning.rs matches 561f585 (1684 bytes)
+engine/src/learning.rs matches 561f585 (1046 bytes)
+Comparing R2O inputs at 561f58516b340f2cbf7c129e9aa8d4b53f8353c0 and 561f58516b340f2cbf7c129e9aa8d4b53f8353c0
+Cargo.toml  511d147984899885b73c871e88627e1cceeb36c1 == latest
+Cargo.lock  36217bb0ec5de78c2c85cb253079a09e38253ed8 == latest
+crates/r2o-core  2329a62b3cf631a90221a65f0a471f507842ba29 == latest
+crates/r2o-datapath  6c76b843b2f4dcefe0fbee8054e16e79235aa71b == latest
+crates/r2o-controller  9b1bffd8eeb6636d4ce1150815565d08552f09ec == latest
+crates/r2o-telegram  cc1c91a2c8837dc2d96abb89fb80ed51b8adfe33 == latest
+crates/r2o-manager  fd5431dbb7ea51851433adcf13446c9be358bd62 == latest
+vendor  329428c306619729ce0b9477170b7f4bfe0316ce == latest
+router/files/meta-ranges.txt  8a44885977be4441116dd8f9cc0e509b1b975f77 == latest
+crates/r2o-panel  9b257d9146960526ae4aae0900b287836aea8d0e == latest

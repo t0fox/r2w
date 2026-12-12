@@ -1,0 +1,68 @@
+{
+  "sha256": "1919ba61ad0139addda26b7dd545fe92b880349f6f37029e9dd8964c455d360b",
+  "frames": 60,
+  "catalog_frames": 30,
+  "catalog": {
+    "evidence": "обмен прошёл",
+    "first": "node1.example1.org",
+    "history": 64,
+    "protocol": "TLS 1.2 с TCP-метками · IPv4",
+    "rejection": true,
+    "targets": 204,
+    "wins": "2"
+  },
+  "navigation": {
+    "experience": [
+      "1",
+      "2",
+      "3",
+      "4"
+    ],
+    "expired": true,
+    "history": "2",
+    "search": [
+      "1",
+      "2",
+      "3"
+    ]
+  },
+  "maximum": {
+    "evidence": "сервер ответил",
+    "first": "n0.example.org",
+    "history": 0,
+    "protocol": "QUIC · IPv4",
+    "rejection": false,
+    "targets": 512,
+    "wins": "—"
+  },
+  "filters": {
+    "matched": 74,
+    "new": 511,
+    "old": 0,
+    "protocol": "QUIC",
+    "removed": true,
+    "summary": "Общая коробка · обмен подтверждён у 110 из 512",
+    "total": 512,
+    "voice": 37,
+    "voice_protocol": 36
+  },
+  "sizes": [
+    [
+      "normal",
+      1280,
+      832
+    ],
+    [
+      "small",
+      720,
+      520
+    ],
+    [
+      "large",
+      1440,
+      960
+    ]
+  ],
+  "bindings": 306,
+  "history": 5760
+}

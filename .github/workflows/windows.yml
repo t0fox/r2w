@@ -106,6 +106,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build installer
         run: ./packaging/build.ps1
+      - name: Сверить встроенные файлы с текущей сборкой Windows
+        run: python -X utf8 qa/verify_portable.py
       - name: Check Windows packet selection with the packaged WinDivert DLL
         run: |
           $env:PATH = "$PWD\build;$env:PATH"

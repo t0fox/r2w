@@ -73,7 +73,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
-    for page in ("plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience"):
+    for page in ("plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
         assert (shots / (page+".png")).stat().st_size>5000
     for a,b in (("box-dark","box-folded"),("box-dark","target-dark"),("box-dark","plans")):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)
@@ -98,7 +98,7 @@ def mixed_binding(i):
     port = 50001 if shape == 5 else 80 if shape == 7 else 443
     item["target"].update(host="@discord-voice" if shape == 5 else host, endpoint=f"{address}:{port}",
                           network="ethernet", transport=transport, shape=shape, profile=1+(i//3)%2 if transport == 6 else 0)
-    item.update(recipe=recipe, at=now-i*55, evidence="Application" if shape == 7 else "Protocol")
+    item.update(recipe=recipe, at=now-i*55, evidence="Application" if shape == 7 or (shape == 5 and i%2) else "Protocol")
     return item
 
 
@@ -112,8 +112,12 @@ assert report[2]["summary"][1:] == ["1", "7", "512"], report[2]
 assert limit["targets"] == 512 and limit["history"] == 0 and limit["wins"] == "—", limit
 assert limit["protocol"] == "QUIC · IPv4" and limit["evidence"] == "сервер ответил", limit
 assert (shots / "box-dark.png").stat().st_size > 5000
+filtered = json.loads((shots / "filters.json").read_text(encoding="utf-8"))
+assert filtered == dict(summary="Общая коробка · обмен подтверждён у 110 из 512", protocol="QUIC",
+                        matched=74, total=512, voice=37, voice_protocol=36, old=0, new=511, removed=True), filtered
+assert (shots / "box-filter.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,catalog_frames=27,catalog=details,navigation=navigation,maximum=limit,sizes=runs,bindings=len(catalog),history=len(history))
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)

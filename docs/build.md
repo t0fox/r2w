@@ -88,7 +88,7 @@ openssl pkeyutl -verify -pubin -inkey desktop/release-public.pem -rawin -in dist
 
 ## Сверка upstream
 
-[Различия по компонентам](parity.md) и воспроизводимые проверки приведены отдельно. В Cargo.lock общая версия R2O для движка и Telegram обновлена до 4ec4003021680dc908f7f8697009008b5b6adbd2. В этой ревизии для распознавания RTC используются функции TLS из r2o-core. Из r2o-datapath без изменения логики перенесены проверки заголовка и последовательности RTP.
+[Различия по компонентам](parity.md) и воспроизводимые проверки приведены отдельно. В Cargo.lock общая версия R2O для движка и Telegram обновлена до 561f58516b340f2cbf7c129e9aa8d4b53f8353c0. В этой ревизии для распознавания RTC используются функции TLS из r2o-core. Из r2o-datapath без изменения логики перенесены проверки заголовка и последовательности RTP.
 
 Повторная сверка с [54f2e50](https://github.com/t0fox/r2o/commit/54f2e50178d2f268d39b8184a84c8926f7d31a4f) показала изменения аудита и откат расширенного перебора в контроллере маршрутизатора. Между исходным и проверенным SHA нет различий в r2o-core, vendor/tg-ws-proxy-rs и AGENTS.md. На этом этапе пин был оставлен на исходном SHA. Текущие различия и закреплённый SHA указаны в [таблице сравнения](parity.md).
 
@@ -112,15 +112,17 @@ openssl pkeyutl -verify -pubin -inkey desktop/release-public.pem -rawin -in dist
 В PowerShell 7 на Windows 11 выполните команды ниже. Нужен собранный portable EXE и Python 3.11 или новее. Тесты запускают свои копии программы без включения WinDivert.
 
 ```powershell
+python qa/verify_portable.py build/portable/R2W.exe
 python qa/panel.py build/portable/R2W.exe
 python qa/isolated_panel.py build/portable/R2W.exe
 ./qa/offline.ps1
 ./qa/panel-actions.ps1
+./qa/panel-actions.ps1 -MeasureMotion
 ./qa/portable-resources.ps1 -Previous build/ci22/R2W.exe -Current build/portable/R2W.exe
 ./qa/first-frame.ps1 -Previous build/ci22/R2W.exe -Current build/portable/R2W.exe
 ```
 
-Первый тест фотографирует десять разделов Slint в двух темах и трёх размерах, проверяет переход по плану, поиск, паузу и отмену очистки. Отчёт пишется в `build/slint-test.json`. Второй запускает тот же EXE в одноразовом профиле [AppContainer без сетевых возможностей](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) и удаляет тестовый профиль. В CI ключ `-BlockInternet` дополнительно ограничивает исходящие соединения тестовой копии EXE на одноразовой ВМ. Тест нажатий рассчитан на обычный рабочий стол с окном 1180×780. Для сравнения нужна сборка 22. Проверки службы и реального IPC остаются в [tests/smoke.ps1](../tests/smoke.ps1).
+Сразу после сборки `qa/verify_portable.py` сравнивает байты службы, WinDivert и лицензий внутри EXE с исходными файлами сборки. Отчёт сохраняется в `build/portable-embedded.json`. Скрипт `qa/panel.py` фотографирует десять разделов Slint в двух темах и трёх размерах, проверяет переход по плану, поиск, паузу и отмену очистки. В каталоге из 512 тестовых целей проверяются фильтр протокола, общие счётчики, перестановка и удаление раскрытой строки. Отчёт пишется в `build/slint-test.json`. Для сравнения CPU на паузе и при движении служит `-MeasureMotion`, результаты записываются в `build/motion.json`. Скрипт `qa/isolated_panel.py` запускает тот же EXE в одноразовом профиле [AppContainer без сетевых возможностей](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) и удаляет тестовый профиль. В CI ключ `-BlockInternet` дополнительно ограничивает исходящие соединения тестовой копии EXE на одноразовой ВМ. Тест нажатий рассчитан на обычный рабочий стол с окном 1180×780. Для сравнения нужна сборка 22. Проверки службы и реального IPC остаются в [tests/smoke.ps1](../tests/smoke.ps1).
 
 Исходные шрифты и символы берутся из `crates/r2o-panel/assets` в R2O. Для их пересборки установите `fonttools[woff]==4.69.1` и `brotli`, затем запустите `python qa/slint_assets.py ../r2o`. Обычная сборка использует готовые файлы в `desktop/slint/assets`. [Slint](https://docs.slint.dev/latest/docs/rust/slint/) собирается с winit, программным рендерером и системным треем. Ресурсы встраиваются при компиляции. Статический CRT задан в `.cargo/config.toml`. Системные DLL Windows и загружаемый движком WinDivert остаются динамическими.
 
