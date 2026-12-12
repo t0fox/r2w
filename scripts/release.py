@@ -210,7 +210,11 @@ def sums(directory):
 def latest():
     releases = pages("releases")
     stable = [r for p in releases for r in p if not r["draft"] and not r["prerelease"]]
-    if not stable:
+    # GitHub can display a private preview as Latest. These tags carry no
+    # update metadata. Once a signed series exists, still require GitHub
+    # Latest to point at that series and verify its catalog before advancing.
+    if all(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+", item["tag_name"])
+           for item in stable):
         return releases, None
     current = api("releases/latest")
     require(RELEASE_TAG.fullmatch(current["tag_name"]), "Unmanaged latest release")

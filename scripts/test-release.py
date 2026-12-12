@@ -108,6 +108,24 @@ class DesktopRelease(unittest.TestCase):
                 self.assertIn(name,names)
             self.assertFalse(any(n.startswith((".git","docs/results","website/","qa/")) for n in names))
 
+    def test_github_preview_never_becomes_an_update(self):
+        preview = dict(tag_name="v0.1.8-preview.1",draft=False,prerelease=False)
+        with patch.object(r, "pages", return_value=[[preview]]), patch.object(r, "api") as api:
+            self.assertEqual(r.latest(), ([[preview]], None))
+            with self.assertRaisesRegex(ValueError, "No published release"):
+                r.mirror()
+            api.assert_not_called()
+
+    def test_signed_series_requires_managed_latest(self):
+        signed = dict(tag_name="r2w-20261212-1057-abcdef1-123",draft=False,prerelease=False)
+        preview = dict(tag_name="v0.1.8-preview.1",draft=False,prerelease=False)
+        with patch.object(r, "pages", return_value=[[signed,preview]]):
+            with patch.object(r, "api", return_value=preview):
+                with self.assertRaisesRegex(ValueError, "Unmanaged"):
+                    r.latest()
+            with patch.object(r, "api", return_value=signed):
+                self.assertEqual(r.latest()[1],signed)
+
     def test_first_release(self):
         head=r.git("rev-parse","HEAD")
         self.assertEqual(r.previous_catalog([],None,"0.1.1"),[])
