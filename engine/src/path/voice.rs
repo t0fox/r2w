@@ -3,7 +3,9 @@
 //! no router marks or out-of-band tests, and no catalog promotion on STUN alone.
 use super::*;
 use r2o_core::stun;
-const LIMIT: usize = 64;
+// Same admission bound as R2O. The map is allocated only for observed attempts.
+const LIMIT: usize = 1024;
+const DISCOVERY_START_SILENCE: Duration = Duration::from_millis(500);
 const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;
 const VOICE_TRIAL_TTL: Duration = Duration::from_secs(120);
 include!("rtp.rs");
@@ -14,6 +16,7 @@ enum Request {
 pub(super) struct Media {
     request: Request,
     start: Instant,
+    attempt: usize,
     at: Instant,
     target: Target,
     recipe: Recipe,
@@ -23,6 +26,33 @@ pub(super) struct Media {
     serial: u64,
     confirmed: bool,
 }
+// The upstream predicate accepts decimal digits, dots and colons. Windows
+// servers can return hexadecimal IPv6 text too. Keep all framing and path
+// checks and require zero padding after the address.
+fn discovery_response(data: &[u8], ssrc: &[u8; 4], ipv6: bool) -> bool {
+    if data.len() != 74
+        || data[..4] != [0, 2, 0, 70]
+        || data[4..8] != ssrc[..]
+        || data[72..] == [0, 0]
+    {
+        return false;
+    }
+    let field = &data[8..72];
+    let end = field.iter().position(|v| *v == 0).unwrap_or(field.len());
+    if field[end..].iter().any(|v| *v != 0) {
+        return false;
+    }
+    let Some(address) = std::str::from_utf8(&field[..end])
+        .ok()
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+    else {
+        return false;
+    };
+    !address.is_unspecified()
+        && !address.is_multicast()
+        && (stun::is_discord_ip_discovery_response(data, ssrc) || ipv6 && address.is_ipv6())
+}
+
 impl Engine {
     pub(super) fn voice_tick(&mut self, now: Instant) {
         for m in self.media.values_mut() {
@@ -38,8 +68,12 @@ impl Engine {
             }
         }
         self.media.retain(|_, m| {
-            now.duration_since(m.at) < VOICE_TRIAL_TTL
-                && (m.confirmed || now.duration_since(m.start) < VOICE_TRIAL_TTL)
+            let keep = now.duration_since(m.at) < VOICE_TRIAL_TTL
+                && (m.confirmed || now.duration_since(m.start) < VOICE_TRIAL_TTL);
+            if !keep && m.serial == self.voice_serial && m.reply.is_some() {
+                self.stats.voice_stage = if m.confirmed { 6 } else { 5 };
+            }
+            keep
         });
     }
     pub(super) fn voice(
@@ -62,8 +96,11 @@ impl Engine {
                 // STUN transaction cannot supersede the client's SSRC.
                 if (!m.expired && !discovery && matches!(m.request, Request::Discovery(_)))
                     || !m.expired
-                        && at.duration_since(m.start) < Duration::from_millis(300)
-                        && (discovery == matches!(m.request, Request::Discovery(_)))
+                        && at.duration_since(m.start) < DISCOVERY_START_SILENCE
+                        && match m.request {
+                            Request::Discovery(ssrc) => discovery && data[4..8] == ssrc,
+                            Request::Binding(id) => !discovery && data[8..20] == id,
+                        }
                 {
                     return;
                 }
@@ -80,13 +117,28 @@ impl Engine {
             };
             let cached = self.config.catalog.exact(&target, now());
             let mut recipe = Recipe::Direct;
-            let previous =
-                old.filter(|m| matches!(m.request, Request::Discovery(_)) && m.reply.is_none());
+            // A retry can open a fresh Windows socket. Carry forward only
+            // the next candidate, never the reply, key, SSRC or RTP progress.
+            let previous = self
+                .media
+                .values()
+                .filter(|m| {
+                    discovery && m.target == target && matches!(m.request, Request::Discovery(_))
+                })
+                .max_by_key(|m| m.serial)
+                .filter(|m| {
+                    m.reply.is_none()
+                        && (m.expired || at.duration_since(m.start) >= DISCOVERY_START_SILENCE)
+                });
             let prime = previous.map_or(cached != Some(Recipe::Direct), |m| {
                 m.recipe != Recipe::VoiceBinding
             });
-            if previous.is_some_and(|m| !m.expired) {
-                self.stats.voice_timeouts += 1;
+            let attempt = previous.map_or(1, |m| m.attempt.saturating_add(1));
+            if let Some(m) = previous {
+                self.stats.voice_retries += 1;
+                if !m.expired && old.is_some_and(|same| same.serial == m.serial) {
+                    self.stats.voice_timeouts += 1;
+                }
             }
             let request = if discovery {
                 if prime
@@ -116,6 +168,7 @@ impl Engine {
                 Media {
                     request,
                     start: at,
+                    attempt,
                     at,
                     target,
                     recipe,
@@ -139,15 +192,7 @@ impl Engine {
                 return;
             }
             let valid = match m.request {
-                Request::Discovery(ssrc) => {
-                    stun::is_discord_ip_discovery_response(data, &ssrc)
-                        && data[8..72]
-                            .split(|&b| b == 0)
-                            .next()
-                            .and_then(|b| std::str::from_utf8(b).ok())
-                            .and_then(|s| s.parse::<std::net::IpAddr>().ok())
-                            .is_some_and(|ip| !ip.is_unspecified() && !ip.is_multicast())
-                }
+                Request::Discovery(ssrc) => discovery_response(data, &ssrc, k.peer.is_ipv6()),
                 Request::Binding(tx) => stun::verified_binding_address(data, &tx).is_some(),
             };
             if valid {
@@ -196,7 +241,7 @@ impl Engine {
                         at: now(),
                         ms: m.reply.unwrap(),
                     },
-                    1,
+                    m.attempt,
                 );
                 self.catalog_revision += 1;
                 self.dirty = true;

@@ -28,7 +28,7 @@ fn matches(filter: &CStr, udp: bool, out: bool, port: u16, body: &[u8]) -> bool 
         packet[24..26].copy_from_slice(&(len - 20).to_be_bytes());
     } else {
         packet[32] = 0x50;
-        packet[33] = 0x18;
+        packet[33] = if body.is_empty() { 0x10 } else { 0x18 };
     }
     let address = Address {
         bits: u32::from(out) << 17,
@@ -68,12 +68,23 @@ fn discovery_diverted_once_media_sniffed_only() {
         assert!(!matches(&WATCH, true, true, port, &d));
         d[1] = 2;
         assert!(matches(&WATCH, true, false, port, &d));
-        let audio = [128, 120, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-        for out in [true, false] {
-            assert!(matches(&WATCH, true, out, port, &audio));
-            assert!(!matches(VOICE, true, out, port, &audio));
-            assert!(!matches(&ACTIVE, true, out, port, &audio));
+        for payload in [96, 111, 120, 127, 224, 239, 248, 255] {
+            let audio = [128, payload, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+            for out in [true, false] {
+                assert!(matches(&WATCH, true, out, port, &audio));
+                assert!(!matches(VOICE, true, out, port, &audio));
+                assert!(!matches(&ACTIVE, true, out, port, &audio));
+            }
         }
+    }
+    for payload in [64, 95, 192, 223] {
+        assert!(!matches(
+            &WATCH,
+            true,
+            false,
+            51892,
+            &[128, payload, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        ));
     }
     assert!(matches(
         &WATCH,

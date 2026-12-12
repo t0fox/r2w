@@ -73,7 +73,8 @@ static WATCH: LazyLock<CString> = LazyLock::new(|| {
         (((inbound and udp.SrcPort >= 50000 and udp.SrcPort <= 50099) or \
           (outbound and udp.DstPort >= 50000 and udp.DstPort <= 50099)) and \
          (udp.Payload[0] >= 128 or udp.Payload32[1] == 0x2112a442)) or \
-        (udp.Payload[0] >= 128 and udp.Payload[0] < 192 and (udp.Payload[1] == 120 or udp.Payload[1] == 248)))))")).unwrap()
+        (udp.PayloadLength > 12 and udp.Payload[0] >= 128 and udp.Payload[0] < 192 and \
+         ((udp.Payload[1] >= 96 and udp.Payload[1] <= 127) or udp.Payload[1] >= 224)))))")).unwrap()
 });
 // Small control packets only. Media bytes always stay on the unmodified client path.
 const VOICE:&std::ffi::CStr=c"!loopback and !impostor and outbound and udp and udp.DstPort != 53 and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00010046";

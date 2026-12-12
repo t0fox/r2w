@@ -18,7 +18,7 @@ pub struct Entry {
     pub average_probes: u8,
     pub rejected_at: u64,
     pub application: bool,
-    #[serde(skip)]
+    #[serde(default)]
     cost_fraction: u8,
 }
 impl Entry {

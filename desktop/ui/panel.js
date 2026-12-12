@@ -278,7 +278,7 @@ const services = [
 ];
 const rtcStages = ['Ожидание RTC', 'Запрос TLS', 'Ответ TLS', 'Сброс TCP', 'Отказ TLS', 'Тайм-аут TLS'];
 const voiceTitle = (m) => (m.voice_stage ? voiceStages[m.voice_stage] : rtcStages[m.rtc_stage || 0]);
-const voiceStages = ['Ожидание RTC', 'Запрос отправлен', 'UDP подключён', 'Обмен RTP', 'Нет ответа'];
+const voiceStages = ['Ожидание RTC', 'Запрос отправлен', 'UDP подключён', 'Обмен RTP', 'Нет ответа', 'RTP не подтверждён', 'Нет активности'];
 const products = ['Facebook', 'Instagram', 'WhatsApp', 'Messenger', 'Threads', 'Quest', 'FB CDN'];
 function setup() {
   products.forEach((name, i) => {
@@ -1046,12 +1046,15 @@ function adapters() {
           'Сервер ответил. Ждём последовательность голосовых пакетов в обе стороны.',
           'Обнаружен двусторонний обмен RTP. Содержимое аудио не анализируется.',
           'За пять секунд ответ не пришёл. При повторном запросе IP Discovery R2W попробует другой вариант подключения.',
+          'UDP ответил, но за две минуты не было трёх последовательных обновлений RTP в обе стороны. Возможны тишина или выключенный микрофон.',
+          'Обмен RTP ранее подтверждён. Последние две минуты новых медиапакетов не было.',
         ][stage],
   );
   rows('voice-details', [
     ['Сигнальный TLS · запросы / ответы', num(m.rtc_hello) + ' / ' + num(m.rtc_reply)],
     ['Запросы UDP', num(m.voice_requests)],
     ['Подготовка через STUN', num(m.voice_stun)],
+    ['Смена варианта при повторе', num(m.voice_retries)],
     ['Ответы сервера', num(m.voice_replies)],
     ['Попытки без ответа', num(m.voice_timeouts)],
     ['RTP · входящие / исходящие', num(m.voice_in) + ' / ' + num(m.voice_out)],

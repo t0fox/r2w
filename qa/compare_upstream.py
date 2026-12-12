@@ -82,6 +82,10 @@ body = (root / "engine/src/path/rtp.rs").read_text(encoding="utf-8")
 require(body.split("\n", 2)[2].strip() == rtp, "RTP sequence tracker or parser differs")
 check("engine/src/path/voice.rs",
       "const VOICE_RTP_PROOF_PACKETS: u8 = r2o_core::control::VOICE_RTP_PROOF_MIN_PACKETS;")
+for const in ("const DISCOVERY_START_SILENCE:", "pub const VOICE_TRIAL_TTL:"):
+    check("engine/src/path/voice.rs", fragment(voice, const, ";").removeprefix("pub ") + ";")
+limit = fragment(voice, "const VOICE_TRIAL_LIMIT:", ";").replace("VOICE_TRIAL_LIMIT", "LIMIT")
+check("engine/src/path/voice.rs", limit + ";")
 check("desktop/ui/cpu-history.js", fragment(assets + "panel.js",
       "App.prototype.renderCpuHistory =", "App.prototype.renderDiscoveryMetrics ="))
 check("desktop/ui/upstream.css", fragment(assets + "panel.css",

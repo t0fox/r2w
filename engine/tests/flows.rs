@@ -732,7 +732,10 @@ fn early_candidate_must_match_the_actual_hello_and_survive_watch_delay() {
     e.process(&next, true, 1, &mut cap);
     assert_eq!(e.stats.early, 1);
     let other = frame(false, true, 443, false, &hello_named("other.example"));
-    e.process(&syn, true, 2, &mut cap);
+    syn[20..22].copy_from_slice(&32102u16.to_be_bytes());
+    let mut other = other;
+    other[20..22].copy_from_slice(&32102u16.to_be_bytes());
+    e.process(&syn, true, 1, &mut cap);
     e.process(&other, true, 1, &mut cap);
     assert_eq!(e.stats.early, 1);
     assert_eq!(e.stats.cached, 1);
@@ -754,4 +757,89 @@ fn diagnostic_route_cannot_populate_client_history() {
     e.process(&req, true, 1, &mut cap);
     e.process(&reply, false, 1, &mut cap);
     assert_eq!(e.config.catalog.experience.len(), 1);
+}
+
+#[test]
+fn rtc_retry_changes_socket_without_reusing_old_replies() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    let mut sink = Capture::default();
+    let mut request = frame(false, true, 51892, true, &discovery(false));
+    e.process(&request, true, 3, &mut sink);
+    e.tick(Instant::now() + Duration::from_secs(6));
+    request[20..22].copy_from_slice(&32101u16.to_be_bytes());
+    e.process(&request, true, 3, &mut sink);
+    assert_eq!((e.stats.voice_stun, e.stats.voice_retries), (1, 1));
+    let mut response = frame(false, false, 51892, true, &discovery(true));
+    e.process(&response, false, 3, &mut sink);
+    assert_eq!(e.stats.voice_replies, 0);
+    response[22..24].copy_from_slice(&32101u16.to_be_bytes());
+    e.process(&response, false, 3, &mut sink);
+    assert_eq!(e.stats.voice_replies, 1);
+    for out in [false, true] {
+        for seq in 0..3 {
+            let mut rtp = [0; 16];
+            rtp[0] = 128;
+            rtp[1] = 111;
+            rtp[3] = seq;
+            rtp[11] = if out { 9 } else { 1 };
+            let mut p = frame(false, out, 51892, true, &rtp);
+            let start = if out { 20 } else { 22 };
+            p[start..start + 2].copy_from_slice(&32101u16.to_be_bytes());
+            e.process(&p, out, 3, &mut sink);
+        }
+    }
+    assert_eq!(e.stats.voice_stage, 3);
+    assert_eq!(e.config.catalog.experience[0].average_probes, 2);
+    assert_eq!(e.config.catalog.experience[0].recipe, Recipe::Direct);
+    e.tick(Instant::now() + Duration::from_secs(121));
+    assert_eq!(e.stats.voice_stage, 6);
+    e.process(&request, true, 4, &mut sink);
+    assert_eq!((e.stats.voice_stun, e.stats.voice_retries), (2, 1));
+}
+
+#[test]
+fn ipv6_discovery_needs_valid_address_and_rtp_on_the_current_socket() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let mut query = discovery(false);
+    let mut reply = discovery(true);
+    let addr = b"2001:db8:0:1::ab";
+    reply[8..8 + addr.len()].copy_from_slice(addr);
+    e.process(&frame(true, true, 50002, true, &query), true, 1, &mut cap);
+    query[7] = 19;
+    e.process(&frame(true, true, 50002, true, &query), true, 1, &mut cap);
+    e.process(&frame(true, false, 50002, true, &reply), false, 1, &mut cap);
+    assert_eq!(e.stats.voice_replies, 0);
+    reply[7] = 19;
+    reply[71] = b'1';
+    e.process(&frame(true, false, 50002, true, &reply), false, 1, &mut cap);
+    assert_eq!(e.stats.voice_replies, 0);
+    reply[71] = 0;
+    e.process(&frame(true, false, 50002, true, &reply), false, 1, &mut cap);
+    assert_eq!(e.stats.voice_replies, 1);
+    e.tick(std::time::Instant::now() + std::time::Duration::from_secs(121));
+    assert_eq!(e.stats.voice_stage, 5);
+    assert!(e.config.catalog.rows.is_empty());
+    assert!(e.config.catalog.experience.is_empty());
+}
+
+#[test]
+fn old_history_expires_during_a_long_session_without_restarting() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    e.process(&frame(false, true, 443, false, HELLO), true, 1, &mut cap);
+    e.process(
+        &frame(false, false, 443, false, &server()),
+        false,
+        1,
+        &mut cap,
+    );
+    let revision = e.catalog_revision;
+    e.config.catalog.rows[0].at = now() - 7 * 86400 - 1;
+    e.config.catalog.experience[0].success_at = now() - 7 * 86400 - 1;
+    e.dirty = false;
+    e.tick(std::time::Instant::now());
+    assert!(e.dirty && e.catalog_revision > revision);
+    assert!(e.config.catalog.experience.is_empty() && e.config.catalog.rows.is_empty());
 }

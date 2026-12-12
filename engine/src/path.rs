@@ -86,6 +86,7 @@ pub struct Engine {
     pub network: String,
     pub dirty: bool,
     pub catalog_revision: u64,
+    last_prune: Option<Instant>,
     // The diagnosing adapter owns the strong reference only for the lifetime
     // of a check. Cancellation drops it even if the worker has been aborted.
     pub diagnostic_hosts: std::sync::Weak<Vec<String>>,
@@ -203,6 +204,19 @@ impl Engine {
         }
     }
     pub fn tick(&mut self, at: Instant) {
+        if self
+            .last_prune
+            .is_none_or(|last| at.saturating_duration_since(last) >= Duration::from_secs(60))
+        {
+            self.last_prune = Some(at);
+            let catalog = &mut self.config.catalog;
+            let count = catalog.rows.len() + catalog.experience.len();
+            catalog.prune(now());
+            if count != catalog.rows.len() + catalog.experience.len() {
+                self.catalog_revision += 1;
+                self.dirty = true;
+            }
+        }
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
         self.protector.tick(at);
         self.checks.prune(at);

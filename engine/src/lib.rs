@@ -102,6 +102,7 @@ pub struct Stats {
     pub pending_checks: usize,
     pub learned: usize,
     pub voice_requests: u64,
+    pub voice_retries: u64,
     pub voice_replies: u64,
     pub voice_stun: u64,
     pub voice_timeouts: u64,

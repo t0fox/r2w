@@ -133,6 +133,22 @@ fn session(
     if !(t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr) {
         return Err(io::Error::other("DNS вернул другой адрес"));
     }
+    // A VPN or a route update can select a different interface even when
+    // the set of connected adapters is unchanged. Do not rank that path.
+    let destination = socket2::SockAddr::from(addr);
+    let same_path = || {
+        let mut interface = 0;
+        // SAFETY: destination owns the initialized IPv4 or IPv6 sockaddr.
+        let error = unsafe { GetBestInterfaceEx(destination.as_ptr().cast(), &mut interface) };
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        if interface != t.interface {
+            return Err(io::Error::other("Изменился сетевой интерфейс"));
+        }
+        Ok(())
+    };
+    same_path()?;
     let s = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
     let any: SocketAddr = if addr.is_ipv4() {
         "0.0.0.0:0"
@@ -151,12 +167,13 @@ fn session(
         e.exclude_probe(port, addr);
     }
     let deadline = Duration::from_secs(3);
-    s.connect_timeout(&addr.into(), deadline)?;
+    s.connect_timeout(&destination, deadline)?;
     s.set_read_timeout(Some(deadline))?;
     s.set_write_timeout(Some(deadline))?;
     let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
     let stream = tls
         .connect(&t.host, TcpStream::from(s))
         .map_err(io::Error::other)?;
+    same_path()?;
     Ok(stream)
 }
