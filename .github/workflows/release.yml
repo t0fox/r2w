@@ -145,21 +145,72 @@ jobs:
             git push origin HEAD:main && exit 0
           done
           exit 1
-
-  request-018:
+  preview-018:
     needs: package
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == '955bab735a17bdc8e93a62d9d85450f3a623730e'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private && github.event.before == 'f14e05fa895f3195bc36b6b8f0c999448302a5d1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
-      contents: read
-      actions: write
+      contents: write
+      actions: read
     steps:
-      - name: Запустить штатный выпуск проверенной сборки 0.1.8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.package.outputs.package_id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist
+      - name: Опубликовать проверенную тестовую версию 0.1.8 только в закрытом репозитории
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq 'length')" = 0
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f build_sha=f0f3ffd5608a0bc59d7aa9c2a864522a2aa4650e -f validate_only=false
+          PYTHONPATH=scripts python3 -B - <<'PY'
+          import json, os, shutil, tempfile
+          from pathlib import Path
+          import release as r
+          plan = r.preflight()
+          tag = 'v0.1.8-preview.1'
+          expected = '5cec1752baab03939890f80e7ff13fe932a2c50777f3265e9bfb5fa6fa85801b'
+          meta = json.loads((r.OUT/'r2w.json').read_bytes())
+          r.require(plan['ci']['sha'] == 'f0f3ffd5608a0bc59d7aa9c2a864522a2aa4650e' and plan['ci']['run_id'] == 48965914331, 'CI mismatch')
+          r.require(not plan['base'] and meta['version'] == '0.1.8' and r.sha((r.OUT/r.EXE).read_bytes()) == expected, 'Unexpected build')
+          r.require(json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Private only')
+          r.require(not r.git('tag','--list',tag), 'Tag already exists')
+          r.require((r.OUT/'SHA256SUMS').read_bytes() == r.sums(r.OUT), 'Checksum mismatch')
+          files = (r.EXE, r.SOURCE, 'SHA256SUMS')
+          (r.OUT/'SHA256SUMS').write_text(''.join(f'{r.sha((r.OUT/f).read_bytes())}  {f}\n' for f in files[:2]))
+          notes = (r.REPORT/'release-body.md').read_text()
+          body = ('**Тестовая версия для Windows 11 x64.** Скачайте `R2W-Desktop-x64.exe` в разделе Assets, запустите установщик и нажмите «Включить». Если осталась ранняя сборка R2O Desktop, сначала удалите её через параметры Windows.\n\n'
+                  'Проверены установка, трей, обновление, откат и удаление на Windows Server 2025 x64. Проверка на Windows 11 и в мультимедийных приложениях продолжается. Установщик без подписи издателя Authenticode. В подписанный канал обновлений эта сборка не поступает.\n\n'
+                  f'[Сайт R2W]({r.SITE}/) · [Проверка Windows](https://github.com/{r.REPO}/actions/runs/48965914331)\n\n'
+                  f'SHA-256 установщика `{expected}`\n\n'+notes)
+          payload = dict(name='R2W Desktop 0.1.8 · Windows 11 x64',tag_name=tag,target_commitish=plan['ci']['sha'],draft=True,prerelease=True,body=body)
+          draft = r.api('releases','--method','POST','--input','-',data=r.encode(payload))
+          rid = draft['id']
+          for name in files:
+              url = f'https://uploads.github.com/repos/{r.REPO}/releases/{rid}/assets?name={name}'
+              auth = 'header = "Authorization: Bearer ' + os.environ['GH_TOKEN'] + '"\n'
+              r.command('curl','--config','-','--fail','--silent','--show-error','--max-time','180',
+                        '-H','Content-Type: application/octet-stream','--data-binary','@'+str(r.OUT/name),url,data=auth.encode())
+          def check(item):
+              r.require(item['prerelease'] and item['tag_name']==tag and set(files)=={a['name'] for a in item['assets']}, 'Bad assets')
+              with tempfile.TemporaryDirectory() as work:
+                  folder = Path(work)
+                  r.download_assets(item, folder, files)
+                  r.require(all((r.OUT/f).read_bytes()==(folder/f).read_bytes() for f in files), 'GitHub byte mismatch')
+          check(r.api(f'releases/{rid}'))
+          r.confirm_head(plan['head'])
+          r.require(json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Private only')
+          r.api(f'releases/{rid}','--method','PATCH','-F','draft=false','-F','prerelease=true','-f','make_latest=false')
+          result = r.api('releases/tags/'+tag)
+          r.require(result['published_at'] and not result['draft'], 'Not visible')
+          check(result)
+          print('Verified published release',result['html_url'])
+          for asset in result['assets']:
+              print(asset['name'],asset['size'],asset['browser_download_url'])
+          PY
