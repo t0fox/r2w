@@ -15,7 +15,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 const KEY: &str = include_str!("../release-public.pem");
 const MAX: u64 = 128 * 1024 * 1024;
 fn feed() -> &'static str {
-    option_env!("R2W_FEED").unwrap_or("https://r2w.generousgleam8.chatgpt.site/latest")
+    option_env!("R2W_FEED").unwrap_or("https://t0fox.github.io/r2w/latest")
 }
 fn fetch(agent: &ureq::Agent, name: &str, limit: u64) -> Result<Vec<u8>> {
     if !feed().starts_with("https://") {
