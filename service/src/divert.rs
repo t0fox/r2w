@@ -40,22 +40,57 @@ unsafe extern "system" {
 }
 // Leave bulk TLS and QUIC data in the kernel. Pass-through observation uses
 // SNIFF+RECV_ONLY so clients never depend on the speed of the telemetry loop.
-const ACTIVE:&std::ffi::CStr=c"!loopback and !impostor and outbound and ((tcp and tcp.DstPort == 443 and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1) or (udp and udp.DstPort == 443 and udp.PayloadLength >= 1200 and udp.Payload[0] >= 192))";
-const WATCH:&std::ffi::CStr=c"!loopback and !impostor and ((tcp and ((outbound and (tcp.DstPort == 80 or (tcp.DstPort == 443 and tcp.Syn))) or (inbound and (tcp.SrcPort == 80 or (tcp.SrcPort == 443 and (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or (udp and udp.SrcPort != 53 and udp.DstPort != 53 and ((inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or (inbound and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00020046) or ((inbound and udp.SrcPort >= 50000 and udp.SrcPort <= 50099) or (outbound and udp.DstPort >= 50000 and udp.DstPort <= 50099)) and (udp.Payload[0] >= 128 or udp.Payload32[1] == 0x2112a442) or (udp.Payload[0] >= 128 and udp.Payload[0] < 192 and (udp.Payload[1] == 120 or udp.Payload[1] == 248)))) )";
+// Keep the kernel prefilter in sync with the upstream RTC allow-list.
+// Engine::inspect additionally requires an exact *.discord.media SNI on
+// alternate ports before doing anything other than returning the packet.
+use std::{ffi::CString, sync::LazyLock};
+fn tls_ports(field: &str) -> String {
+    (1..=u16::MAX)
+        .filter(|p| engine::is_discord_rtc_websocket_port(*p))
+        .map(|p| format!("tcp.{field} == {p}"))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+static ACTIVE: LazyLock<CString> = LazyLock::new(|| {
+    let dst = tls_ports("DstPort");
+    CString::new(format!(
+        "!loopback and !impostor and outbound and (\
+        (tcp and ({dst}) and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1) or \
+        (udp and udp.DstPort == 443 and udp.PayloadLength >= 1200 and udp.Payload[0] >= 192))"
+    ))
+    .unwrap()
+});
+static WATCH: LazyLock<CString> = LazyLock::new(|| {
+    let dst = tls_ports("DstPort");
+    let src = tls_ports("SrcPort");
+    CString::new(format!("!loopback and !impostor and (\
+        (tcp and ((outbound and (tcp.DstPort == 80 or (({dst}) and tcp.Syn))) or \
+        (inbound and (tcp.SrcPort == 80 or (({src}) and \
+        (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or \
+        (udp and udp.SrcPort != 53 and udp.DstPort != 53 and (\
+        (inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or \
+        (inbound and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00020046) or \
+        (((inbound and udp.SrcPort >= 50000 and udp.SrcPort <= 50099) or \
+          (outbound and udp.DstPort >= 50000 and udp.DstPort <= 50099)) and \
+         (udp.Payload[0] >= 128 or udp.Payload32[1] == 0x2112a442)) or \
+        (udp.Payload[0] >= 128 and udp.Payload[0] < 192 and (udp.Payload[1] == 120 or udp.Payload[1] == 248)))))")).unwrap()
+});
 // Small control packets only. Media bytes always stay on the unmodified client path.
 const VOICE:&std::ffi::CStr=c"!loopback and !impostor and outbound and udp and udp.DstPort != 53 and udp.PayloadLength == 74 and udp.Payload32[0] == 0x00010046";
 const META:&std::ffi::CStr=c"!loopback and !impostor and udp and ((outbound and udp.DstPort == 53) or (inbound and udp.SrcPort == 53))";
 pub fn check() -> bool {
-    [ACTIVE, WATCH, VOICE, META].iter().all(|f| unsafe {
-        WinDivertHelperCompileFilter(
-            f.as_ptr(),
-            0,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        ) != 0
-    })
+    [ACTIVE.as_c_str(), WATCH.as_c_str(), VOICE, META]
+        .iter()
+        .all(|f| unsafe {
+            WinDivertHelperCompileFilter(
+                f.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+        })
 }
 struct Sender {
     h: HANDLE,
@@ -106,7 +141,7 @@ struct Worker {
 }
 impl Worker {
     fn spawn(filter: &'static std::ffi::CStr, engine: Arc<Mutex<Engine>>) -> io::Result<Self> {
-        let sniff = filter == WATCH;
+        let sniff = filter == WATCH.as_c_str();
         let raw = unsafe {
             WinDivertOpen(
                 filter.as_ptr(),
@@ -205,8 +240,8 @@ impl Backend {
         }
         let enabled = state.lock().unwrap().config.meta_enabled;
         let mut jobs = vec![
-            Worker::spawn(WATCH, state.clone())?,
-            Worker::spawn(ACTIVE, state.clone())?,
+            Worker::spawn(&WATCH, state.clone())?,
+            Worker::spawn(&ACTIVE, state.clone())?,
             Worker::spawn(VOICE, state.clone())?,
         ];
         if enabled {
@@ -220,3 +255,7 @@ impl Backend {
             .any(|w| w.join.as_ref().is_none_or(JoinHandle::is_finished))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/filters.rs"]
+mod tests;

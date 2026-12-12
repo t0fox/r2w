@@ -12,6 +12,30 @@ on:
 permissions:
   contents: read
 jobs:
+  languages:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[full-test]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read GitHub Linguist statistics for the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/languages" > languages.json
+            if jq -e 'has("Rust") and has("JavaScript") and has("CSS") and has("HTML") and (has("Python")|not)' languages.json >/dev/null; then break; fi
+            sleep 10
+          done
+          cat languages.json
+          python3 - <<'PY'
+          import json, os
+          totals = json.load(open("languages.json"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              for lang, size in totals.items():
+                  item = f"{lang} {100*size/sum(totals.values()):.1f}% ({size} bytes)"
+                  print(item)
+                  print("- " + item, file=out)
+          PY
   release:
     outputs:
       binary: ${{ steps.upload.outputs.artifact-id }}
@@ -44,6 +68,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build installer
         run: ./packaging/build.ps1
+      - name: Check Windows packet selection with the packaged WinDivert DLL
+        run: |
+          $env:PATH = "$PWD\build;$env:PATH"
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-service
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Open standalone EXE, enable, exit and recover catalog without installation
         run: ./tests/portable.ps1
       - name: Install, check IPC, update and remove
@@ -69,7 +98,7 @@ jobs:
           if-no-files-found: ignore
 
   recovery:
-    if: github.event_name == 'workflow_dispatch' && inputs.extended
+    if: inputs.extended || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-test]'))
     needs: release
     runs-on: windows-2025
     timeout-minutes: 10
@@ -86,7 +115,7 @@ jobs:
       - run: ./qa/recovery.ps1
 
   browser:
-    if: github.event_name == 'workflow_dispatch' && inputs.extended
+    if: inputs.extended || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-test]'))
     needs: release
     runs-on: windows-2025
     timeout-minutes: 25

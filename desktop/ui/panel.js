@@ -62,6 +62,7 @@ const evidence = (r) =>
       : 'Ответ протокола';
 const stages = {
   reset: 'Сброс TCP',
+  alert: 'Отказ TLS',
   pending: 'Ожидание ответа',
   ACK: 'Получен ACK',
   protocol: 'Ответ протокола',
@@ -275,6 +276,8 @@ const services = [
   ['voice', 'voice', 'Discord Voice'],
   ['protector', 'shield', 'Meta Protector'],
 ];
+const rtcStages = ['Ожидание RTC', 'Запрос TLS', 'Ответ TLS', 'Сброс TCP', 'Отказ TLS', 'Тайм-аут TLS'];
+const voiceTitle = (m) => (m.voice_stage ? voiceStages[m.voice_stage] : rtcStages[m.rtc_stage || 0]);
 const voiceStages = ['Ожидание RTC', 'Запрос отправлен', 'UDP подключён', 'Обмен RTP', 'Нет ответа'];
 const products = ['Facebook', 'Instagram', 'WhatsApp', 'Messenger', 'Threads', 'Quest', 'FB CDN'];
 function setup() {
@@ -458,7 +461,7 @@ function updateFlow(node, r) {
     const step = node.lastElementChild.children[i];
     let cls = '';
     if (i < 2 || ['application', 'protocol'].includes(r.stage) || (i === 2 && r.acked)) cls = 'done';
-    else if (['timeout', 'reset'].includes(r.stage)) cls = 'lost';
+    else if (['timeout', 'reset', 'alert'].includes(r.stage)) cls = 'lost';
     else if (i === 2 || r.stage === 'ACK') cls = 'waiting';
     if (step.className !== cls) step.className = cls;
     put(step, value);
@@ -620,7 +623,7 @@ function overview() {
   const tg = s.telegram_status?.startsWith('SOCKS5 ·');
   const names = [
     tg ? 'Порт 11443' : s.telegram ? 'Ожидание' : 'Выключен',
-    s.enabled ? voiceStages[m.voice_stage || 0] : 'Ожидание',
+    s.enabled ? voiceTitle(m) : 'Ожидание',
     s.meta_enabled ? (s.enabled ? 'Проверено · ' + num(verified()) : 'Ожидание') : 'Выключен',
   ];
   [...$('overview-services').children].forEach((a, i) => {
@@ -992,12 +995,12 @@ function adapters() {
   rows('meta-details', metaRows());
   const m = stats,
     stage = s.enabled ? m.voice_stage || 0 : 0;
-  put('voice-state', !ready ? 'Нет данных' : !s.enabled ? 'Обработка выключена' : voiceStages[stage]);
+  put('voice-state', !ready ? 'Нет данных' : !s.enabled ? 'Обработка выключена' : voiceTitle(m));
   put('voice-latency', m.voice_ms != null ? 'Ответ за ' + ms(m.voice_ms) : '');
   route(
     'voice-flow',
     [
-      ['panel', 'Клиент'],
+      ['panel', m.rtc_port ? 'TLS · ' + m.rtc_port : 'Клиент'],
       ['datapath', 'UDP'],
       ['voice', 'Голос'],
     ],
@@ -1009,7 +1012,14 @@ function adapters() {
     !s.enabled
       ? 'Включите обработку на странице обзора.'
       : [
-          'Пока нет запроса IP Discovery или STUN. Проверьте, доходит ли Discord до подключения RTC.',
+          [
+            'Пока нет запроса к голосовому серверу. Проверьте, доходит ли Discord до подключения RTC.',
+            'Клиент начал установление TLS-соединения с голосовым сервером Discord.',
+            'Голосовой сервер ответил на TLS. Ждём клиентский запрос IP Discovery или STUN.',
+            'Сигнальное соединение сброшено до начала голосового обмена. При новом подключении R2W сменит план.',
+            'Клиент получил отказ TLS. UDP-подключение ещё не началось.',
+            'Голосовой сервер не ответил на TLS. При повторном подключении R2W попробует следующий план.',
+          ][m.rtc_stage || 0],
           'Ожидаем ответ голосового сервера на запрос этого клиента.',
           'Сервер ответил. Ждём последовательность голосовых пакетов в обе стороны.',
           'Обнаружен двусторонний обмен RTP. Содержимое аудио не анализируется.',
@@ -1017,7 +1027,8 @@ function adapters() {
         ][stage],
   );
   rows('voice-details', [
-    ['Запросы клиента', num(m.voice_requests)],
+    ['Сигнальный TLS · запросы / ответы', num(m.rtc_hello) + ' / ' + num(m.rtc_reply)],
+    ['Запросы UDP', num(m.voice_requests)],
     ['Подготовка через STUN', num(m.voice_stun)],
     ['Ответы сервера', num(m.voice_replies)],
     ['Попытки без ответа', num(m.voice_timeouts)],
@@ -1213,6 +1224,8 @@ function diagnostics() {
   rows('workers', [
     ['Текущие замеры', num(m.active)],
     ['Пакеты', num(m.packets)],
+    ['Проверки плана на новой цели', num(m.family_trials)],
+    ['Отказы TLS', num(m.tls_alerts)],
     ['Тайм-ауты', num(m.timeouts)],
     ['Ошибки возврата', num(m.local_errors)],
     ['Сеть', service.network?.slice(0, 16) || '—'],

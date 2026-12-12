@@ -27,6 +27,11 @@ pub struct Target {
     pub prefix: bool,
 }
 impl Target {
+    pub fn is_rtc(&self) -> bool {
+        self.transport == 6
+            && r2o_core::tls::is_discord_rtc_websocket(self.host.as_bytes(), self.endpoint.port())
+    }
+
     pub(crate) fn new(
         network: &str,
         interface: u32,
@@ -212,6 +217,33 @@ impl Catalog {
                     && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
             })
             .map(|b| b.recipe)
+    }
+    // A neighbouring target is a candidate only. It never counts as a cache hit.
+    // The full fallback queue follows on failure and the new binding requires
+    // its own response. Keep ECH, address families, profiles and networks apart.
+    pub(crate) fn family_candidate(&self, t: &Target, at: u64) -> Option<Recipe> {
+        if t.transport != 6 || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY) {
+            return None;
+        }
+        self.rows
+            .iter()
+            .find(|row| {
+                let other = &row.target;
+                row.recipe != Recipe::Direct
+                    && row.recipe.compatible(t)
+                    && other.transport == t.transport
+                    && other.network == t.network
+                    && other.backend == t.backend
+                    && other.interface == t.interface
+                    && other.prefix == t.prefix
+                    && other.shape == t.shape
+                    && other.profile == t.profile
+                    && other.endpoint.is_ipv4() == t.endpoint.is_ipv4()
+                    && ((other.host == t.host && other.endpoint.port() == t.endpoint.port())
+                        || (t.is_rtc() && other.is_rtc()))
+                    && at.checked_sub(row.at).is_some_and(|age| age <= WEEK)
+            })
+            .map(|row| row.recipe)
     }
     pub(crate) fn save(&mut self, row: Binding) {
         self.rows.retain(|b| b.target != row.target);

@@ -1,0 +1,17 @@
+# GitHub Linguist describes the shipped application and its own UI.
+# The separate download site, CI, packaging tools and test harnesses do not
+# execute in R2W. Keep their syntax highlighting and normal review diffs.
+website/** linguist-detectable=false
+scripts/** linguist-detectable=false
+qa/** linguist-detectable=false
+tests/** linguist-detectable=false
+engine/tests/** linguist-detectable=false
+packaging/** linguist-detectable=false
+.github/** linguist-detectable=false
+.changes/** linguist-detectable=false
+docs/** linguist-documentation
+# Library and imported R2O base theme. R2W's panel.css, JS, HTML and Rust
+# adapters remain detected in their original languages.
+desktop/ui/gsap.js linguist-vendored
+desktop/ui/upstream.css linguist-vendored
+desktop/ui/fonts/** linguist-vendored

@@ -5,6 +5,7 @@ mod protector;
 pub use discovery::*;
 pub use path::*;
 pub use protector::*;
+pub use r2o_core::tls::is_discord_rtc_websocket_port;
 #[cfg(windows)]
 pub mod win;
 
@@ -80,6 +81,12 @@ pub struct Stats {
     pub timeouts: u64,
     pub meta: u64,
     pub meta_repaired: u64,
+    pub rtc_hello: u64,
+    pub rtc_reply: u64,
+    pub rtc_port: Option<u16>,
+    pub rtc_stage: u8,
+    pub tls_alerts: u64,
+    pub family_trials: u64,
     pub voice_requests: u64,
     pub voice_replies: u64,
     pub voice_stun: u64,

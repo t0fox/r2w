@@ -413,3 +413,118 @@ fn discovery_window_is_bounded_and_cleared_on_network_change() {
     e.reset("new".into());
     assert!(e.outcomes.is_empty());
 }
+
+// Replace only the SNI and its enclosing lengths in the upstream ClientHello fixture.
+fn hello_named(host: &str) -> Vec<u8> {
+    let mut data = HELLO.to_vec();
+    let range = r2o_core::tls::complete_sni(HELLO).unwrap();
+    let delta = host.len() as i32 - range.len() as i32;
+    for offset in [3, 7, 140, 144, 146, 149] {
+        let n = (u16::from_be_bytes([data[offset], data[offset + 1]]) as i32 + delta) as u16;
+        data[offset..offset + 2].copy_from_slice(&n.to_be_bytes());
+    }
+    data.splice(range, host.bytes());
+    let name = r2o_core::tls::complete_sni(&data).unwrap();
+    assert_eq!(&data[name], host.as_bytes());
+    data
+}
+#[test]
+fn upstream_rtc_signaling_matches_port_and_sni_and_rejects_alert() {
+    for port in [
+        443, 2048, 2049, 2050, 2051, 2052, 2053, 2083, 2087, 2096, 8443, 4443, 2054,
+    ] {
+        let mut e = init();
+        let mut cap = Capture::default();
+        let data = hello_named("ams123.Discord.Media");
+        let p = frame(false, true, port, false, &data);
+        e.process(&p, true, 5, &mut cap);
+        if !is_discord_rtc_websocket_port(port) {
+            assert_eq!(cap.0, [p]);
+            assert!(e.activity().is_empty());
+            continue;
+        }
+        assert_eq!(e.stats.rtc_hello, 1);
+        let mut alert = frame(false, false, port, false, &[21, 3, 3, 0, 2, 2, 40]);
+        let ack = (u32::MAX - 30).wrapping_add(data.len() as u32);
+        alert[28..32].copy_from_slice(&ack.to_be_bytes());
+        e.process(&alert, false, 5, &mut cap);
+        assert_eq!(e.outcomes[0].stage, "alert");
+        assert!(e.config.catalog.rows.is_empty());
+        e.process(&p, true, 5, &mut cap);
+        assert_eq!(e.activity()[0].attempt, 2);
+        e.process(
+            &frame(false, false, port, false, &server()),
+            false,
+            5,
+            &mut cap,
+        );
+        assert_eq!((e.stats.rtc_reply, e.stats.rtc_stage), (1, 2));
+        if port != 443 {
+            let other = frame(false, true, port, false, &hello_named("notdiscord.media"));
+            cap.0.clear();
+            e.process(&other, true, 5, &mut cap);
+            assert_eq!(cap.0, [other]);
+            assert!(e.activity().is_empty());
+        }
+    }
+}
+#[test]
+fn rtc_sibling_is_a_trial_and_requires_independent_confirmation() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let request = frame(
+        true,
+        true,
+        2053,
+        false,
+        &hello_named("ams123.discord.media"),
+    );
+    e.process(&request, true, 4, &mut cap);
+    e.process(
+        &frame(true, false, 2053, false, &server()),
+        false,
+        4,
+        &mut cap,
+    );
+    e.config.catalog.rows[0].recipe = Recipe::Reverse;
+    let sibling = frame(
+        true,
+        true,
+        2087,
+        false,
+        &hello_named("ams124.discord.media"),
+    );
+    e.process(&sibling, true, 4, &mut cap);
+    assert_eq!(e.stats.family_trials, 1);
+    assert_eq!(e.stats.cached, 0);
+    assert_eq!(e.config.catalog.rows.len(), 1);
+    assert_eq!(e.activity()[0].recipe, Recipe::Reverse);
+    e.process(
+        &frame(true, false, 2087, false, &server()),
+        false,
+        4,
+        &mut cap,
+    );
+    assert_eq!(e.config.catalog.rows.len(), 2);
+    e.reset("other".into());
+    e.process(&sibling, true, 4, &mut cap);
+    assert_eq!((e.stats.cached, e.stats.family_trials), (0, 0));
+}
+#[test]
+fn network_connect_counter_requires_a_matching_syn() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let mut syn = frame(false, true, 443, false, &[]);
+    syn[33] = 2;
+    let mut ack = frame(false, false, 443, false, &[]);
+    ack[33] = 0x12;
+    e.process(&syn, true, 4, &mut cap);
+    e.process(&ack, false, 4, &mut cap);
+    ack[28..32].copy_from_slice(&(u32::MAX - 29).to_be_bytes());
+    e.process(&ack, false, 3, &mut cap);
+    assert_eq!(e.stats.connected, 0);
+    e.process(&ack, false, 4, &mut cap);
+    e.process(&ack, false, 4, &mut cap);
+    assert_eq!(e.stats.connected, 1);
+    assert_eq!(e.stats.protocol, 0);
+}

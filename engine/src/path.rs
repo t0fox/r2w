@@ -65,6 +65,8 @@ pub struct Engine {
     pub dirty: bool,
     pub catalog_revision: u64,
     flows: HashMap<Key, Flow>,
+    syn: HashMap<Key, (u32, Instant)>,
+    latest_rtc: u64,
     next_id: u64,
     failed: HashMap<Target, (usize, Instant)>,
     generation: u64,
@@ -100,6 +102,14 @@ impl Engine {
             .collect()
     }
     fn observe(&mut self, f: &Flow, at: Instant, stage: &str) {
+        if f.id == self.latest_rtc && f.target.is_rtc() {
+            self.stats.rtc_stage = match stage {
+                "protocol" => 2,
+                "reset" => 3,
+                "alert" => 4,
+                _ => 5,
+            };
+        }
         self.outcomes.push_front(f.observation(at, stage));
         self.outcomes.truncate(80);
     }
@@ -110,6 +120,7 @@ impl Engine {
     pub fn reset(&mut self, context: String) {
         self.network = context;
         self.flows.clear();
+        self.syn.clear();
         self.outcomes.clear();
         self.protector.reset();
         self.media.clear();
@@ -141,6 +152,8 @@ impl Engine {
     pub fn tick(&mut self, at: Instant) {
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
         self.protector.tick(at);
+        self.syn
+            .retain(|_, (_, t)| at.duration_since(*t) < Duration::from_secs(30));
         self.failed
             .retain(|_, (_, t)| at.duration_since(*t).as_secs() < 90);
         self.voice_tick(at);
@@ -170,6 +183,9 @@ impl Engine {
             },
         );
         self.stats.protocol += 1;
+        if f.target.is_rtc() {
+            self.stats.rtc_reply += 1;
+        }
         if evidence == Evidence::Application {
             self.stats.application += 1
         }
@@ -268,8 +284,13 @@ impl Engine {
             return None;
         }
         if !out {
-            if tcp.as_ref().is_some_and(|t| t.flags & 0x12 == 0x12) {
-                self.stats.connected += 1;
+            if let Some(t) = tcp.as_ref().filter(|t| t.flags & 0x16 == 0x12) {
+                if self.syn.get(&k).is_some_and(|(ack, time)| {
+                    *ack == t.acknowledgment && at.duration_since(*time) < Duration::from_secs(30)
+                }) {
+                    self.syn.remove(&k);
+                    self.stats.connected += 1;
+                }
                 return None;
             }
             let f = self.flows.get_mut(&k)?;
@@ -294,6 +315,16 @@ impl Engine {
                 if !f.acked {
                     f.acked = true;
                     self.stats.ack += 1
+                }
+                if f.http.is_none()
+                    && t.acknowledgment == f.end
+                    && matches!(data, [21, 3, 1..=3, 0, 2, 2, 1..=255])
+                {
+                    let f = self.flows.remove(&k)?;
+                    self.stats.tls_alerts += 1;
+                    self.observe(&f, at, "alert");
+                    self.reject(f, at);
+                    return None;
                 }
                 if let Some(http) = &mut f.http {
                     http.feed(data, t.flags & 1 != 0);
@@ -327,6 +358,9 @@ impl Engine {
         }
         if let Some(t) = &tcp {
             if t.flags & 2 != 0 {
+                if t.flags & 0x14 == 0 && self.syn.len() < MAX_FLOWS {
+                    self.syn.insert(k, (t.sequence.wrapping_add(1), at));
+                }
                 self.flows.remove(&k);
                 return None;
             }
@@ -381,6 +415,13 @@ impl Engine {
                     }
                     None => return None,
                 };
+                // Match the upstream RTC WebSocket endpoint on BOTH host and port.
+                // A TLS service merely sharing a Discord port must pass untouched.
+                if peer.port() != 443
+                    && !tls::is_discord_rtc_websocket(&data[range.clone()], peer.port())
+                {
+                    return None;
+                }
                 input.have_sni = true;
                 input.sni_off = range.start;
                 input.sni_len = range.len();
@@ -420,10 +461,12 @@ impl Engine {
                 && old.http.is_none()
         });
         let choices = prior.as_ref().map(|old| vec![old.recipe]);
-        let cached = self.config.catalog.exact(&target, now());
+        let timestamp = now();
+        let cached = self.config.catalog.exact(&target, timestamp);
+        let candidate = cached.or_else(|| self.config.catalog.family_candidate(&target, timestamp));
         let step = self.failed.get(&target).map_or(0, |f| f.0);
         let mut chosen = Recipe::Direct;
-        for recipe in choices.unwrap_or_else(|| candidates(&target, cached, step)) {
+        for recipe in choices.unwrap_or_else(|| candidates(&target, candidate, step)) {
             if recipe == Recipe::Direct {
                 break;
             }
@@ -454,7 +497,18 @@ impl Engine {
         if warm {
             self.stats.cached += 1
         }
+        if !warm && Some(chosen) == candidate {
+            self.stats.family_trials += 1;
+        }
         self.next_id = self.next_id.wrapping_add(1);
+        if target.is_rtc() {
+            self.latest_rtc = self.next_id;
+            self.stats.rtc_port = Some(target.endpoint.port());
+            self.stats.rtc_hello += 1;
+            self.stats.rtc_stage = 1;
+            self.stats.voice_stage = 0;
+            self.stats.voice_ms = None;
+        }
         self.flows.insert(
             k,
             Flow {

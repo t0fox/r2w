@@ -1,0 +1,86 @@
+// Evaluate the actual WinDivert DLL offline with synthetic frames. No sockets
+// or network access required. Includes packets not eligible for any plan.
+use super::*;
+use std::ffi::CStr;
+#[link(name = "WinDivert.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+unsafe extern "system" {
+    fn WinDivertHelperEvalFilter(
+        filter: *const i8,
+        packet: *const u8,
+        len: u32,
+        address: *const Address,
+    ) -> i32;
+}
+fn matches(filter: &CStr, udp: bool, out: bool, port: u16, body: &[u8]) -> bool {
+    let l4 = if udp { 8 } else { 20 };
+    let mut packet = vec![0; 20 + l4];
+    packet.extend_from_slice(body);
+    let len = packet.len() as u16;
+    packet[0] = 0x45;
+    packet[2..4].copy_from_slice(&len.to_be_bytes());
+    packet[8] = 64;
+    packet[9] = if udp { 17 } else { 6 };
+    packet[12..20].copy_from_slice(&[192, 0, 2, 1, 192, 0, 2, 2]);
+    let (src, dst) = if out { (31844, port) } else { (port, 31844) };
+    packet[20..22].copy_from_slice(&src.to_be_bytes());
+    packet[22..24].copy_from_slice(&dst.to_be_bytes());
+    if udp {
+        packet[24..26].copy_from_slice(&(len - 20).to_be_bytes());
+    } else {
+        packet[32] = 0x50;
+        packet[33] = 0x18;
+    }
+    let address = Address {
+        bits: u32::from(out) << 17,
+        ..Address::default()
+    };
+    unsafe {
+        WinDivertHelperEvalFilter(filter.as_ptr(), packet.as_ptr(), len.into(), &address) != 0
+    }
+}
+#[test]
+fn rtc_filter_follows_upstream_signaling_ports() {
+    assert!(check());
+    for port in [
+        443, 2048, 2049, 2050, 2051, 2052, 2053, 2083, 2087, 2096, 8443, 4443, 2054,
+    ] {
+        let ok = engine::is_discord_rtc_websocket_port(port);
+        assert_eq!(
+            matches(&ACTIVE, false, true, port, &[22, 3, 3, 0, 1, 1]),
+            ok,
+            "hello {port}"
+        );
+        assert_eq!(
+            matches(&WATCH, false, false, port, &[22, 3, 3, 0, 1, 2]),
+            ok,
+            "reply {port}"
+        );
+        assert!(!matches(&ACTIVE, false, true, port, &[23, 3, 3, 0, 1, 1]));
+    }
+}
+#[test]
+fn discovery_diverted_once_media_sniffed_only() {
+    for port in [50005, 51892] {
+        let mut d = [0; 74];
+        d[..4].copy_from_slice(&[0, 1, 0, 70]);
+        assert!(matches(VOICE, true, true, port, &d));
+        assert!(!matches(&WATCH, true, true, port, &d));
+        d[1] = 2;
+        assert!(matches(&WATCH, true, false, port, &d));
+        let audio = [128, 120, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        for out in [true, false] {
+            assert!(matches(&WATCH, true, out, port, &audio));
+            assert!(!matches(VOICE, true, out, port, &audio));
+            assert!(!matches(&ACTIVE, true, out, port, &audio));
+        }
+    }
+    assert!(matches(
+        &WATCH,
+        true,
+        true,
+        50003,
+        &[
+            0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    ));
+}
