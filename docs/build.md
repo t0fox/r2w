@@ -117,6 +117,7 @@ python qa/isolated_panel.py build/portable/R2W.exe
 ./qa/offline.ps1
 ./qa/panel-actions.ps1
 ./qa/portable-resources.ps1 -Previous build/ci22/R2W.exe -Current build/portable/R2W.exe
+./qa/first-frame.ps1 -Previous build/ci22/R2W.exe -Current build/portable/R2W.exe
 ```
 
 Первый тест фотографирует десять разделов Slint в двух темах и трёх размерах, проверяет переход по плану, поиск, паузу и отмену очистки. Отчёт пишется в `build/slint-test.json`. Второй запускает тот же EXE в одноразовом профиле [AppContainer без сетевых возможностей](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) и удаляет тестовый профиль. В CI ключ `-BlockInternet` дополнительно ограничивает исходящие соединения тестовой копии EXE на одноразовой ВМ. Тест нажатий рассчитан на обычный рабочий стол с окном 1180×780. Для сравнения нужна сборка 22. Проверки службы и реального IPC остаются в [tests/smoke.ps1](../tests/smoke.ps1).
