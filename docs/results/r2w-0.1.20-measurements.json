@@ -1,0 +1,95 @@
+{
+  "platform": "Microsoft Windows Server 2025 Datacenter",
+  "files": 9578844.0,
+  "idlePercent": 0.234375,
+  "workingSets": [
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 94232576,
+      "CPU": 0.53125
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 39260160,
+      "CPU": 0.125
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 109535232,
+      "CPU": 0.765625
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 9715712,
+      "CPU": 0.0625
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 52535296,
+      "CPU": 0.203125
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 20160512,
+      "CPU": 0.0625
+    },
+    {
+      "ProcessName": "r2w-desktop",
+      "WorkingSet64": 32841728,
+      "CPU": 0.15625
+    },
+    {
+      "ProcessName": "r2w-service",
+      "WorkingSet64": 8052736,
+      "CPU": 0.046875
+    }
+  ],
+  "trayWorkingSet": 29954048,
+  "trayWebViewProcesses": 0,
+  "serviceEnabledIdlePercent": 0.0780066514287184,
+  "activeSeconds": 8.1388063,
+  "active": [
+    {
+      "name": "msedgewebview2",
+      "workingSet": 53473280,
+      "percent": 0.09599073515240189
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 9719808,
+      "percent": 0.0
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 20520960,
+      "percent": 0.0
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 118153216,
+      "percent": 0.14398610272860282
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 97804288,
+      "percent": 0.14398610272860282
+    },
+    {
+      "name": "msedgewebview2",
+      "workingSet": 35762176,
+      "percent": 0.047995367576200945
+    },
+    {
+      "name": "r2w-desktop",
+      "workingSet": 34177024,
+      "percent": 0.14398610272860282
+    },
+    {
+      "name": "r2w-service",
+      "workingSet": 8597504,
+      "percent": 0.047995367576200945
+    }
+  ],
+  "minimizedWorkingSet": 34107392,
+  "minimizedWebViewProcesses": 0
+}

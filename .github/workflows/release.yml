@@ -229,3 +229,87 @@ jobs:
         run: |
           cargo +stable test --locked -p r2o-core
           cargo +stable test --locked --lib --no-fail-fast -p r2o-datapath -p r2o-controller -p r2o-telegram -p r2o-manager -p r2o-panel
+
+  preview-desktop:
+    needs: [package, compare-sources, linguist]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private && github.event.before == '504de511cba831efed8b618a84607d1b847187e7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.package.outputs.package_id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist
+      - name: Выпустить тестовую версию 0.1.20 только на GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 -B - <<'PY'
+          import json, os, shutil, tempfile
+          from pathlib import Path
+          import release as r
+          plan = r.preflight()
+          tag = 'v0.1.20-preview.1'
+          expected = 'f33e56cadb460da39fca745a2cb3d1deaca195b6da15dfc735d08e870bdebbe4'
+          meta = json.loads((r.OUT/'r2w.json').read_bytes())
+          r.require(plan['ci']['sha'] == '29ddad78c7bbea594f91582cd8a04d838a095666' and plan['ci']['run_id'] == 48987211295, 'CI mismatch')
+          r.require(not plan['base'] and meta['version'] == '0.1.20' and r.sha((r.OUT/r.EXE).read_bytes()) == expected, 'Unexpected build')
+          r.require(not json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Expected public R2W')
+          r.require(not r.git('tag','--list',tag), 'Tag already exists')
+          r.require((r.OUT/'SHA256SUMS').read_bytes() == r.sums(r.OUT), 'Checksum mismatch')
+          r.require(r.sha((r.OUT/r.PORTABLE).read_bytes()) == 'a9152a1f8d7b842e191b1605313f0de1e927d0dedfb2da708668fcbb555d83a9' and meta['portable_sha256']=='a9152a1f8d7b842e191b1605313f0de1e927d0dedfb2da708668fcbb555d83a9', 'Portable mismatch')
+          files = (r.PORTABLE, r.EXE, r.SOURCE, 'SHA256SUMS')
+          (r.OUT/'SHA256SUMS').write_text(''.join(f'{r.sha((r.OUT/f).read_bytes())}  {f}\n' for f in files[:3]))
+          body = (
+              f'**[Скачать R2W.exe без установки · Windows 11 x64](https://github.com/{r.REPO}/releases/download/{tag}/{r.PORTABLE})**\n\n'
+              'Сохраните файл в отдельной папке с правом записи. Запустите R2W.exe, нажмите «Включить» и подтвердите запрос Windows для WinDivert. Архив и установка службы R2W не нужны.\n\n'
+              'Если на ПК работает прежняя версия, выключите в ней обработку. Сетевой движок переносной версии работает вместе с приложением. Каталог и настройки находятся в R2W.data рядом с EXE. Для обновления выйдите из трея и замените только R2W.exe.\n\n'
+              f'[Отдельный установщик со службой](https://github.com/{r.REPO}/releases/download/{tag}/{r.EXE}) пригодится для обновления ранее установленного R2W.\n\n'
+              '### Что изменилось\n\n'
+              '- В Discord Voice при повторном входе в канал сохраняется порядок попыток даже после смены локального UDP-порта. Исправлен разбор адресов IPv6. Панель различает ответ UDP, подтверждённый обмен RTP и прекращение активности.\n'
+              '- Discovery учитывает время ответа, повторные успехи, число попыток и давность каждого результата. Подходящий план ищется уже в начале TCP-соединения. Подтверждение требует ответа на трафик приложения.\n'
+              '- После ошибки на публичном TCP/443 возможна фоновая проверка DNS и сертификата. Она не пересылает запрос приложения. Для QUIC добавлена сборка Initial из нескольких пакетов.\n'
+              '- В Telegram доступна проверка DC1–DC5 для сообщений и медиа. Для каждого пути нужен ответ MTProto через локальный прокси. Проверка не входит в аккаунт.\n'
+              '\nГолосовой канал и стрим Discord, воспроизведение YouTube и обмен в аккаунте Telegram требуют отдельной проверки.\n\n'
+              f'[Перенос функций R2O и оставшиеся отличия](https://github.com/{r.REPO}/blob/{plan["head"]}/docs/parity.md)\n\n'
+              'Запуск одного EXE, выход, повторное открытие, установка, перенос, обновление, откат, трей и удаление проверены на Windows Server 2025 x64. Проверка на Windows 11 ещё нужна.\n\n'
+              '**Тестовая версия.** Файлы R2W без подписи издателя Authenticode. В подписанный канал обновлений и на сайт эта сборка не поступает.\n\n'
+              f'[Отчёт](https://github.com/{r.REPO}/blob/main/docs/validation.md) · [Проверка Windows](https://github.com/{r.REPO}/actions/runs/{plan["ci"]["run_id"]}) · [Сайт R2W]({r.SITE}/)\n\n'
+              f'SHA-256 R2W.exe `{meta["portable_sha256"]}`\n\n'
+              f'SHA-256 установщика `{expected}`')
+          payload = dict(name='R2W Desktop 0.1.20 · Тестовая версия для Windows 11 x64',tag_name=tag,target_commitish=plan['head'],draft=True,prerelease=False,body=body)
+          draft = r.api('releases','--method','POST','--input','-',data=r.encode(payload))
+          rid = draft['id']
+          for name in files:
+              url = f'https://uploads.github.com/repos/{r.REPO}/releases/{rid}/assets?name={name}'
+              auth = 'header = "Authorization: Bearer ' + os.environ['GH_TOKEN'] + '"\n'
+              r.command('curl','--config','-','--fail','--silent','--show-error','--max-time','180',
+                        '-H','Content-Type: application/octet-stream','--data-binary','@'+str(r.OUT/name),url,data=auth.encode())
+          def check(item):
+              r.require(not item['prerelease'] and item['tag_name']==tag and set(files)=={a['name'] for a in item['assets']}, 'Bad assets')
+              with tempfile.TemporaryDirectory() as work:
+                  folder = Path(work)
+                  r.download_assets(item, folder, files)
+                  r.require(all((r.OUT/f).read_bytes()==(folder/f).read_bytes() for f in files), 'GitHub byte mismatch')
+          check(r.api(f'releases/{rid}'))
+          r.confirm_head(plan['head'])
+          r.require(not json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Expected public R2W')
+          r.api(f'releases/{rid}','--method','PATCH','-F','draft=false','-F','prerelease=false','-f','make_latest=true')
+          result = r.api('releases/tags/'+tag)
+          r.require(result['published_at'] and not result['draft'], 'Not visible')
+          check(result)
+          r.require(r.api('releases/latest')['id']==rid,'Latest mismatch')
+          print('Verified published release',result['html_url'])
+          for asset in result['assets']:
+              print(asset['name'],asset['size'],asset['browser_download_url'])
+          PY
