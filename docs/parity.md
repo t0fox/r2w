@@ -84,9 +84,11 @@
 В [Windows Desktop](https://github.com/t0fox/r2w/actions/workflows/windows.yml) параметр extended добавляет проверку исходников и тестов R2O, запуск Chrome и восстановление после сбоя на отдельных виртуальных машинах. В main такой же прогон запускается при наличии `[full-test]` в сообщении коммита. [Результаты и ограничения](validation.md).
 ## Интерфейс Slint 38a1de6 на основе R2W a5e01c3 и R2O 561f585
 
+В R2W `78b132d` проверены [порядок Telegram и ответы MTProto](results/telegram-cfproxy.json), группировка коробок и строки установщика. Снимок службы расширен полями маршрутов, наблюдений и счётчиков. Прежние настройки читаются с исходными значениями при их наличии.
+
 В R2W `19defca` проверены [прокрутка и область копирования](validation.md#прокрутка-и-кнопка-discord-voice--12-декабря-2026-года) на Windows 11. Панель R2O в `7481507` совпадает с `561f585`.
 
-Дизайн сверен с [r2o-panel/assets](https://github.com/t0fox/r2o/tree/561f58516b340f2cbf7c129e9aa8d4b53f8353c0/crates/r2o-panel/assets). На Windows клиент работает с прежними командами и структурой Snapshot. Обе зависимости R2O и Cargo.lock [сверены с main](results/slint-upstream-561f585.txt). Изменились только версии зависимостей в манифестах engine и service. В r2o-core появился дополнительный модуль CIDR, который Windows не вызывает.
+Дизайн сверен с [r2o-panel/assets](https://github.com/t0fox/r2o/tree/561f58516b340f2cbf7c129e9aa8d4b53f8353c0/crates/r2o-panel/assets). На Windows клиент получает данные по локальному IPC. Обе зависимости R2O и Cargo.lock [сверены с main](results/slint-upstream-561f585.txt). Изменились только версии зависимостей в манифестах engine и service. В r2o-core появился дополнительный модуль CIDR, который Windows не вызывает.
 
 | Раздел | Реализация на Windows | Граница проверки |
 | --- | --- | --- |

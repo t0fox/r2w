@@ -1,12 +1,12 @@
 {
-  "tag": "v0.1.26-preview.1",
-  "commit": "19defca45bb70cb88e232a5b2d2a56f111448ddc",
-  "run": 49018888322,
+  "tag": "v0.1.28-preview.1",
+  "commit": "78b132d692c8f0f3c45ac4ba5927de47abea077c",
+  "run": 49024036114,
   "sha256": {
-    "R2W.exe": "393f94d0d1f788bf167abbb836c5d673701b6042c70f2202bc5c23ff35de0729",
-    "R2W-Desktop-x64.exe": "85c53ee8fd536bb0bfacd79af3d34cac9cf4b049b2ea0397230ee835930c6132",
-    "r2w-source.tar.xz": "4937f11498caf4c47063f85749e71ccf894fba303ad159013ce352dc06a68d66",
-    "SHA256SUMS": "1c7457f33cc400788103228db07a128ea52c69761ab4505df72e07f6141468ea"
+    "R2W.exe": "605b64b2c030d9839d87a5516a800c970d8dd64c88b2dda22dee1ef8ba349ada",
+    "R2W-Desktop-x64.exe": "42b98ac3c5f8be67c9600a9a9c27516cee327ad3c5ee29cca561575987180b5a",
+    "r2w-source.tar.xz": "64710f1bac4936f3768530ab215b815bd7e53dbc492497ddd67274ff8eff44df",
+    "SHA256SUMS": "a0692f28fd79cbfd77dfed0d6a421d93ce14248f9541024efb9f1953703f5ff7"
   },
-  "notes": "Тестовая версия для Windows 11 x64. Выйдите из R2W через трей, замените R2W.exe и сохраните папку R2W.data.\n\n• Исправлено зависание прокрутки на главной, в диагностике и на странице Telegram.\n• В Discord Voice кнопка «Скопировать сводку» больше не перекрывает счётчики.\n\nФайлы проверены по подписи GitHub Actions (Sigstore). Подписи издателя Authenticode у R2W.exe нет."
+  "notes": "Тестовая версия для Windows 11 x64. Выйдите из R2W через трей, замените R2W.exe и сохраните папку R2W.data.\n\n• Telegram через Cloudflare использует настроенные CFWorker, затем CFProxy. Прямой TCP при отказе можно запретить. Проверка охватывает DC203.\n• Исправлены русские надписи установщика.\n• В «Обходах» голосовые каналы и QUIC получили отдельные коробки. Для TCP учитываются наблюдаемые сбросы и отсутствие ответа. Можно оставить в таблице только цели выбранного плана.\n\nФайлы проверены по подписи GitHub Actions (Sigstore). Подписи издателя Authenticode у R2W.exe нет."
 }
