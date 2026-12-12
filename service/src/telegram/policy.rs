@@ -46,6 +46,7 @@ pub(crate) struct Activity {
     pub stats: Mutex<TelegramActivity>,
     failed: Mutex<HashMap<Edge, Instant>>,
     preferred: Mutex<HashMap<(Transport, u32, bool), String>>,
+    offsets: Mutex<HashMap<(u32, bool), usize>>,
     limited: Mutex<HashMap<String, (u8, Instant)>>,
     probes: Mutex<HashMap<SocketAddr, (u8, bool, &'static str)>>,
 }
@@ -672,6 +673,90 @@ impl Policy {
         }
     }
 
+    // Сначала перебираем зоны, как в cf_proxy_domain_order R2O. Оба имени
+    // медиа в пределах зоны делят время и общий лимит одновременных соединений.
+    fn proxy_order(&self, dc: u32, media: bool) -> Vec<String> {
+        let mut zones = self.domains.clone();
+        if zones.is_empty() {
+            return zones;
+        }
+        let preferred = self
+            .activity
+            .preferred
+            .lock()
+            .unwrap()
+            .get(&(Transport::Proxy, dc, media))
+            .cloned();
+        let sticky = preferred
+            .as_deref()
+            .and_then(|host| host.split_once('.'))
+            .map(|(_, zone)| zone);
+        let first = zones
+            .iter()
+            .position(|name| Some(name.as_str()) == sticky)
+            .unwrap_or_else(|| {
+                self.activity
+                    .offsets
+                    .lock()
+                    .unwrap()
+                    .get(&(dc, media))
+                    .copied()
+                    .unwrap_or_default()
+                    % zones.len()
+            });
+        zones.rotate_left(first);
+        zones.retain(|name| !self.activity.limited(name));
+        zones
+    }
+
+    fn advance_proxy(&self, dc: u32, media: bool, first: &str, failed: usize) {
+        let Some(index) = self.domains.iter().position(|domain| domain == first) else {
+            return;
+        };
+        let mut preferred = self.activity.preferred.lock().unwrap();
+        let key = (Transport::Proxy, dc, media);
+        if preferred
+            .get(&key)
+            .is_some_and(|host| host.split_once('.').is_some_and(|(_, zone)| zone != first))
+        {
+            return;
+        }
+        preferred.remove(&key);
+        let step = if failed >= self.domains.len() {
+            1
+        } else {
+            failed.max(1)
+        };
+        self.activity
+            .offsets
+            .lock()
+            .unwrap()
+            .insert((dc, media), (index + step) % self.domains.len());
+    }
+
+    async fn proxy_zone(
+        &self,
+        dc: u32,
+        media: bool,
+        zone: String,
+        diagnostic: bool,
+    ) -> Result<RouterUpstream, ()> {
+        let mut hosts = cf_ws_domains(dc, &[zone], media);
+        if !media {
+            return self
+                .try_host(Transport::Proxy, dc, media, hosts.remove(0), diagnostic)
+                .await;
+        }
+        let (winner, _) = race_ws_candidates(
+            hosts,
+            CF_EDGE_HEDGE_DELAY,
+            |name| self.try_host(Transport::Proxy, dc, media, name, diagnostic),
+            |_| false,
+        )
+        .await;
+        winner.map(|(_, route)| route).ok_or(())
+    }
+
     async fn websocket(
         &self,
         path: Transport,
@@ -680,13 +765,22 @@ impl Policy {
     ) -> Option<RouterUpstream> {
         let dc = req.dc;
         let media = req.media;
-        let mut hosts = self.hosts(path, dc, media);
         if path == Transport::Proxy {
-            hosts.retain(|host| {
-                host.split_once('.')
-                    .is_some_and(|(_, zone)| !self.activity.limited(zone))
-            });
+            let zones = self.proxy_order(dc, media);
+            let first = zones.first()?.clone();
+            let (winner, failures) = race_ws_candidates(
+                zones,
+                CF_EDGE_HEDGE_DELAY,
+                |zone| self.proxy_zone(dc, media, zone, diagnostic),
+                |_| false,
+            )
+            .await;
+            if !diagnostic && winner.is_none() {
+                self.advance_proxy(dc, media, &first, failures.len());
+            }
+            return winner.map(|(_, route)| route);
         }
+        let mut hosts = self.hosts(path, dc, media);
         if path == Transport::Direct {
             let endpoint = SocketAddr::new(self.direct.get(&dc)?.parse().ok()?, 443);
             let (winner, _) = race_ws_candidates(
@@ -720,14 +814,6 @@ impl Policy {
             && let Some(i) = hosts.iter().position(|name| name == host)
         {
             hosts[..=i].rotate_right(1);
-        }
-        // Два первых запроса медиа должны иметь разные домены CFProxy.
-        if path == Transport::Proxy
-            && media
-            && hosts.len() > 2
-            && hosts[0].split_once('.').map(|s| s.1) == hosts[1].split_once('.').map(|s| s.1)
-        {
-            hosts.swap(1, 2);
         }
         let (winner, _) = race_ws_candidates(
             hosts,
@@ -848,6 +934,11 @@ impl Policy {
                     return Some(route);
                 }
                 Err(_) if !diagnostic => {
+                    if path == Transport::Proxy
+                        && let Some(first) = self.proxy_order(req.dc, req.media).first()
+                    {
+                        self.advance_proxy(req.dc, req.media, first, 1);
+                    }
                     self.activity
                         .dial_failure(path, req.dc, req.media, "время подключения истекло")
                 }
@@ -1075,6 +1166,25 @@ mod tests {
             tokio::time::advance(Duration::from_secs(1)).await;
             assert!(!activity.limited("zone.example"));
         }
+    }
+
+    #[test]
+    fn proxy_offset_is_local_to_dc_and_class_and_preserves_a_new_winner() {
+        let p = test_policy(true, "", true);
+        let original = p.proxy_order(3, true);
+        p.advance_proxy(3, true, &original[0], 3);
+        assert_eq!(p.proxy_order(3, true)[0], original[3]);
+        assert_eq!(p.proxy_order(3, false), original);
+        assert_eq!(p.proxy_order(2, true), original);
+        p.activity
+            .preferred
+            .lock()
+            .unwrap()
+            .insert((Transport::Proxy, 3, true), format!("kws3.{}", original[1]));
+        p.advance_proxy(3, true, &original[3], 2);
+        assert_eq!(p.proxy_order(3, true)[0], original[1]);
+        p.activity.rate_limit(&original[1]);
+        assert!(!p.proxy_order(3, true).contains(&original[1]));
     }
 
     #[test]
