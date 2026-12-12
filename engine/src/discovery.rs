@@ -13,6 +13,25 @@ use std::sync::OnceLock;
 const BACKEND: u16 = 1;
 const WEEK: u64 = 7 * 86400;
 pub(crate) const MAX: usize = 512;
+
+// Список публичных суффиксов встроен в программу и неизменен за время сеанса.
+// Повторно используем только результат разбора имени. Профиль, состояние сети,
+// подтверждения и стоимость при каждом выборе проверяются заново.
+#[derive(Default)]
+pub(crate) struct Domains(std::collections::HashMap<String, Option<String>>);
+
+impl Domains {
+    fn base(&mut self, host: &str) -> Option<&str> {
+        if !self.0.contains_key(host) {
+            if self.0.len() >= MAX {
+                self.0.clear();
+            }
+            self.0
+                .insert(host.to_owned(), crate::registrable_domain(host));
+        }
+        self.0.get(host)?.as_deref()
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Target {
     pub network: String,
@@ -275,7 +294,12 @@ impl Catalog {
     }
     // Отбор по select_sibling_recovery_candidates из r2o-controller.
     // Соседняя привязка изменяет только очередь. Её подтверждение не переносим.
-    pub(crate) fn family_candidate(&self, t: &Target, at: u64) -> Option<Recipe> {
+    pub(crate) fn family_candidate(
+        &self,
+        t: &Target,
+        at: u64,
+        domains: &mut Domains,
+    ) -> Option<Recipe> {
         if t.transport != 6
             || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY | SHAPE_ECH_TCP)
             || self.rows.is_empty()
@@ -317,14 +341,12 @@ impl Catalog {
                 continue;
             }
             let sibling = if !same_name && shared_label {
-                crate::registrable_domain(&other.host)
+                domains.base(&other.host)
             } else {
                 None
             };
-            let same_zone = sibling.is_some() && sibling == domain;
-            let same_brand = sibling
-                .as_deref()
-                .is_some_and(|d| d.split('.').next() == brand);
+            let same_zone = sibling.is_some() && sibling == domain.as_deref();
+            let same_brand = sibling.is_some_and(|d| d.split('.').next() == brand);
             if !(same_name || same_zone || same_brand || rtc)
                 || self.paused(other, row.recipe, at)
                 || self.paused(t, row.recipe, at)
@@ -429,6 +451,34 @@ pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn domain_cache_matches_upstream_with_wildcards_exceptions_and_eviction() {
+        let mut domains = Domains::default();
+        for _ in 0..2 {
+            for name in [
+                "localhost",
+                "a..org",
+                "a.b.ck",
+                "www.ck",
+                "X.Example.CO.UK.",
+                "a.github.io",
+                "example.invalid",
+            ] {
+                for _ in 0..3 {
+                    assert_eq!(
+                        domains.base(name),
+                        crate::registrable_domain(name).as_deref()
+                    );
+                }
+            }
+            for i in 0..=MAX {
+                let host = format!("www{i}.example.org");
+                assert_eq!(domains.base(&host), Some("example.org"));
+                assert!(domains.0.len() <= MAX);
+            }
+        }
+    }
+
     #[test]
     fn allow_list() {
         let mut t = Target::new(

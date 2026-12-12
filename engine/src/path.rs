@@ -130,6 +130,7 @@ pub struct Engine {
     voice_serial: u64,
     next_id: u64,
     failed: HashMap<Target, Trial>,
+    domains: Domains,
     generation: u64,
     pub(crate) protector: Protector,
     media: HashMap<Key, Media>,
@@ -188,6 +189,9 @@ impl Engine {
     }
     pub fn reset(&mut self, context: String) {
         self.publish_counters();
+        if context != self.network {
+            self.domains = Default::default();
+        }
         self.network = context;
         self.flows.clear();
         self.syn.clear();
@@ -205,6 +209,7 @@ impl Engine {
         self.generation += 1;
     }
     pub fn clear(&mut self) {
+        self.domains = Default::default();
         self.reset(self.network.clone());
         self.catalog_revision += 1;
         self.config.catalog.clear();
@@ -292,6 +297,7 @@ impl Engine {
             let count = catalog.rows.len() + catalog.experience.len() + catalog.boxes.len();
             catalog.prune(now());
             if count != catalog.rows.len() + catalog.experience.len() + catalog.boxes.len() {
+                self.domains = Default::default();
                 self.catalog_revision += 1;
                 self.dirty = true;
             }
@@ -883,7 +889,11 @@ impl Engine {
         let candidate = if address_only || prior.is_some() {
             None
         } else {
-            cached.or_else(|| self.config.catalog.family_candidate(&target, timestamp))
+            cached.or_else(|| {
+                self.config
+                    .catalog
+                    .family_candidate(&target, timestamp, &mut self.domains)
+            })
         };
         let step = self.failed.get(&target).map_or(0, |f| f.attempt);
         let choices = choices.unwrap_or_else(|| {
