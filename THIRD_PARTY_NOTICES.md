@@ -5,7 +5,7 @@ Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 Originally derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
 on 2026-12-12. The r2o-core and tg-ws-proxy-rs dependencies now use upstream
 commit 4ec4003021680dc908f7f8697009008b5b6adbd2. Desktop adaptations
-are in engine/src, service/src and desktop/ui. The full upstream notices are at
+are in engine/src, service/src and desktop/slint and desktop/src. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
 - The registrable domain classifier is adapted from r2o-controller/src/domain.rs.
@@ -35,10 +35,10 @@ https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD
   See WinDivert-LICENSE.txt and https://github.com/basil00/WinDivert/tree/v2.2.2
   for corresponding sources. The DLL is loaded dynamically and may be replaced
   with a compatible build. The kernel driver must satisfy Windows signing policy.
-- Microsoft Edge WebView2 Evergreen bootstrapper is distributed under Microsoft's
-  terms. The WebView2 Runtime is managed separately by Microsoft.
-- Tauri and dependencies retain their respective licenses. See Cargo.lock for
-  versions and upstream source identifiers.
+- Slint 1.19.1, SixtyFPS GmbH and contributors, distributed here under GPL-3.0-only.
+  See docs/slint-GPL-3.0-only.txt and https://github.com/slint-ui/slint/tree/v1.19.1 .
+  The Windows application retains its AGPL-3.0-only license. Dependencies and
+  source identifiers are recorded in Cargo.lock.
 
 Corresponding desktop source https://github.com/t0fox/r2w . When distributing
 binaries outside the development team, provide the matching source to recipients.
@@ -49,19 +49,17 @@ https://github.com/t0fox/r2o/tree/0306f634862ad758a7191d7a0c95fc40a501a5ea
 on 2026-12-12. Windows version stamping, artifact format and download site
 integration are maintained here.
 
-The Windows panel reuses markup, SVG sprites, meta-marks.png, styles and
-adapted panel-motion.js and panel.js catalog views (desktop/ui/catalog.js) from crates/r2o-panel/assets at 8f26f4749e622b2385fca4b9c66fca4da0abee76
-(unchanged in upstream main 4929866f923755d27ae96102df176c0378e4ecf9),
-GNU AGPL-3.0-only. Windows IPC, responsive layout and views maintained here.
-IBM Plex Mono is included under SIL OFL, see OFL-plexmono.txt.
-gsap.js is unmodified GreenSock GSAP 3.15.0, copyright GreenSock, Inc.,
-with the original notice and standard license https://gsap.com/standard-license.
+The native Slint panel is adapted from the R2O design, palette, symbols,
+favicon.svg, meta-marks.png, fonts and dashboard motion at
+https://github.com/t0fox/r2o/tree/4ec4003021680dc908f7f8697009008b5b6adbd2/crates/r2o-panel/assets
+(AGPL-3.0-only). No web scripts are shipped. Manrope, IBM Plex Mono and Unbounded
+are supplied as merged and renamed static variants (R2W Sans, R2W Mono, R2W Display).
+See desktop/slint/assets/OFL-*.txt for copyright and SIL Open Font License terms
+and qa/slint_assets.py for the conversion.
 
-The RTP header parser and sequence tracker in engine/src/path/rtp.rs and
-the CPU graph in desktop/ui/cpu-history.js use R2O 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1
-(crates/r2o-datapath/src/r2o_voice.rs and crates/r2o-panel/assets/panel.js,
-panel.css, index.html). AGPL-3.0-only. The Windows adapter supplies process
-measurements and flow identity.
+The RTP header parser and sequence tracker in engine/src/path/rtp.rs use R2O
+15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1 (crates/r2o-datapath/src/r2o_voice.rs,
+AGPL-3.0-only). The Windows adapter supplies flow identity.
 
 R2W's bounded history in engine/src/learning.rs incorporates record_cost,
 blend_cost, fresh and evidence_rank from crates/r2o-controller/src/discovery/outcomes.rs

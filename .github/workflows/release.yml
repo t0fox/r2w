@@ -184,11 +184,9 @@ jobs:
                   print(line)
                   print("- " + line, file=out)
           assert "engine/src/lib.rs" in report["Rust"]["files"]
-          assert "desktop/ui/panel.css" in report["CSS"]["files"]
-          assert "desktop/ui/panel.js" in report["JavaScript"]["files"]
-          assert "desktop/ui/index.html" in report["HTML"]["files"]
-          assert "desktop/ui/upstream.css" not in report["CSS"]["files"]
-          assert "desktop/ui/gsap.js" not in report["JavaScript"]["files"]
+          assert "desktop/src/view.rs" in report["Rust"]["files"]
+          assert "desktop/src/screen.rs" in report["Rust"]["files"]
+          assert "desktop/src/graphics.rs" in report["Rust"]["files"]
           PY
       - name: Прочитать статистику GitHub для main
         env:

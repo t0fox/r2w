@@ -93,7 +93,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
-          key: full-workspace-v1
+          key: native-slint-v1
       - name: Stamp the same Windows version in all components
         run: |
           python -B scripts/release_notes.py check
@@ -111,6 +111,13 @@ jobs:
           $env:PATH = "$PWD\build;$env:PATH"
           cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-service
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Проверить Slint в двух темах и автономный запуск без доступа в интернет
+        run: |
+          python -X utf8 qa/panel.py build/portable/R2W.exe
+          if ($LASTEXITCODE) {throw 'Ошибка проверки Slint'}
+          python -X utf8 qa/isolated_panel.py build/portable/R2W.exe
+          if ($LASTEXITCODE) {throw 'Ошибка изолированного запуска'}
+          ./qa/offline.ps1 -BlockInternet
       - name: Open standalone EXE, enable, exit and recover catalog without installation
         run: ./tests/portable.ps1
       - name: Install, check IPC, update and remove
@@ -172,9 +179,6 @@ jobs:
         run: |
           python -m pip install --quiet playwright
           if ($LASTEXITCODE) {throw 'playwright install'}
-          $env:PANEL_BROWSER = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
-          python -X utf8 qa/panel.py
-          if ($LASTEXITCODE) {throw 'panel regression'}
           $setup = Start-Process 'dist/R2W-Desktop-x64.exe' -ArgumentList /S -PassThru
           if (!$setup.WaitForExit(120000) -or $setup.ExitCode) {throw "Setup failed $($setup.ExitCode)"}
           $root = "$env:ProgramFiles\R2W Desktop"

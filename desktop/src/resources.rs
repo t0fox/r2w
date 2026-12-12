@@ -1,112 +1,93 @@
-//! Учитываем только дочерние процессы WebView2 этого экземпляра, исключая вкладки Edge.
-use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE},
-    System::{Diagnostics::ToolHelp::*, ProcessStatus::*, Threading::*},
-};
+//! Время процессов нормировано по суммарному времени всех процессоров.
+use engine::{Snapshot, now, win::Meter};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
 
 fn ticks(t: FILETIME) -> u64 {
     u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
 }
-fn renderers() -> Vec<u32> {
-    let mut list = Vec::new();
-    unsafe {
-        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if handle == INVALID_HANDLE_VALUE {
-            return vec![];
-        }
-        let mut row = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut found = Process32FirstW(handle, &mut row);
-        while found != 0 {
-            let name = &row.szExeFile[..row
-                .szExeFile
-                .iter()
-                .position(|v| *v == 0)
-                .unwrap_or(row.szExeFile.len())];
-            if name.len() == b"msedgewebview2.exe".len()
-                && String::from_utf16_lossy(name).eq_ignore_ascii_case("msedgewebview2.exe")
-            {
-                list.push((row.th32ProcessID, row.th32ParentProcessID));
+#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+pub struct Point {
+    pub at: u64,
+    pub system: Option<f64>,
+    pub service: Option<f64>,
+    pub gui: Option<f64>,
+    pub engine: u64,
+    pub panel: u64,
+}
+impl Point {
+    pub fn value(&self, source: i32, cpu: bool) -> Option<f64> {
+        if cpu {
+            match source {
+                1 => self.service,
+                2 => self.gui,
+                _ => Some(self.gui? + if self.engine == 0 { 0. } else { self.service? }),
             }
-            found = Process32NextW(handle, &mut row);
-        }
-        CloseHandle(handle);
-    }
-    let root = std::process::id();
-    let mut ids = HashSet::from([root]);
-    loop {
-        let n = ids.len();
-        for &(id, parent) in &list {
-            if ids.contains(&parent) {
-                ids.insert(id);
-            }
-        }
-        if n == ids.len() {
-            break;
+        } else {
+            let bytes = match source {
+                1 => self.engine,
+                2 => self.panel,
+                _ => self.engine + self.panel,
+            };
+            (bytes > 0).then_some(bytes as f64 / 1048576.)
         }
     }
-    ids.remove(&root);
-    ids.into_iter().collect()
 }
 #[derive(Default)]
 pub struct Resources {
-    capacity: Option<u64>,
+    meter: Meter,
+    previous: Option<(u64, u64)>,
     service: Option<(u64, u64)>,
     gui: Option<(u64, u64)>,
-    previous: HashMap<(u32, u64), u64>,
+    pub recent: VecDeque<Point>,
+    pub history: VecDeque<Point>,
 }
 impl Resources {
-    pub fn read(&mut self, service: Option<(u64, u64)>) -> Value {
-        let mut memory = 0u64;
-        let mut busy = 0u64;
-        let mut samples = 0;
-        let mut next = HashMap::new();
-        let ids = renderers();
-        let mut total = 0;
-        let mut counted = 0;
-        unsafe {
-            let [mut idle, mut k, mut u] = [FILETIME::default(); 3];
-            if GetSystemTimes(&mut idle, &mut k, &mut u) != 0 {
-                // Суммарное время логических процессоров вместе с простоем служит знаменателем.
-                let now = ticks(k) + ticks(u);
-                if let Some(then) = self.capacity.replace(now) {
-                    total = now.saturating_sub(then);
-                }
-            } else {
-                self.capacity = None;
-            }
-            for &id in &ids {
-                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, id);
-                if h.is_null() {
-                    continue;
-                }
-                let mut m = PROCESS_MEMORY_COUNTERS::default();
-                let [mut creation, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
-                if GetProcessMemoryInfo(h, &mut m, size_of_val(&m) as u32) != 0 {
-                    memory += m.WorkingSetSize as u64;
-                    samples += 1;
-                }
-                if GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user) != 0 {
-                    let key = (id, ticks(creation));
-                    let value = ticks(kernel) + ticks(user);
-                    if let Some(prev) = self.previous.get(&key) {
-                        counted += 1;
-                        busy += value.saturating_sub(*prev)
-                    }
-                    next.insert(key, value);
-                }
-                CloseHandle(h);
-            }
+    pub fn read(&mut self, snapshot: &Snapshot, collect: bool) -> bool {
+        let [mut idle, mut k, mut u] = [FILETIME::default(); 3];
+        let (total, system) = if unsafe { GetSystemTimes(&mut idle, &mut k, &mut u) } != 0 {
+            let t = ticks(k) + ticks(u);
+            let free = ticks(idle);
+            let (last, before) = self.previous.replace((t, free)).unwrap_or((t, free));
+            let total = t.saturating_sub(last);
+            (
+                total,
+                (total != 0)
+                    .then(|| percent(total.saturating_sub(free.saturating_sub(before)), total)),
+            )
+        } else {
+            self.previous = None;
+            (0, None)
+        };
+        let at = now();
+        let p = Point {
+            at,
+            system,
+            service: sample(&mut self.service, snapshot.process_times, total),
+            gui: sample(&mut self.gui, engine::win::process_times(), total),
+            engine: snapshot.memory,
+            panel: self.meter.read().1,
+        };
+        if self.recent.back().is_some_and(|v| v.at == at) {
+            self.recent.pop_back();
         }
-        let cpu = (total > 0 && counted > 0).then(|| percent(busy, total));
-        let svc_cpu = sample(&mut self.service, service, total);
-        let gui_cpu = sample(&mut self.gui, engine::win::process_times(), total);
-        self.previous = next;
-        json!({"svc":svc_cpu,"gui":gui_cpu,"web":{"memory":memory,"count":ids.len(),"read":samples,"counted":counted,"cpu":cpu}})
+        self.recent.push_back(p);
+        self.recent.retain(|v| v.at <= at && at - v.at <= 300);
+        if !collect
+            || self
+                .history
+                .back()
+                .is_some_and(|v| at >= v.at && at - v.at < 15)
+        {
+            return false;
+        }
+        self.history.retain(|v| v.at <= at && at - v.at < 86400);
+        self.history.push_back(p);
+        while self.history.len() > 5760 {
+            self.history.pop_front();
+        }
+        true
     }
 }
 fn percent(busy: u64, total: u64) -> f64 {

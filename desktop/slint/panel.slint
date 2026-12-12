@@ -1,0 +1,138 @@
+import { D, Item, Metric, Label, Heading, Mono, Glyph, Card, Btn, Switch, Line, Field } from "base.slint";
+import { ListView } from "std-widgets.slint";
+import { Pages } from "pages.slint";
+import { Overview } from "dashboard.slint";
+export { D, Item, Metric }
+export component Tray inherits SystemTrayIcon {
+    in property <bool> portable;
+    icon: @image-url("../icons/icon.png");
+    tooltip: portable ? "R2W Portable" : "R2W Desktop";
+    callback command(string);
+    clicked => {command("open");}
+    Menu {
+        MenuItem { title: "Открыть R2W"; activated => {root.command("open");} }
+        MenuSeparator {}
+        MenuItem { title: "Включить"; activated => {root.command("enable");} }
+        MenuItem { title: "Отключить обработку"; activated => {root.command("disable");} }
+        MenuSeparator {}
+        MenuItem { title: root.portable ? "Отключить и выйти" : "Остановить службу и выйти"; activated => {root.command("stop");} }
+        if !root.portable: MenuItem { title: "Выйти из интерфейса"; activated => {root.command("quit");} }
+    }
+}
+component Rail inherits Rectangle {
+    in property <bool> narrow;
+    private property <[image]> glyphs: [@image-url("assets/overview.svg"),@image-url("assets/probes.svg"),@image-url("assets/boxes.svg"),@image-url("assets/telegram.svg"),@image-url("assets/controller.svg"),@image-url("assets/datapath.svg"),@image-url("assets/updates.svg"),@image-url("assets/diagnostics.svg"),@image-url("assets/queue.svg"),@image-url("assets/manager.svg")];
+    private property <length> step: clamp((self.height - 269px)/10, 32px, 49px);
+    private property <length> top: self.height < 602px ? 54px : 81px;
+    private property <length> gap: self.height < 602px ? 17px : 35px;
+    background: D.rail;
+    Rectangle { width: 1px; x: parent.width - 1px; background: D.line; }
+    Rectangle {
+        y: 0px; height: root.top;
+        Image { x: root.narrow ? 14px : 22px; width: 47px; height: 45px; source: @image-url("assets/favicon.svg"); }
+        if !root.narrow: Label {x: 80px; text: "r2w"; font-size: 27px; font-family: "R2W Display"; font-weight: 600;}
+        if !root.narrow: Glyph {x: parent.width - 38px; width: 16px; height: 16px; ink: D.dim; source: @image-url("assets/panel.svg");}
+        TouchArea {mouse-cursor: pointer; clicked => {D.action("compact");}}
+    }
+    for group[i] in ["МОНИТОРИНГ", "СЕРВИСЫ", "СИСТЕМА"]: Rectangle {
+        y: root.top + (3 * root.step + root.gap) * i; height: root.gap;
+        if !root.narrow: Mono { x: 25px; text: group; font-size: 10px; letter-spacing: 1.7px; }
+        if root.narrow: Rectangle {width: 23px; height: 1px; background: D.line;}
+    }
+    for name[i] in D.titles: Rectangle {
+        private property <bool> active: i == D.page;
+        x: 12px; width: parent.width - 25px; height: root.step - 3px;
+        y: root.top + root.step * i + root.gap * (i < 3 ? 1 : i < 6 ? 2 : 3);
+        background: active ? D.amber.transparentize(0.90) : hit.has-hover ? D.hover : transparent;
+        border-width: 1px; border-radius: 10px; border-color: active ? D.amber.transparentize(0.70) : transparent;
+        animate background, border-color {duration: D.fast;}
+        Glyph { x: root.narrow ? 15px : 16px; width: 18px; height: 18px; ink: parent.active ? D.amber : D.dim; source: root.glyphs[i]; }
+        if !root.narrow: Label {
+            x: 46px; text: name; width: parent.width - 48px; color: parent.active ? D.amber : D.sub; font-size: 15px; font-weight: 700;
+        }
+        accessible-role: button; accessible-label: name;
+        accessible-action-default => {D.navigate(i);}
+        hit := TouchArea { mouse-cursor: pointer; clicked => {D.navigate(i);} }
+    }
+    Btn {
+        x: 14px; y: parent.height - (parent.height < 602px ? 44px : 82px);
+        width: parent.width - 28px; height: 38px; glyph: @image-url("assets/search.svg");
+        text: root.narrow ? "" : "Поиск                 Ctrl  K";
+        clicked => { D.action("palette"); }
+    }
+    if root.height >= 602px: Mono { y: parent.height - 32px; text: root.narrow ? "R2W" : D.version; font-size: 11px; }
+}
+component Top inherits Rectangle {
+    height: root.width < 720px ? 62px : 76px;
+    Rectangle {y: parent.height - 1px; height: 1px; background: D.line;}
+    HorizontalLayout {
+        padding-left: 2px; padding-right: 2px; spacing: 13px; height: 38px; width: root.width; y: (root.height - self.height)/2;
+        Heading { text: D.titles[D.page]; horizontal-stretch: 1; horizontal-alignment: left; font-size: parent.width < 720px ? 18px : 23px; }
+        Rectangle {width: 7px; Rectangle {width: 7px; height: 7px; border-radius: 4px; background: D.stale ? D.bad : D.enabled ? D.ok : D.amber;} }
+        Label {text: D.status; font-weight: 700; color: D.sub; font-size: 13px; max-width: root.width < 720px ? 145px : 235px; horizontal-stretch: 0;}
+        Btn {width: 124px; text: D.toggle; selected: D.enabled; primary: !D.enabled && !D.busy; enabled: !D.busy; clicked => {D.action("toggle");}}
+        Card {width: 68px; height: 38px; border-radius: 10px;
+            for icon[i] in [@image-url("assets/moon.svg"), @image-url("assets/sun.svg")]: Btn {
+                width: 30px; height: 30px; x: 3px + 32px * i; selected: D.light == (i == 1); glyph: icon; flat: true;
+                clicked => {if !self.selected {D.action("light");}}
+            }
+        }
+    }
+}
+component Popup inherits Rectangle {
+    background: #0008;
+    TouchArea {clicked => {D.dismiss();}}
+    Card {
+        width: min(parent.width - 72px, 574px); height: D.palette ? min(486px,parent.height - 56px) : 236px;
+        background: D.overlay;
+        TouchArea {}
+        VerticalLayout {
+            padding: 21px; spacing: 13px;
+            HorizontalLayout { height: 34px;
+                Heading { text: D.palette ? "Поиск" : D.dialog; horizontal-stretch: 1; }
+                Btn {width: 34px; glyph: @image-url("assets/close.svg"); flat: true; clicked => {D.dismiss();}}
+            }
+            if D.palette: Field {
+                value <=> D.search; hint: "Разделы, домены, IP, коробки и планы"; height: 39px;
+                init => {self.focus();}
+                edited => {D.find();} submit => {D.action("select");}
+            }
+            if D.palette: ListView {
+                for cmd[i] in D.commands: Line { data: cmd; width: parent.width; background: D.choice == i ? D.hover : D.deep; clicked => {D.action(cmd.id);} }
+            }
+            if !D.palette: Label {text: D.dialog-note; wrap: word-wrap; color: D.sub; vertical-stretch: 1;}
+            if !D.palette: HorizontalLayout {spacing: 8px; height: 38px; alignment: end;
+                Btn {text: "Отмена"; clicked => {D.dismiss();} }
+                Btn {text: D.confirm; danger: true; clicked => {D.apply();} }
+            }
+        }
+    }
+}
+export component Panel inherits Window {
+    title: D.portable ? "R2W Portable" : "R2W Desktop";
+    icon: @image-url("../icons/icon.png"); background: D.bg;
+    preferred-width: 1180px; preferred-height: 780px; min-width: 720px; min-height: 520px;
+    private property <bool> narrow: D.compact || self.width < 1000px;
+    private property <length> gutter: self.width < 1090px ? 14px : 31px;
+    private property <int> active: D.page;
+    private property <bool> entering;
+    changed active => {if D.motion {root.entering = true; transition-delay.start();}}
+    transition-delay := Timer {interval: 12ms; running: false; triggered => {root.entering = false; self.stop();}}
+    rail := Rail { x: 0px; width: root.narrow ? 76px : 228px; narrow: root.narrow;
+        animate width { duration: D.fast; easing: ease-out; } }
+    bar := Top { x: rail.width + root.gutter; width: root.width - self.x - root.gutter; y: 0px; }
+    Rectangle {
+        x: bar.x; y: bar.height + 24px + (root.entering ? 6px : 0px);
+        width: bar.width; height: root.height - bar.height - 24px; clip: true;
+        animate y {duration: D.motion && !root.entering ? 190ms : 0ms; easing: ease-out;}
+        if D.page == 0: Overview {}
+        if D.page != 0: Pages {}
+    }
+    if D.toast != "": Card {
+        width: min(parent.width - 40px, message.preferred-width + 54px); height: 58px; y: parent.height - 76px;
+        background: D.overlay; border-color: D.acc;
+        message := Label {text: D.toast; width: parent.width - 38px; wrap: word-wrap; }
+        TouchArea {clicked => {D.toast = "";}}
+    }
+    if D.palette || D.dialog != "": Popup {}
+}

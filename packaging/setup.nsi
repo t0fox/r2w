@@ -7,7 +7,6 @@ Unicode true
 !define APP "R2W Desktop"
 !define SCM "R2WDesktop"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop"
-!define WV "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !define BIN "..\target\x86_64-pc-windows-msvc\release"
 !define MUI_ICON "..\desktop\icons\icon.ico"
 !define MUI_UNICON "..\desktop\icons\icon.ico"
@@ -218,20 +217,6 @@ Section
   ${EndIf}
   StrCpy $HadOld 0
   StrCpy $NewService 0
-  StrCpy $StageCode 20
-  StrCpy $Failure "Не удалось установить WebView2."
-  SetRegView 32
-  ReadRegStr $0 HKLM "${WV}" "pv"
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    InitPluginsDir
-    SetOutPath "$PLUGINSDIR"
-    File "..\build\MicrosoftEdgeWebview2Setup.exe"
-    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $0
-    ReadRegStr $0 HKLM "${WV}" "pv"
-    StrCmp $0 "" error
-    StrCmp $0 "0.0.0.0" error
-  ${EndIf}
   SetRegView 64
   StrCpy $Failure "Проверка файлов R2W не прошла."
   StrCpy $StageCode 30
@@ -255,7 +240,7 @@ Section
   File "..\THIRD_PARTY_NOTICES.md"
   File "..\docs\public-suffix-list.txt"
   File "..\docs\*.txt"
-  File "..\desktop\ui\fonts\OFL-*.txt"
+  File "..\desktop\slint\assets\OFL-*.txt"
   IfErrors error
   StrCpy $StageCode 31
   !insertmacro Run '"$INSTDIR\stage\r2w-service.exe" --self-test' error

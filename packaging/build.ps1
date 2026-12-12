@@ -16,9 +16,6 @@ if (!$tool) { throw 'Install Windows SDK signing tools' }
 if ((Get-FileHash build/WinDivert64.sys).Hash -ne '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2') {throw 'WinDivert64.sys hash'}
 & $tool.FullName verify /v /pa /ds 1 build/WinDivert64.sys
 if ($LASTEXITCODE) { throw 'Invalid kernel signature' }
-Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile build/MicrosoftEdgeWebview2Setup.exe
-$auth = Get-AuthenticodeSignature build/MicrosoftEdgeWebview2Setup.exe
-if ($auth.Status -ne 'Valid' -or $auth.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw 'WebView2 signature' }
 cargo build --workspace --locked --release --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw 'cargo build failed' }
 $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
@@ -29,7 +26,8 @@ if (!(Test-Path $compiler)) {
 & $compiler /V3 packaging/setup.nsi
 if ($LASTEXITCODE) { throw 'NSIS failed' }
 $hash = (Get-FileHash dist/R2W-Desktop-x64.exe).Hash.ToLowerInvariant()
-$version = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
+$version = ((cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'r2w-desktop').version
+if ($LASTEXITCODE -or !$version) {throw 'Не удалось прочитать версию рабочей области'}
 $manifest = [ordered]@{product='io.github.t0fox.r2w'; target='x86_64-pc-windows-msvc'; version=$version; sha256=$hash}
 [IO.File]::WriteAllText((Join-Path $PWD 'dist/r2w.json'), ($manifest | ConvertTo-Json -Compress))
 

@@ -25,7 +25,6 @@ def stamp(root, number):
         lock = lock.replace(target, target.replace(old, version))
     output = {"Cargo.lock": lock}
     for path, pattern, count in (("Cargo.toml", f'version = "{old}"', 1),
-                                 ("desktop/tauri.conf.json", f'"version": "{old}"', 1),
                                  ("packaging/setup.nsi", old, 1)):
         data = (root / path).read_text(encoding="utf-8")
         if data.count(pattern) != count:

@@ -13,6 +13,26 @@ if (Get-Process -Name 'R2W','R2W-Engine','r2w-desktop' -ErrorAction SilentlyCont
 $base = Join-Path (Split-Path $PSScriptRoot) ("build\panels-" + [Guid]::NewGuid().ToString('N'))
 $versions = @{previous=(Resolve-Path $Previous).Path;current=(Resolve-Path $Current).Path}
 $cores = [Environment]::ProcessorCount
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class R2WMeasure {
+    [DllImport("user32.dll")]public static extern IntPtr FindWindowW(IntPtr cls,[MarshalAs(UnmanagedType.LPWStr)]string title);
+    [DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
+    [DllImport("user32.dll")]public static extern bool GetClientRect(IntPtr h,[Out] int[] r);
+    [DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,[Out] int[] r);
+    [DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,int flags);
+    [DllImport("user32.dll")]public static extern bool PostMessageW(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
+}
+"@ -ErrorAction SilentlyContinue
+function Get-PanelHandle([int]$Owner) {
+    $win=[R2WMeasure]::FindWindowW(0,'R2W Portable')
+    [uint32]$id=0
+    [void][R2WMeasure]::GetWindowThreadProcessId($win,[ref]$id)
+    if ($id -eq $Owner -and [R2WMeasure]::IsWindowVisible($win)) {return $win}
+    return [IntPtr]::Zero
+}
 function Read-PanelProcesses([int]$Owner) {
     $rows = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -Property ProcessId,ParentProcessId
     $ids = [Collections.Generic.HashSet[int]]::new()
@@ -46,11 +66,21 @@ function Measure-Panel([string]$Version, [int]$Index) {
             Start-Sleep -Milliseconds 50
             $app.Refresh()
             if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 20) { throw 'Окно portable не открылось' }
-        } while ($app.MainWindowTitle -ne 'R2W Portable')
+        } while ((Get-PanelHandle $app.Id) -eq 0)
         $start = $timer.ElapsedMilliseconds
+        $win=Get-PanelHandle $app.Id
+        $frame=[int[]]::new(4)
+        $client=[int[]]::new(4)
+        [void][R2WMeasure]::GetWindowRect($win,$frame)
+        [void][R2WMeasure]::GetClientRect($win,$client)
+        $width=1080+$frame[2]-$frame[0]-$client[2]
+        $height=720+$frame[3]-$frame[1]-$client[3]
+        if (![R2WMeasure]::SetWindowPos($win,0,0,0,$width,$height,22)) {throw 'Ошибка размера окна'}
         Start-Sleep -Seconds 6
+        [void][R2WMeasure]::GetClientRect($win,$client)
+        if ($client[2] -ne 1080 -or $client[3] -ne 720) {throw "Размер окна $client"}
         $first = Read-PanelProcesses $app.Id
-        if (!$first.web_count -or (Get-Process -Id $app.Id).MainWindowTitle -ne 'R2W Portable') { throw 'Нет процессов WebView2' }
+        if (($Version -eq "previous") -ne [bool]$first.web_count -or (Get-PanelHandle $app.Id) -eq 0) { throw 'Неожиданное дерево процессов или окно' }
         $timer.Restart()
         Start-Sleep -Seconds $Seconds
         $last = Read-PanelProcesses $app.Id
@@ -62,14 +92,14 @@ function Measure-Panel([string]$Version, [int]$Index) {
             if ($before) { $cpu += $proc.cpu - $before.cpu; $common++ }
         }
         $app.Refresh()
-        if (!$last.web_count -or $app.MainWindowTitle -ne 'R2W Portable') {
-            throw 'Панель закрыта во время замера. Интервал исключён.'
+        if (($Version -eq "previous") -ne [bool]$last.web_count -or (Get-PanelHandle $app.Id) -eq 0) {
+            throw "Панель закрыта во время замера. Интервал исключён. $Version, $($last.web_count), $($app.MainWindowTitle)"
         }
-        if (!$app.CloseMainWindow()) {throw 'Не удалось закрыть окно в трей'}
+        if (![R2WMeasure]::PostMessageW($win,16,0,0)) {throw 'Не удалось закрыть окно в трей'}
         Start-Sleep -Seconds 5
         $app.Refresh()
         # У служебного окна трея тоже может быть дескриптор.
-        if ($app.HasExited -or (Get-Process -Id $app.Id).MainWindowTitle -eq 'R2W Portable') {
+        if ($app.HasExited -or (Get-PanelHandle $app.Id) -ne 0) {
             throw 'Переход в трей не выполнен'
         }
         $tray = Read-PanelProcesses $app.Id
@@ -80,14 +110,19 @@ function Measure-Panel([string]$Version, [int]$Index) {
             $delay++
             $tray = Read-PanelProcesses $app.Id
         }
+        $trayStart = (Get-Process -Id $app.Id).TotalProcessorTime.TotalSeconds
+        $timer.Restart()
+        Start-Sleep 5
+        $trayCpu = 100*((Get-Process -Id $app.Id).TotalProcessorTime.TotalSeconds - $trayStart)/($cores*$timer.Elapsed.TotalSeconds)
+        $timer.Restart()
         $reopen = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
         if (!$reopen.WaitForExit(15000)) {throw 'Второй экземпляр не завершился'}
-        $timer.Restart()
         do {
             Start-Sleep -Milliseconds 100
             if ($timer.Elapsed.TotalSeconds -gt 15) {throw 'Не удалось вернуть окно из трея'}
-        } while ((Get-Process -Id $app.Id).MainWindowTitle -ne 'R2W Portable')
+        } while ((Get-PanelHandle $app.Id) -eq 0)
         [ordered]@{
+            width=$client[2];height=$client[3];reopen_ms=$timer.ElapsedMilliseconds;tray_cpu_percent=$trayCpu
             version=$Version;bytes=(Get-Item $exe).Length;sha256=(Get-FileHash $exe).Hash
             window_ms=$start;seconds=$elapsed;cpu_s=$cpu;cpu_percent=100*$cpu/($elapsed*$cores)
             same_processes=($common -eq $last.items.Count -and $common -eq $first.items.Count)

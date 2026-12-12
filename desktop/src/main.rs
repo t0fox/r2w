@@ -3,12 +3,11 @@ mod catalog;
 #[cfg(feature = "portable")]
 mod portable;
 const PORTABLE: bool = cfg!(feature = "portable");
+mod graphics;
 mod resources;
+mod screen;
 mod update;
-use engine::{
-    Command, Ipc, ServiceControl, Snapshot,
-    win::{Local, Meter},
-};
+use engine::{Command, Ipc, ServiceControl, Snapshot, win::Local};
 use std::{
     io,
     sync::{
@@ -18,17 +17,12 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{
-    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
-    menu::MenuBuilder,
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-};
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const PREFS: &str = r"Software\R2W Desktop";
 static UPDATING: AtomicBool = AtomicBool::new(false);
 static LOCK: Mutex<()> = Mutex::new(());
-static MESSAGE: Mutex<String> = Mutex::new(String::new());
+
 fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
     #[cfg(feature = "portable")]
     if PORTABLE {
@@ -88,306 +82,464 @@ fn ipc(op: Command) -> io::Result<Snapshot> {
         result => result,
     }
 }
-fn show(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+slint::include_modules!();
+mod verification;
+mod view;
+use slint::{
+    CloseRequestResponse, ComponentHandle, Timer, TimerMode,
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::{
+            event::{ElementState, WindowEvent},
+            keyboard::{KeyCode, PhysicalKey},
+        },
+    },
+};
+use std::{cell::RefCell, path::PathBuf, sync::mpsc};
+use view::View;
+
+fn local_data() -> io::Result<PathBuf> {
     #[cfg(feature = "portable")]
-    let builder = if let Ok(data) = portable::data() {
-        builder.data_directory(data.join("WebView2"))
-    } else {
-        builder
-    };
-    match builder
-        .title(if PORTABLE {
-            "R2W Portable"
-        } else {
-            "R2W Desktop"
-        })
-        .inner_size(1080., 720.)
-        .min_inner_size(720., 520.)
-        .center()
-        .build()
     {
-        Err(e) => *MESSAGE.lock().unwrap() = format!("WebView2 · {e}"),
-        Ok(window) => {
-            // Рекомендация для среды выполнения. В старых Evergreen может отсутствовать ICoreWebView2_19.
-            let _ = window.with_webview(|wv| unsafe {
-                use webview2_com::Microsoft::Web::WebView2::Win32::{
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, ICoreWebView2_19,
-                };
-                use windows_core::Interface;
-                if let Ok(core) = wv
-                    .controller()
-                    .CoreWebView2()
-                    .and_then(|v| v.cast::<ICoreWebView2_19>())
-                {
-                    let _ =
-                        core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
-                }
-            });
-        }
+        portable::data()
+    }
+    #[cfg(not(feature = "portable"))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("io.github.t0fox.r2w"))
+            .ok_or_else(|| io::Error::other("Не найден LOCALAPPDATA"))
     }
 }
-fn check_update(app: &AppHandle) {
-    if PORTABLE {
+fn export() -> io::Result<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath},
+    };
+    let mut s = ipc(Command::Status)?;
+    let dir = unsafe {
+        let mut p = std::ptr::null_mut();
+        if SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut p) < 0 {
+            return Err(io::Error::other("Не удалось открыть «Загрузки»"));
+        }
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        let path = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(p, n)));
+        CoTaskMemFree(p.cast());
+        path
+    };
+    for row in &mut s.catalog {
+        row.target.host.clear();
+        row.target.network.clear();
+        row.target
+            .endpoint
+            .set_ip(if row.target.endpoint.is_ipv4() {
+                std::net::Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                std::net::Ipv6Addr::UNSPECIFIED.into()
+            });
+    }
+    s.network.clear();
+    s.network_epoch.clear();
+    s.activity.clear();
+    s.outcomes.clear();
+    s.experience.clear();
+    s.log.clear();
+    s.error.clear();
+    s.probe.clear();
+    s.telegram_activity.last_error.clear();
+    s.telegram_status.clear();
+    let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
+    serde_json::to_writer_pretty(std::fs::File::create_new(&path)?, &s)?;
+    Ok(path)
+}
+fn update_now() {
+    if PORTABLE || UPDATING.swap(true, Ordering::AcqRel) {
         return;
     }
-    if UPDATING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let app = app.clone();
-    *MESSAGE.lock().unwrap() = "Проверка обновлений…".into();
-    thread::spawn(move || {
-        let message = match app
-            .path()
-            .app_local_data_dir()
+    thread::spawn(|| {
+        let message = match local_data()
             .map_err(|e| e.to_string())
-            .and_then(|d| update::run(d.join("Updates")).map_err(|e| e.to_string()))
+            .and_then(|p| update::run(p.join("Updates")).map_err(|e| e.to_string()))
         {
             Ok(true) => {
-                app.exit(0);
-                "Запуск установщика".into()
+                quit();
+                return;
             }
-            Ok(false) => "Установлена последняя версия".into(),
+            Ok(false) => "Установлена последняя версия".to_owned(),
             Err(e) => format!("Обновление недоступно · {e}"),
         };
-        *MESSAGE.lock().unwrap() = message;
         UPDATING.store(false, Ordering::Release);
+        let _ = slint::invoke_from_event_loop(move || {
+            APP.with_borrow_mut(|app| {
+                app.update = message;
+                if let Some(v) = app.view.as_mut() {
+                    v.ui.global::<D>().set_update(app.update.as_str().into());
+                    v.render();
+                }
+            })
+        });
     });
 }
-#[tauri::command]
-async fn control(
-    app: AppHandle,
+enum Job {
+    Query(Command),
+    Export,
+    Write(PathBuf, Vec<u8>),
+}
+struct Reply {
     op: Command,
-    sample: Option<bool>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move||{
-        static METER:std::sync::LazyLock<Mutex<Meter>>=std::sync::LazyLock::new(Default::default);
-        let (s,connection) = match ipc(op) {
-            Ok(s) => (s,"ready"),
-            Err(e) if matches!(op,Command::Status|Command::Overview|Command::Monitor) => {
-                let reason = match e.kind() {
-                    io::ErrorKind::NotConnected => "stopped",
-                    io::ErrorKind::PermissionDenied => "denied",
-                    _ if e.raw_os_error() == Some(1060) => "missing",
-                    _ => "unavailable",
-                };
-                (Snapshot { error:e.to_string(), ..Default::default() },reason)
-            }
-            Err(e)=>return Err(e.to_string())
-        };
-        if PORTABLE && op == Command::Stop {
-            // До завершения окна движок уже сохранил каталог и освободил сеанс.
-            app.exit(0);
-        }
-        static RESOURCES:std::sync::LazyLock<Mutex<resources::Resources>>=std::sync::LazyLock::new(Default::default);
-        let resources=sample.unwrap_or(true).then(|| RESOURCES.lock().unwrap().read(s.process_times));
-        let full = !matches!(op,Command::Overview|Command::Monitor);
-        let catalog = full.then(|| catalog::view(&s.catalog));
-        let (cpu,mem)=if resources.is_some() { METER.lock().unwrap().read() } else { Default::default() };
-        Ok(serde_json::json!({"portable":PORTABLE,"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
-            "minimize":full.then(||setting("minimize",None).unwrap_or(true)),
-            "updates":full.then(||setting("updates",None).unwrap_or_default()),
-            "autostart":full.then(||setting("autostart",None).unwrap_or_default()),
-            "update":MESSAGE.lock().unwrap().clone()}))
-    }).await.map_err(|e|e.to_string())?
+    snapshot: Snapshot,
+    index: Option<screen::Index>,
 }
-#[tauri::command]
-fn preference(name: String, on: bool) -> Result<bool, String> {
-    setting(&name, Some(on)).map_err(|e| e.to_string())
-}
-#[tauri::command]
-fn upgrade(app: AppHandle) {
-    check_update(&app)
-}
-#[tauri::command]
-async fn export(app: AppHandle) -> Result<String, String> {
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || -> io::Result<String> {
-        let mut s = ipc(Command::Status)?;
-        for row in &mut s.catalog {
-            row.target.host.clear();
-            row.target
-                .endpoint
-                .set_ip(if row.target.endpoint.is_ipv4() {
-                    std::net::Ipv4Addr::UNSPECIFIED.into()
-                } else {
-                    std::net::Ipv6Addr::UNSPECIFIED.into()
+fn worker(rx: mpsc::Receiver<Job>) {
+    for job in rx {
+        match job {
+            Job::Query(op) => {
+                let response = ipc(op).map(|snapshot| {
+                    let index = (!matches!(op, Command::Overview | Command::Monitor))
+                        .then(|| screen::Index::new(&snapshot));
+                    Reply {
+                        op,
+                        snapshot,
+                        index,
+                    }
                 });
-            row.target.network.clear()
+                let _ = slint::invoke_from_event_loop(move || result(op, response));
+            }
+            Job::Export => {
+                let message = export().map_or_else(
+                    |e| e.to_string(),
+                    |path| format!("Отчёт сохранён · {}", path.display()),
+                );
+                let _ = slint::invoke_from_event_loop(move || with_view(|v| v.toast(message)));
+            }
+            Job::Write(file, bytes) => {
+                if let Err(e) = save(&file, &bytes) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_view(|v| v.toast(format!("Не удалось сохранить параметры · {e}")))
+                    });
+                }
+            }
         }
-        s.network.clear();
-        s.activity.clear();
-        s.outcomes.clear();
-        s.experience.clear();
-        let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
-        let f = std::fs::File::create_new(&path)?;
-        serde_json::to_writer_pretty(f, &s)?;
-        Ok(path.display().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+    }
 }
-fn start_portable(args: impl Iterator<Item = String>) {
-    if PORTABLE && args.into_iter().any(|a| a == "--enable") {
+fn save(file: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let mut f = std::fs::File::create_new(&tmp)?;
+    f.write_all(bytes)?;
+    drop(f);
+    std::fs::rename(tmp, file)
+}
+#[derive(Default)]
+struct App {
+    view: Option<View>,
+    tx: Option<mpsc::Sender<Job>>,
+    busy: bool,
+    update: String,
+    poll: Timer,
+    animate: Timer,
+    last_page: i32,
+}
+thread_local! {static APP:RefCell<App>=RefCell::new(App::default());}
+fn with_view(f: impl FnOnce(&mut View)) {
+    APP.with_borrow_mut(|app| {
+        if let Some(v) = app.view.as_mut() {
+            f(v)
+        }
+    });
+}
+fn result(op: Command, response: io::Result<Reply>) {
+    let query = matches!(op, Command::Status | Command::Overview | Command::Monitor);
+    if op == Command::Stop && response.is_ok() {
+        quit();
+        return;
+    }
+    if !query && response.is_err() {
+        open()
+    }
+    APP.with_borrow_mut(|app| {
+        app.busy = false;
+        if let Some(v) = app.view.as_mut() {
+            v.waiting = false;
+            match response {
+                Ok(r) => v.receive(r),
+                Err(e) => v.failure(e, query),
+            }
+        }
+    });
+}
+fn quit() {
+    let _ = slint::quit_event_loop();
+}
+fn hide() {
+    APP.with_borrow_mut(|app| {
+        app.poll.stop();
+        app.animate.stop();
+        if let Some(v) = app.view.take() {
+            app.last_page = v.ui.global::<D>().get_page();
+            let _ = v.ui.hide();
+        }
+    })
+}
+fn action(id: &str) {
+    match id {
+        "open" => open(),
+        "quit" => quit(),
+        "enable" | "disable" | "stop-now" => {
+            let op = match id {
+                "enable" => Command::Enable,
+                "disable" => Command::Disable,
+                _ => Command::Stop,
+            };
+            APP.with_borrow_mut(|app| {
+                if let Some(v) = app.view.as_mut() {
+                    v.request(op);
+                } else if !app.busy {
+                    app.busy = true;
+                    let _ = app.tx.as_ref().unwrap().send(Job::Query(op));
+                }
+            })
+        }
+        _ => with_view(|v| v.action(id)),
+    }
+}
+fn move_timer() {
+    APP.with_borrow(|app| {
+        let run = app.view.as_ref().is_some_and(|v| v.motion());
+        if run && !app.animate.running() {
+            app.animate
+                .start(TimerMode::Repeated, Duration::from_millis(33), || {
+                    with_view(View::frame)
+                });
+        } else if !run {
+            app.animate.stop();
+        }
+    })
+}
+fn open() {
+    if APP.with_borrow(|app| {
+        if let Some(v) = &app.view {
+            v.ui.window().set_minimized(false);
+            v.ui.window().with_winit_window(|w| w.focus_window());
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
+    let ui = match Panel::new() {
+        Ok(ui) => ui,
+        Err(e) => {
+            warning(&e.to_string());
+            return;
+        }
+    };
+    let mut ctrl = false;
+    ui.window().on_winit_window_event(move |w, event| {
+        match event {
+            WindowEvent::Resized(_) | WindowEvent::Occluded(_) => {
+                let minimized = w
+                    .with_winit_window(|w| w.is_minimized().unwrap_or(false))
+                    .unwrap_or_default();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if minimized && setting("minimize", None).unwrap_or(true) {
+                        hide()
+                    } else {
+                        with_view(|v| v.minimized = minimized);
+                        move_timer();
+                    }
+                });
+            }
+            WindowEvent::ModifiersChanged(m) => ctrl = m.state().control_key(),
+            WindowEvent::KeyboardInput { event: k, .. } if k.state == ElementState::Pressed => {
+                let mut handled = false;
+                if let PhysicalKey::Code(code) = k.physical_key {
+                    with_view(|v| handled = v.key(code, ctrl));
+                }
+                if handled {
+                    return EventResult::PreventDefault;
+                }
+            }
+            _ => (),
+        }
+        EventResult::Propagate
+    });
+    ui.window().on_close_requested(|| {
+        let _ = slint::invoke_from_event_loop(hide);
+        CloseRequestResponse::HideWindow
+    });
+    let d = ui.global::<D>();
+    d.on_action(|s| {
+        action(s.as_str());
+        move_timer()
+    });
+    d.on_navigate(|page| {
+        with_view(|v| v.navigate(page));
+        move_timer()
+    });
+    d.on_filter_changed(|| with_view(View::render));
+    d.on_moving(|| {
+        let _ = slint::invoke_from_event_loop(move_timer);
+    });
+    d.on_cursor(|x, archive| with_view(|v| v.cursor(x, archive)));
+    d.on_apply(|| with_view(View::apply));
+    d.on_dismiss(|| with_view(View::dismiss));
+    d.on_find(|| with_view(View::commands));
+    let mut v = APP.with_borrow(|app| {
+        View::new(
+            ui,
+            app.tx.as_ref().unwrap().clone(),
+            app.last_page,
+            &app.update,
+        )
+    });
+    if let Err(e) = v.ui.show() {
+        warning(&e.to_string());
+        return;
+    }
+    v.request(Command::Status);
+    APP.with_borrow_mut(|app| {
+        app.view = Some(v);
+        app.poll
+            .start(TimerMode::Repeated, Duration::from_secs(1), || {
+                with_view(View::tick)
+            });
+    });
+    move_timer()
+}
+fn warning(text: &str) {
+    let text: Vec<_> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            windows_sys::core::w!("R2W"),
+            16,
+        );
+    }
+}
+fn instance(tray: bool, enable: bool, stop: bool) -> io::Result<bool> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
+        System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects},
+    };
+    // Три события сеанса не принимают произвольные команды или данные.
+    let mut events = [0usize; 3];
+    let mut existing = false;
+    for (i, handle) in events.iter_mut().enumerate() {
+        let name: Vec<_> = format!("Local\\io.github.t0fox.r2w.{PORTABLE}.{i}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        unsafe {
+            *handle = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) as usize;
+            if *handle == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if i == 0 {
+                existing = GetLastError() == ERROR_ALREADY_EXISTS;
+            }
+        }
+    }
+    if existing || stop {
+        unsafe {
+            if existing {
+                if stop {
+                    SetEvent(events[2] as _);
+                } else {
+                    if !tray {
+                        SetEvent(events[0] as _);
+                    }
+                    if enable {
+                        SetEvent(events[1] as _);
+                    }
+                }
+            }
+            for e in events {
+                CloseHandle(e as _);
+            }
+        }
+        return Ok(false);
+    }
+    thread::spawn(move || {
+        let handles = events.map(|h| h as windows_sys::Win32::Foundation::HANDLE);
+        loop {
+            let i = unsafe { WaitForMultipleObjects(3, handles.as_ptr(), 0, u32::MAX) };
+            let Some(cmd) = ["open", "enable", "quit"].get(i as usize) else {
+                break;
+            };
+            if slint::invoke_from_event_loop(move || action(cmd)).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(true)
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    if flag("--self-test") {
+        if engine::VERSION != env!("CARGO_PKG_VERSION") {
+            std::process::exit(2)
+        }
+        let _ = Panel::new()?;
+        return Ok(());
+    }
+    if args.first().is_some_and(|a| a == "--ui-test") {
+        return verification::run(&args);
+    }
+    let start = PORTABLE && flag("--enable");
+    let tray_only = flag("--tray");
+    if !instance(tray_only, start, flag("--shutdown-ui"))? {
+        return Ok(());
+    }
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || worker(rx));
+    APP.with_borrow_mut(|app| app.tx = Some(tx));
+    let tray = Tray::new()?;
+    tray.set_portable(PORTABLE);
+    tray.on_command(|cmd| {
+        action(if cmd == "stop" {
+            "stop-now"
+        } else {
+            cmd.as_str()
+        })
+    });
+    if !tray_only {
+        open()
+    }
+    if start {
+        action("enable")
+    }
+    #[cfg(feature = "portable")]
+    thread::spawn(|| {
+        loop {
+            thread::sleep(Duration::from_secs(10));
+            portable::checkpoint();
+        }
+    });
+    if !PORTABLE {
         thread::spawn(|| {
-            if let Err(e) = ipc(Command::Enable) {
-                *MESSAGE.lock().unwrap() = e.to_string()
+            thread::sleep(Duration::from_secs(60));
+            loop {
+                if setting("updates", None).unwrap_or_default() {
+                    update_now()
+                }
+                thread::sleep(Duration::from_secs(86400))
             }
         });
     }
-}
-fn main() {
-    if std::env::args().any(|a| a == "--self-test") {
-        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
-        if engine::VERSION != context.package_info().version.to_string() {
-            std::process::exit(2)
-        }
-        return;
-    }
-    let mut context = tauri::generate_context!();
-    if PORTABLE {
-        context.config_mut().identifier.push_str(".portable");
-    }
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if args.iter().any(|a| a == "--shutdown-ui") {
-                app.exit(0)
-            } else {
-                if !args.iter().any(|a| a == "--tray") {
-                    show(app);
-                }
-                start_portable(args.into_iter());
-            }
-        }))
-        .invoke_handler(tauri::generate_handler![
-            control, preference, upgrade, export
-        ])
-        .setup(|app| {
-            if std::env::args().any(|a| a == "--shutdown-ui") {
-                app.handle().exit(0);
-                return Ok(());
-            }
-            let menu = MenuBuilder::new(app)
-                .text("open", "Открыть R2W")
-                .separator()
-                .text("on", "Включить")
-                .text("off", "Отключить обработку")
-                .separator()
-                .text(
-                    "stop",
-                    if PORTABLE {
-                        "Отключить и выйти"
-                    } else {
-                        "Остановить службу и выйти"
-                    },
-                );
-            let menu = if PORTABLE {
-                menu
-            } else {
-                menu.text("quit", "Выйти из интерфейса")
-            }
-            .build()?;
-            TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
-                .tooltip(if PORTABLE {
-                    "R2W Portable"
-                } else {
-                    "R2W Desktop"
-                })
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| {
-                    if matches!(
-                        event,
-                        TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        }
-                    ) {
-                        show(tray.app_handle())
-                    }
-                })
-                .on_menu_event(|app, event| {
-                    let op = match event.id().as_ref() {
-                        "open" => return show(app),
-                        "quit" => return app.exit(0),
-                        "on" => Command::Enable,
-                        "off" => Command::Disable,
-                        "stop" => Command::Stop,
-                        _ => return,
-                    };
-                    let app = app.clone();
-                    thread::spawn(move || match ipc(op) {
-                        Ok(_) if op == Command::Stop => app.exit(0),
-                        Err(_) => {
-                            let a = app.clone();
-                            let _ = app.run_on_main_thread(move || show(&a));
-                        }
-                        _ => (),
-                    });
-                })
-                .build(app)?;
-            if !std::env::args().any(|a| a == "--tray") {
-                show(app.handle())
-            }
-            #[cfg(feature = "portable")]
-            if PORTABLE {
-                start_portable(std::env::args());
-                thread::spawn(|| {
-                    loop {
-                        thread::sleep(Duration::from_secs(10));
-                        portable::checkpoint();
-                    }
-                });
-                return Ok(());
-            }
-            let a = app.handle().clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_secs(20));
-                loop {
-                    if setting("updates", None).unwrap_or(false) {
-                        check_update(&a)
-                    }
-                    thread::sleep(Duration::from_secs(86400));
-                }
-            });
-            Ok(())
-        })
-        .build(context)
-        .expect("R2W Desktop");
-    // Закрытие уничтожает WebView и освобождает процесс отрисовки. Приложение живёт в трее.
-    app.run(|app, event| {
-        #[cfg(feature = "portable")]
-        if matches!(&event, RunEvent::Exit) {
-            let _ = portable::request(Command::Stop);
-        }
-        // При сворачивании в трей освобождаем те же ресурсы, что и при закрытии.
-        // Сверяемся с Windows, чтобы смена фокуса или размера не закрыла окно.
-        if let RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::Resized(_),
-            ..
-        } = &event
-            && label == "main"
-            && let Some(window) = app.get_webview_window(label)
-            && window.is_minimized().unwrap_or(false)
-            && setting("minimize", None).unwrap_or(true)
-        {
-            let _ = window.close();
-        }
-        if let RunEvent::ExitRequested {
-            code: None, api, ..
-        } = event
-        {
-            api.prevent_exit()
-        }
-    });
+    let result = slint::run_event_loop_until_quit();
+    hide();
+    APP.with_borrow_mut(|app| app.tx = None);
+    let _ = worker.join();
+    #[cfg(feature = "portable")]
+    let _ = portable::request(Command::Stop);
+    result?;
+    Ok(())
 }

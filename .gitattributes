@@ -10,8 +10,7 @@ packaging/** linguist-detectable=false
 .github/** linguist-detectable=false
 .changes/** linguist-detectable=false
 docs/** linguist-documentation
-# Библиотека и базовая тема R2O считаются сторонними.
-# Собственные файлы CSS, JS, HTML и адаптеры Rust учитываются по языкам.
-desktop/ui/gsap.js linguist-vendored
-desktop/ui/upstream.css linguist-vendored
-desktop/ui/fonts/** linguist-vendored
+desktop/slint/assets/** linguist-vendored
+# Сохраняем исходные переводы строк и пробелы в лицензиях из R2O.
+desktop/slint/assets/OFL-*.txt -text -whitespace
+desktop/slint/*.slint linguist-detectable

@@ -1,0 +1,151 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { D, Item, Label, Heading, Mono, Glyph, Card, Btn, Field, Line, Switch } from "base.slint";
+import { Strip, Plot } from "dashboard.slint";
+
+component Services inherits Card {
+    height: 190px;
+    private property <bool> tg: D.page == 3;
+    private property <bool> voice: D.page == 4;
+    Card {
+        x: 19px; y: 29px; width: 48px; height: 48px;
+        background: D.acc.transparentize(0.93); border-color: D.acc.transparentize(0.68);
+        Glyph {source: root.tg ? @image-url("assets/telegram.svg") : root.voice ? @image-url("assets/controller.svg") : @image-url("assets/datapath.svg");}
+    }
+    Heading {
+        x: 81px; y: 17px; height: 30px; width: parent.width - 353px;
+        text: root.tg ? D.tg : root.voice ? D.voice : D.meta-label;
+    }
+    Label {
+        x: 81px; y: 46px; height: 49px; width: parent.width - 352px; color: D.sub; font-size: 13px;
+        text: root.tg ? D.tg-note : root.voice ? D.voice-note : "Проверка адресов и ответов HTTP по продуктам"; wrap: word-wrap;
+    }
+    if !root.voice: Label {x: parent.width - 244px; y: 26px; height: 29px; text: root.tg ? "Локальный прокси" : "Защита Meta"; font-weight: 700;}
+    if !root.voice: Switch {
+        x: parent.width - 64px; y: 29px; checked: root.tg ? D.telegram : D.meta; enabled: D.ready && !D.busy;
+        clicked => {D.action(root.tg ? "telegram" : "meta");}
+    }
+    if root.tg: Label {x: parent.width - 244px; y: 58px; height: 29px; text: "Резерв Cloudflare"; color: D.sub;}
+    if root.tg: Switch {x: parent.width - 64px; y: 61px; checked: D.cf; enabled: D.ready && !D.busy; clicked => {D.action("cf");}}
+    if root.voice: Btn { x: parent.width - 222px; y: 34px; text: "Скопировать сводку"; clicked => {D.action("copy");} }
+    Rectangle {x: 18px; width: parent.width - 36px; y: 104px; height: 1px; background: D.line;}
+    Strip {y: 108px; data: D.counters; compact: true;}
+}
+component Routes inherits Card {
+    height: D.diagram ? 414px : 72px;
+    animate height {duration: D.fast; easing: ease-out;}
+    clip: true;
+    Heading {x: 20px; y: 17px; height: 38px; text: "Маршруты";}
+    HorizontalLayout {x: parent.width - 232px; width: 212px; height: 36px; y: 17px; spacing: 5px;
+        for name[i] in ["Схема", "Сводка"]: Btn {text: name; selected: D.diagram == (i == 0); clicked => {D.diagram = i == 0; D.action("routes");}}
+        Btn {width: 36px; text: D.motion ? "Ⅱ" : "▶"; clicked => {D.action("motion");}}
+    }
+    if D.diagram: Card {
+        y: 70px; x: 19px; width: parent.width - 38px; height: 292px; background: D.bg;
+        for section[i] in ["Клиент", "Прокси R2W", "Транспорт", "Дата-центры"]: Label {
+            x: parent.width * (i == 0 ? 0.02 : i == 1 ? 0.25 : i == 2 ? 0.44 : 0.81);
+            y: 12px; height: 24px; text: section; font-weight: 800; font-size: 12px;
+        }
+        Rectangle {y: 159px; height: 1px; width: parent.width * 0.82; background: D.line;}
+        Card {
+            x: 14px; y: 58px; width: parent.width * 0.18; height: 204px;
+            Label {text: "Подключения"; font-size: 12px; y: 17px; font-weight: 700;}
+            Heading {text: D.counters[0].value; font-size: 27px; color: D.acc; y: 52px;}
+            for cell[i] in [D.counters[1], D.counters[2], D.counters[3]]: Label {
+                y: 102px + i * 28px; width: parent.width - 14px; horizontal-alignment: center;
+                text: cell.label + "   " + cell.value; color: D.sub; font-size: 11px;
+            }
+        }
+        Image {x: parent.width * 0.21; y: 67px; width: parent.width * 0.22; height: 189px; source: D.globe; image-fit: contain;}
+        Mono {x: parent.width * 0.21; y: 253px; text: "TCP   TLS   WS"; horizontal-alignment: center; width: parent.width * 0.22; font-size: 11px;}
+        for r[i] in D.routes: Card {
+            x: parent.width * 0.45; y: 49px + i * 79px; width: parent.width * 0.32; height: 64px; border-radius: 8px;
+            Rectangle {x: 9px; y: 19px; width: 6px; height: 6px; border-radius: 3px; background: D.tone(r.tone);}
+            Label {x: 22px; y: 10px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
+            Label {x: 22px; y: 34px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
+        }
+        for r[i] in D.dc: Card {
+            x: parent.width * 0.805; y: 44px + i * 48px; width: parent.width * 0.18; height: 42px; border-radius: 6px;
+            Label {x: 9px; y: 4px; text: r.label; font-size: 11px; font-weight: 700; color: D.tone(r.tone);}
+            Label {x: 9px; y: 21px; width: parent.width - 14px; text: r.value; font-size: 11px; color: D.sub;}
+        }
+    }
+    if D.diagram: Label {x: 20px; y: 375px; width: parent.width - 40px; text: D.progress-label; color: D.sub; font-size: 13px;}
+}
+component Archive inherits Card {
+    height: 314px;
+    Heading { x: 18px; y: 16px; height: 32px; text: "История ресурсов"; }
+    Switch { x: parent.width - 61px; y: 20px; checked: D.collecting; clicked => {D.action("collect");} }
+    Label { x: parent.width - 199px; y: 17px; height: 29px; text: "Сбор каждые 15 с"; color: D.sub; font-size: 13px;}
+    HorizontalLayout {x: 18px; y: 56px; width: parent.width - 36px; height: 32px; spacing: 5px;
+        for name[i] in ["Сумма","Движок","Панель"]: Btn {text: name; size: 12px; selected: D.graph-source == i; clicked => {D.graph-source = i; D.action("graph");}}
+        Rectangle {horizontal-stretch: 1;}
+        for name[i] in ["RAM","CPU"]: Btn {text: name; size: 12px; selected: D.graph-mode == i; clicked => {D.graph-mode = i; D.action("graph");}}
+        Rectangle {horizontal-stretch: 1;}
+        for name[i] in ["2 ч","24 ч"]: Btn {text: name; size: 12px; selected: D.graph-range == i; clicked => {D.graph-range = i; D.action("graph");}}
+        Btn {text: "Стереть"; size: 12px; danger: true; clicked => {D.action("purge");}}
+    }
+    Plot {archive: true; x: 18px; width: parent.width - 36px; y: 101px; left-label: D.graph-range == 0 ? "−2 ч" : "−24 ч"; center-label: D.graph-range == 0 ? "−1 ч" : "−12 ч";}
+    Label {x: 18px; y: 276px; width: parent.width - 36px; text: D.graph-stats; color: D.sub; font-size: 13px;}
+}
+component Toolbar inherits Card {
+    height: 103px;
+    HorizontalLayout { x: 10px; y: 9px; height: 38px; width: parent.width - 20px; spacing: 7px;
+        Field {
+            value <=> D.query; hint: D.page == 2 ? "Домен, IP, коробка или план" : "Поиск";
+            private property <bool> take: D.focus-query;
+            changed take => {self.focus();}
+            edited => {D.filter-changed();}
+        }
+        if D.query != "": Btn {glyph: @image-url("assets/close.svg"); width: 35px; clicked => {D.query = ""; D.filter-changed();}}
+        if D.page == 2: Btn {text: D.network ? "Текущая сеть" : "Все сети"; selected: D.network; clicked => {D.network = !D.network; D.filter-changed();}}
+        if D.page != 8: Btn { text: D.protocol; clicked => {D.action("protocol");} }
+        if D.page == 1: Btn {text: D.frozen ? "Продолжить" : "Пауза"; selected: D.frozen; clicked => {D.action("freeze");}}
+        if D.page == 8: Btn {text: "Скопировать"; clicked => {D.action("copy");}}
+        if D.page == 2: Btn {text: D.dirty ? "Обновить •" : "Обновить"; selected: D.dirty; width: 94px; enabled: !D.busy; clicked => {D.action("refresh");}}
+        if D.page == 2: Btn {text: "Сбросить"; danger: true; enabled: !D.busy && D.ready; clicked => {D.action("clear");}}
+    }
+    HorizontalLayout {x: 10px; y: 55px; height: 37px; width: parent.width - 20px; alignment: start; spacing: 4px;
+        for f[i] in D.filters: Btn { text: f; size: 12px; selected: D.filter == i; flat: true; clicked => {D.filter = i; D.filter-changed();} }
+    }
+}
+export component Pages inherits Rectangle {
+    private property <int> page: D.page;
+
+    VerticalLayout {
+        padding: 2px; spacing: 13px;
+        if D.page == 1 || D.page == 2: Card {height: 112px;
+            Heading {x: 20px; y: 15px; text: D.page == 2 ? "Сводка каталога" : "Поиски и замеры";}
+            Mono {x: parent.width - self.width - 19px; y: 20px; text: D.details;}
+            Strip {y: 36px; data: D.page == 2 ? D.summary : D.counts; compact: true;}
+        }
+        if D.page == 1 || D.page == 2 || D.page == 8: Toolbar {}
+        if D.page >= 3 && D.page <= 5: Services {}
+        if D.page == 7: HorizontalLayout {height: 37px; spacing: 7px;
+            Btn {text: "Проверить сеть"; enabled: D.enabled && !D.busy; clicked => {D.action("probe");}}
+            Btn {text: "Экспорт JSON"; enabled: D.ready; clicked => {D.action("export");}}
+            Btn {text: "Скопировать"; clicked => {D.action("copy");}}
+            Btn {text: "Обновить"; enabled: !D.busy; clicked => {D.action("refresh");}}
+        }
+        if D.page == 3 || D.page == 5: HorizontalLayout {height: 36px; spacing: 12px;
+            Label {text: D.page == 3 ? "Маршруты и проверка DC1–DC5" : "Продукты Meta"; font-weight: 700; horizontal-stretch: 1;}
+            Btn {text: D.page == 3 ? "Проверить DC1–DC5" : "Проверить адреса"; enabled: D.enabled && !D.busy && !D.processing && (D.page == 3 ? D.telegram : D.meta); clicked => {D.action(D.page == 3 ? "dc" : "check");}}
+        }
+        if D.page <= 2 || D.page == 8: ListView {
+            private property <int> active: D.page * 10 + D.filter;
+            changed active => { self.content-y = 0px; }
+            for row in D.rows: Line {data: row; width: parent.width; clicked => {D.action(row.id);}}
+        }
+        if D.page > 2 && D.page != 8: scroll := ScrollView {
+            private property <int> active: D.page * 10 + D.filter;
+            changed active => { self.content-y = 0px; }
+            changed content-y => { D.hero-visible = self.content-y > -420px; D.moving(); }
+            content-width: self.visible-width;
+            VerticalLayout { width: scroll.visible-width; spacing: 3px;
+                if D.page == 3: Routes {}
+                if D.page == 7: Archive {}
+                for row in D.rows: Line {data: row; clicked => {D.action(row.id);}}
+            }
+        }
+        if D.page == 2 || D.page == 1: Mono {height: 27px; text: D.location; }
+    }
+}

@@ -37,7 +37,7 @@ if ($folderCheck.ExitCode) { throw "Default location check failed $($folderCheck
 Invoke-Setup $installer
 try {
     if (!(Read-ServiceSnapshot).running -or (Read-ServiceSnapshot).enabled) {throw 'initial state'}
-    $expected = (Get-Content desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
+    $expected = ((cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'r2w-desktop').version
     $registered = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\R2WDesktop').DisplayVersion
     if ((Read-ServiceSnapshot).version -ne $expected -or $registered -ne $expected) { throw 'Installed version mismatch' }
     if ($env:GITHUB_ACTIONS -eq 'true' -and $WithDriver) {
@@ -55,7 +55,7 @@ try {
     foreach ($n in 1..5) {
         $ids += @($children | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId)
     }
-    if ($ids.Count -lt 2) {throw "WebView2 renderer missing"}
+    if ($ids.Count -ne 1) {throw "Панель запустила браузер"}
     $processes = @(Get-Process -Id $ids -ErrorAction SilentlyContinue) + @(Get-Process r2w-service)
     $start = ($processes | Measure-Object CPU -Sum).Sum
     Start-Sleep 5
@@ -70,7 +70,7 @@ try {
     if (!$p.CloseMainWindow()) {throw 'Close failed'}
     Start-Sleep 3
     $p.Refresh()
-    # При закрытии WebView2 окно обмена сообщениями единственного экземпляра остаётся.
+    # После закрытия окна остаётся значок в трее.
     if ($p.HasExited -or $p.MainWindowTitle -eq 'R2W Desktop' -or !(Read-ServiceSnapshot).running) {throw 'tray lifecycle'}
     if ($WithDriver) {
         $p.Refresh()
@@ -108,7 +108,7 @@ try {
             [ordered]@{name=$_.ProcessName;workingSet=$_.WorkingSet64;percent=100*($_.CPU-$startCpu[$_.Id])/$duration/[Environment]::ProcessorCount}
         })
         $measure | ConvertTo-Json -Depth 5 | Set-Content build/measurements.json
-        # При повторном сворачивании WebView2 тоже должен освободиться.
+        # Повторное сворачивание тоже должно уничтожать окно панели.
         Add-Type -Namespace R2W -Name Window -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
@@ -125,7 +125,7 @@ public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
         $measure.minimizedWorkingSet = $p.WorkingSet64
         $measure.minimizedWebViewProcesses = $remaining
         $measure | ConvertTo-Json -Depth 5 | Set-Content build/measurements.json
-        Write-Host 'Minimized to tray, WebView2 released, processing still enabled'
+        Write-Host 'Minimized to tray, panel released, processing still enabled'
         $after = Read-ServiceSnapshot
         if ($after.capacity -le 0 -or $after.activity.Count -gt 24 -or $after.outcomes.Count -gt 80) {throw 'Invalid Discovery snapshot'}
         if ($after.stats.protocol -and !$after.outcomes.Count) {throw 'Missing Discovery outcomes'}

@@ -69,15 +69,20 @@ verify_file("engine/tests/fixtures/quic_v1_initial.bin",
             "crates/r2o-core/tests/fixtures/quic_v1_initial.bin")
 verify_file("desktop/release-public.pem", "crates/r2o-manager/release-public.pem")
 assets = "crates/r2o-panel/assets/"
-for name in ("gsap.js", "favicon.svg", "meta-marks.png"):
-    verify_file("desktop/ui/" + name, assets + name)
-for font in ("manrope", "plexmono", "plexmono-semibold", "unbounded"):
-    for subset in ("latin", "cyrillic"):
-        name = f"fonts/{font}-{subset}.woff2"
-        verify_file("desktop/ui/" + name, assets + name)
+for name in ("favicon.svg", "meta-marks.png"):
+    verify_file("desktop/slint/assets/" + name, assets + name)
+for font in ("manrope", "plexmono", "unbounded"):
+    name = f"OFL-{font}.txt"
+    verify_file("desktop/slint/assets/" + name, assets + "fonts/" + name)
+html = source(assets + "index.html").decode()
+for svg in (root / "desktop/slint/assets").glob("*.svg"):
+    if svg.stem == "favicon":
+        continue
+    body = svg.read_text(encoding="utf-8").split(">", 1)[1].split("</svg>")[0]
+    require(f'<symbol id="i-{svg.stem}" viewBox="0 0 24 24">{body}</symbol>' in html, f"Icon differs: {svg.name}")
 verify_file("service/src/telegram/mtproto_response_observer.tsv",
             "crates/r2o-telegram/tests/fixtures/mtproto_response_observer.tsv")
-print(f"Verified 18 imported files at {rev}")
+print(f"Verified imported files and Slint icons at {rev}")
 
 check("engine/src/protector.rs", fragment("crates/r2o-telegram/src/meta_edge.rs",
       "pub const META_HOSTS", "/// Возвращает точное"))
@@ -100,11 +105,6 @@ for const in ("const VOICE_SILENCE:", "const DISCOVERY_START_SILENCE:", "pub con
     check("engine/src/path/voice.rs", fragment(voice, const, ";").removeprefix("pub ") + ";")
 limit = fragment(voice, "const VOICE_TRIAL_LIMIT:", ";").replace("VOICE_TRIAL_LIMIT", "LIMIT")
 check("engine/src/path/voice.rs", limit + ";")
-check("desktop/ui/cpu-history.js", fragment(assets + "panel.js",
-      "App.prototype.renderCpuHistory =", "App.prototype.renderDiscoveryMetrics ="))
-check("desktop/ui/upstream.css", fragment(assets + "panel.css",
-      ".cpu-history {", ".discovery-cpu-details {"))
-
 client = "crates/r2o-controller/src/discovery/outcomes/client.rs"
 check("engine/src/path/client_tls.rs", fragment(client, "impl ClientDiagnostics {", "pub fn applies_to_client_tls"))
 for const, path in (("FLOW", "engine/src/path/client_tls.rs"), ("STRIKE", "engine/src/learning.rs")):

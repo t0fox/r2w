@@ -1,0 +1,76 @@
+# Отправляем нажатия только собственному тестовому окну. Обработка сети остаётся выключенной.
+param([string]$Source='build/portable/R2W.exe')
+$ErrorActionPreference='Stop'
+if (Get-Process R2W,R2W-Engine,r2w-desktop -ErrorAction SilentlyContinue) {throw 'Нужен отдельный экземпляр R2W'}
+$dir=New-Item -ItemType Directory -Path "build/actions-$([guid]::NewGuid().ToString('N'))"
+$exe=Join-Path $dir.FullName 'R2W.exe'
+Copy-Item -LiteralPath $Source -Destination $exe
+$data=New-Item -ItemType Directory -Path "$dir\R2W.data"
+$state=Join-Path $data.FullName 'state.json'
+$settings=Join-Path $data.FullName 'panel.json'
+$target=@{host='demo.invalid';endpoint='192.0.2.1:443';network='test';interface=7;transport=6;shape=1;profile=1;backend=1;prefix=$false}
+$binding=@{target=$target;recipe='Middle';evidence='Protocol';at=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();ms=32}
+@{enabled=$false;catalog=@{rows=@($binding)};meta_enabled=$false;telegram=$false} |
+    ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $state -Encoding utf8NoBOM
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SlintActions {
+    [DllImport("user32.dll")]public static extern bool PostMessageW(IntPtr w,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr w);
+    [DllImport("user32.dll")]public static extern bool GetClientRect(IntPtr w,[Out] int[] r);
+}
+'@ -ErrorAction SilentlyContinue
+function Invoke-PanelClick([int]$X,[int]$Y) {
+    $app.Refresh()
+    if ($app.HasExited -or $app.MainWindowTitle -ne 'R2W Portable') {throw 'Тестовое окно закрыто'}
+    $h=$app.MainWindowHandle
+    $k=[SlintActions]::GetDpiForWindow($h)/96.0
+    $rect=[int[]]::new(4)
+    if (![SlintActions]::GetClientRect($h,$rect) -or [Math]::Abs($rect[2]/$k-1180) -gt 2 -or [Math]::Abs($rect[3]/$k-780) -gt 2) {
+        throw 'Для этого теста требуется окно 1180×780 в логических пикселях'
+    }
+    $p=[int]($X*$k)+([int]($Y*$k) -shl 16)
+    foreach ($m in 512,513,512,514) {
+        if (![SlintActions]::PostMessageW($h,$m,[int]($m -eq 513),$p)) {throw 'Не удалось нажать кнопку'}
+    }
+    Start-Sleep -Milliseconds 380
+}
+function Start-PanelWindow {
+    $p=Start-Process $exe -WorkingDirectory $dir.FullName -WindowStyle Hidden -PassThru -RedirectStandardError "$dir\panel.err"
+    for ($i=0;$i -lt 100;$i++) {
+        $p.Refresh()
+        if ($p.MainWindowTitle -eq 'R2W Portable') {break}
+        if ($p.HasExited) {throw 'Панель не запустилась'}
+        Start-Sleep -Milliseconds 100
+    }
+    Start-Sleep -Milliseconds 1200
+    return $p
+}
+function Stop-PanelWindow {
+    if (!$app.HasExited) {
+        $stop=Start-Process $exe -WindowStyle Hidden -PassThru -ArgumentList --shutdown-ui
+        if (!$stop.WaitForExit(15000) -or !$app.WaitForExit(15000) -or $app.ExitCode) {throw 'Ошибка выхода'}
+    }
+}
+foreach ($first in $true,$false) {
+    $app=Start-PanelWindow
+    try {
+        Invoke-PanelClick 1128 39
+        if (!(Get-Content $settings -Raw | ConvertFrom-Json).light) {throw 'Светлая тема'}
+        Invoke-PanelClick 98 321
+        Invoke-PanelClick 1100 142
+        $c=Get-Content $state -Raw | ConvertFrom-Json
+        if ($c.telegram -ne $first -or $c.enabled) {throw "Telegram · $($c.telegram)"}
+        Invoke-PanelClick 98 419
+        Invoke-PanelClick 1100 142
+        $c=Get-Content $state -Raw | ConvertFrom-Json
+        if ($c.meta_enabled -ne $first -or $c.enabled) {throw "Meta · $($c.meta_enabled)"}
+        if ($c.catalog.rows.Count -ne 1 -or $c.catalog.rows[0].target.host -ne 'demo.invalid') {throw 'Изменился каталог'}
+        Invoke-PanelClick 98 650
+        Invoke-PanelClick 1080 185
+        if ((Get-Content $settings -Raw | ConvertFrom-Json).light) {throw 'Тёмная тема'}
+        if (Get-Process R2W-Engine -ErrorAction SilentlyContinue) {throw 'Неожиданный запуск движка'}
+    } finally {Stop-PanelWindow}
+}
+Write-Output "Проверены настройки, каталог, Telegram и Meta в двух запусках · $dir"

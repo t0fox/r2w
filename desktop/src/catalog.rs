@@ -1,11 +1,11 @@
 //! Представление каталога Windows. Коробка описывает измеренный контекст.
 //! Применение того же плана к соседним узлам требует отдельной проверки.
-use engine::{Binding, Recipe, Target};
-use serde_json::{Value, json};
+use engine::Target;
+#[cfg(test)]
+use engine::{Binding, Recipe};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
-fn context(t: &Target) -> String {
+pub fn context(t: &Target) -> String {
     let identity = (
         &t.network,
         t.interface,
@@ -22,28 +22,6 @@ fn context(t: &Target) -> String {
         Sha256::digest(serde_json::to_vec(&identity).unwrap())
     )[..18]
         .into()
-}
-pub fn view(rows: &[Binding]) -> Value {
-    let mut boxes = BTreeMap::<String, BTreeMap<String, Vec<usize>>>::new();
-    for (index, row) in rows.iter().enumerate() {
-        let plans = boxes.entry(context(&row.target)).or_default();
-        plans
-            .entry(format!("{:?}", row.recipe))
-            .or_default()
-            .push(index);
-    }
-    let plans = Recipe::available()
-        .map(|plan| {
-            json!({
-                "name":plan,"body":plan.description(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let domains = rows
-        .iter()
-        .map(|row| engine::registrable_domain(&row.target.host))
-        .collect::<Vec<_>>();
-    json!({"boxes":boxes,"plans":plans,"domains":domains})
 }
 #[cfg(test)]
 mod tests {
@@ -74,10 +52,14 @@ mod tests {
         let mut other = first.clone();
         other.target.network = "wifi".into();
         let k = context(&first.target);
-        let data = view(&[first, next, other]);
-        assert_eq!(data["boxes"].as_object().unwrap().len(), 2);
-        assert_eq!(data["boxes"][&k]["Middle"], json!([0]));
-        assert_eq!(data["boxes"][&k]["Reverse"], json!([1]));
-        assert!(data["plans"].as_array().unwrap().len() > 1);
+        let data = crate::screen::Index::new(&engine::Snapshot {
+            catalog: vec![first, next, other],
+            ..Default::default()
+        });
+        assert_eq!(data.search[0].1, k);
+        assert_eq!(data.search[1].1, k);
+        assert_ne!(data.search[2].1, k);
+        assert!(data.search[0].2.contains("middle"));
+        assert!(data.search[1].2.contains("reverse"));
     }
 }

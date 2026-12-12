@@ -1,0 +1,255 @@
+// Палитры и шрифты из r2o-panel/assets/panel.css, версия 4ec4003.
+import "assets/manrope-500.ttf";
+import "assets/manrope-700.ttf";
+import "assets/manrope-800.ttf";
+import "assets/unbounded-600.ttf";
+import "assets/plexmono-400.ttf";
+import "assets/plexmono-semibold-600.ttf";
+
+export struct Item {
+    id: string, label: string, value: string, note: string, tone: int, depth: int,
+    opened: bool, step: int, mark: int, toggle: bool, checked: bool, disabled: bool, header: bool,
+}
+export struct Metric { label: string, value: string, tone: int, id: string }
+export global D {
+    in-out property <bool> light;
+    in-out property <bool> compact;
+    in-out property <bool> diagram: true;
+    in-out property <bool> dirty;
+    in-out property <bool> network;
+    in-out property <string> protocol;
+    in-out property <bool> focus-query;
+    in-out property <bool> processing;
+    in-out property <bool> hero-visible: true;
+    in-out property <string> location;
+    in-out property <string> details;
+    in-out property <string> progress-label;
+    in-out property <string> graph-stats;
+    in-out property <[Item]> routes;
+    in-out property <[string]> titles;
+    in-out property <int> choice;
+    callback popup-changed();
+    callback moving();
+    in-out property <bool> motion: true;
+    in-out property <bool> portable;
+    in-out property <bool> enabled;
+    in-out property <bool> ready;
+    in-out property <bool> busy;
+    in-out property <bool> frozen;
+    in-out property <bool> collecting;
+    in-out property <bool> telegram;
+    in-out property <bool> cf;
+    in-out property <bool> meta;
+    in-out property <bool> stale;
+    in-out property <int> page;
+    in-out property <int> filter;
+    in-out property <int> cpu-range;
+    in-out property <int> graph-range;
+    in-out property <int> graph-source;
+    in-out property <int> graph-mode;
+    in-out property <string> query;
+    in-out property <string> title;
+    in-out property <string> status;
+    in-out property <string> subtitle;
+    in-out property <string> version;
+    in-out property <string> toggle;
+    in-out property <string> toast;
+    in-out property <string> update;
+    in-out property <string> voice;
+    in-out property <string> voice-note;
+    in-out property <string> tg;
+    in-out property <string> tg-note;
+    in-out property <string> meta-label;
+    in-out property <string> cpu;
+    in-out property <string> ram;
+    in-out property <string> cpu-gui;
+    in-out property <string> cpu-engine;
+    in-out property <string> ram-gui;
+    in-out property <string> ram-engine;
+    in-out property <float> load;
+    in-out property <float> capacity;
+    in-out property <string> slots;
+    in-out property <string> graph-caption;
+    in-out property <string> plot-caption;
+    in-out property <string> dialog;
+    in-out property <string> dialog-note;
+    in-out property <string> confirm;
+    in-out property <bool> palette;
+    in-out property <string> search;
+    in-out property <[Item]> commands;
+    in-out property <[Item]> rows;
+    in-out property <[Item]> latest;
+    in-out property <[Item]> services;
+    in-out property <[Item]> dc;
+    in-out property <[Metric]> counts;
+    in-out property <[Metric]> summary;
+    in-out property <[Metric]> counters;
+    in-out property <[string]> filters;
+    in-out property <[string]> badges;
+    in-out property <image> wave;
+    in-out property <image> ring;
+    in-out property <image> chart;
+    in-out property <image> history;
+    in-out property <image> globe;
+    callback action(string);
+    callback cursor(float, bool);
+    callback navigate(int);
+    callback filter-changed();
+    callback find();
+    callback dismiss();
+    callback apply();
+    out property <color> bg: light ? #eff3f4 : #0a0d0f;
+    out property <color> surface: light ? #ffffff : #11161a;
+    out property <color> deep: light ? #f7f9fa : #0e1317;
+    out property <color> overlay: light ? #fff : #161d22;
+    out property <color> rail: light ? #fafcfc : #0c1114;
+    out property <color> line: light ? #d6e0e3 : #253039;
+    out property <color> hover: light ? #dde8eb : #1a2329;
+    out property <color> ink: light ? #16272f : #e7ecef;
+    out property <color> sub: light ? #405660 : #aab5bd;
+    out property <color> dim: light ? #536972 : #92a0a9;
+    out property <color> acc: light ? #126d74 : #7fd0d4;
+    out property <color> amber: light ? #90551d : #d7a45b;
+    out property <color> ok: light ? #316f47 : #7faf84;
+    out property <color> bad: light ? #a13e39 : #cf8585;
+    out property <color> info: light ? #38678f : #90b2d1;
+    out property <color> bronze: light ? #965e27 : #b98a52;
+    out property <color> on-bronze: light ? #fff : #0c1114;
+    out property <duration> fast: motion ? 145ms : 0ms;
+    public pure function tone(i: int) -> color {
+        return i == 1 ? acc : i == 2 ? amber : i == 3 ? ok : i == 4 ? bad : i == 5 ? info : ink;
+    }
+}
+
+export component Label inherits Text {
+    font-family: "R2W Sans"; font-weight: 500; font-size: 14px;
+    color: D.ink; overflow: elide; vertical-alignment: center;
+}
+export component Heading inherits Label { font-weight: 800; font-size: 17px; }
+export component Mono inherits Label { font-family: "R2W Mono"; font-weight: 400; font-size: 12px; color: D.dim; }
+export component Glyph inherits Image {
+    in property <color> ink: D.acc;
+    width: 20px; height: 20px; colorize: ink; image-fit: contain;
+}
+export component Card inherits Rectangle {
+    border-width: 1px; border-radius: 14px; border-color: D.line; background: D.surface;
+    animate background, border-color { duration: D.fast; }
+}
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <bool> flat;
+    in property <image> glyph;
+    in property <bool> has-icon: glyph.width > 0;
+    in property <length> size: 13px;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { if (root.enabled) {root.clicked();} }
+    preferred-width: max(34px, t.preferred-width + 24px + (has-icon && text != "" ? 23px : 0px));
+    preferred-height: 36px;
+    opacity: enabled ? 1 : 0.45;
+    background: touch.pressed ? D.hover : primary ? (touch.has-hover ? D.amber : D.bronze) :
+        selected ? D.acc.transparentize(0.90) : touch.has-hover ? D.hover : flat ? transparent : D.deep;
+    border-radius: 8px; border-width: 1px;
+    border-color: primary ? transparent : selected ? D.acc.transparentize(0.57) :
+        touch.has-hover ? D.dim : flat ? transparent : D.line;
+    animate background, border-color { duration: D.fast; easing: ease-out; }
+    if root.has-icon: Glyph {
+        source: root.glyph; width: 17px; height: 17px;
+        x: root.text == "" ? (parent.width - self.width)/2 : 10px;
+        ink: t.color;
+    }
+    t := Label {
+        x: root.has-icon && root.text != "" ? 23px : 0px;
+        y: touch.pressed ? 1px : 0px;
+        width: parent.width - self.x; height: parent.height;
+        horizontal-alignment: center; text: root.text; font-size: root.size; font-weight: 700;
+        color: root.primary ? D.on-bronze : root.danger ? D.bad : root.selected ? D.acc : D.ink;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+export component Switch inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 40px; height: 23px; border-radius: 12px; border-width: 1px;
+    border-color: checked ? D.acc : D.line; background: checked ? D.acc.transparentize(0.72) : D.deep;
+    animate background, border-color { duration: D.fast; }
+    opacity: enabled ? 1 : 0.45;
+    Rectangle {
+        width: 16px; height: 16px; border-radius: 8px;
+        x: root.checked ? 20px : 4px; background: root.checked ? D.acc : D.dim;
+        animate x, background { duration: D.fast; easing: cubic-bezier(0.2,0.7,0.3,1); }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+export component Field inherits Rectangle {
+    in-out property <string> value <=> edit.text;
+    in property <string> hint;
+    callback edited;
+    callback submit;
+    forward-focus: edit;
+    background: D.deep; border-color: edit.has-focus ? D.acc : D.line; border-width: 1px; border-radius: 8px;
+    preferred-height: 38px; min-width: 94px; horizontal-stretch: 1;
+    Glyph { source: @image-url("assets/search.svg"); x: 11px; width: 16px; height: 16px; ink: D.dim; }
+    if root.value == "": Label { x: 36px; width: parent.width - 44px; text: root.hint; color: D.dim; font-size: 13px; }
+    edit := TextInput {
+        x: 36px; width: parent.width - 44px; height: 100%; color: D.ink; font-family: "R2W Sans";
+        font-size: 14px; single-line: true; vertical-alignment: center; selection-background-color: D.acc;
+        selection-foreground-color: D.bg;
+        edited => {root.edited();} accepted => {root.submit();}
+    }
+}
+export component Line inherits Rectangle {
+    in property <Item> data;
+    in property <bool> compact;
+    callback clicked;
+    private property <bool> product: D.page == 5 && data.toggle;
+    private property <length> indent: 15px + data.depth * 15px + (product ? 38px : 0px);
+    if root.product && root.data.mark < 6: Image {
+        x: 14px; width: 26px; height: 26px; source: @image-url("assets/meta-marks.png");
+        source-clip-x: root.data.mark * 64; source-clip-y: 0; source-clip-width: 64; source-clip-height: 64;
+    }
+    if root.product && root.data.mark == 6: Glyph {x: 17px; source: @image-url("assets/datapath.svg");}
+    height: data.header ? 50px : data.note != "" && !compact ? 67px : 44px;
+    background: area.has-hover && data.id != "" ? D.hover : data.header ? D.deep : D.surface;
+    animate background { duration: D.fast; }
+    border-radius: 8px;
+    Rectangle { height: 1px; y: parent.height - 1px; x: 12px; width: parent.width - 24px; background: D.line; }
+    if root.data.depth > 0: Rectangle { x: root.indent - 9px; y: 0px; width: 1px; height: 100%; background: D.line; }
+    Label {
+        x: root.indent;
+        y: detail.visible ? 10px : 0px; height: detail.visible ? 23px : parent.height;
+        width: root.width - self.x - result.width - 20px - (root.data.toggle ? 60px : 0px);
+        font-weight: root.data.header ? 800 : 700; font-size: root.data.header ? 16px : 14px;
+        text: root.data.label; color: root.data.header ? D.ink : D.sub;
+    }
+    detail := Label {
+        visible: root.data.note != "" && !root.compact; font-size: 12px; color: D.dim;
+        text: root.data.note; x: root.indent; y: 33px; height: 23px;
+        width: root.width - self.x - (root.data.toggle ? 67px : 16px);
+    }
+    result := Label {
+        x: root.width - self.width - (root.data.toggle ? 66px : 15px);
+        width: min(root.width * 0.55, self.preferred-width + 4px);
+        y: detail.visible ? 10px : 0px; height: detail.visible ? 23px : parent.height;
+        text: root.data.value; font-size: 13px; font-weight: 700; horizontal-alignment: right;
+        color: D.tone(root.data.tone);
+    }
+    if root.data.step > 0: HorizontalLayout {
+        x: root.indent; y: parent.height - 6px; height: 2px; width: parent.width - self.x - 16px; spacing: 4px;
+        for i in 4: Rectangle {
+            background: i < root.data.step ? D.tone(root.data.tone) : D.line;
+            animate background {duration: D.fast;}
+        }
+    }
+    area := TouchArea { enabled: root.data.id != "" && !root.data.disabled; mouse-cursor: pointer; clicked => {root.clicked();} }
+    if root.data.toggle: Switch {
+        x: parent.width - 55px; checked: root.data.checked; enabled: !root.data.disabled;
+        clicked => {root.clicked();}
+    }
+}

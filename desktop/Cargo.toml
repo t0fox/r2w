@@ -5,21 +5,21 @@ edition.workspace = true
 license.workspace = true
 
 [build-dependencies]
-tauri-build = "2"
+slint-build = "=1.19.1"
+winresource = "0.1"
+
 [dependencies]
 engine.workspace = true
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-single-instance = "2"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18", "unstable-winit-030", "system-tray"] }
+serde.workspace = true
+png = "0.18"
+arboard = { version = "3.7", default-features = false }
 serde_json.workspace = true
 sha2.workspace = true
 winreg = "0.56"
-windows-sys = { workspace = true, features = ["Win32_UI_Shell","Win32_System_Registry"] }
-webview2-com = "0.39"
-windows-core = "0.62"
+windows-sys = { workspace = true, features = ["Win32_System_Time", "Win32_UI_Shell","Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 ed25519-dalek = { version = "2", features = ["pem"] }
 semver = "1"
 [features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
 portable = []
