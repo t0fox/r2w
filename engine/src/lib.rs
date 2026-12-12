@@ -40,7 +40,10 @@ pub trait Ipc {
     fn request(&self, command: Command) -> io::Result<Snapshot>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+mod telegram;
+pub use telegram::Workers;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Status,
@@ -57,11 +60,27 @@ pub enum Command {
     MetaCheck,
     TelegramCheck,
     TelegramCf(bool),
+    TelegramWorkers(Workers),
+    TelegramNoTcp(bool),
     TelegramOn,
     TelegramOff,
 }
 
-#[derive(Default, Serialize, Deserialize, Clone)]
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            catalog: Catalog::default(),
+            meta_enabled: false,
+            telegram: false,
+            telegram_cf: true,
+            telegram_workers: Workers::default(),
+            telegram_no_tcp: false,
+            meta_disabled: 0,
+        }
+    }
+}
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Config {
     pub enabled: bool,
@@ -69,8 +88,9 @@ pub struct Config {
     #[serde(default)]
     pub meta_enabled: bool,
     pub telegram: bool,
-    #[serde(default)]
     pub telegram_cf: bool,
+    pub telegram_workers: Workers,
+    pub telegram_no_tcp: bool,
     #[serde(default)]
     pub meta_disabled: u8,
 }
@@ -130,6 +150,12 @@ pub struct TelegramActivity {
     pub confirmed: usize,
     pub media: usize,
     pub tcp: usize,
+    pub cf_proxy: usize,
+    pub cf_worker: usize,
+    pub direct_wss: usize,
+    pub dc203: usize,
+    pub dial_failures: u64,
+    pub last_dial_error: String,
     pub sent: u64,
     pub received: u64,
     pub stalls: u64,
@@ -137,8 +163,12 @@ pub struct TelegramActivity {
     pub last_error: String,
 }
 
+pub const TELEGRAM_DCS: [u8; 6] = [1, 2, 3, 4, 5, 203];
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DcCheck {
+    #[serde(default)]
+    pub via: String,
     pub dc: u8,
     pub media: bool,
     pub stage: String,
@@ -177,6 +207,10 @@ pub struct Snapshot {
     pub telegram: bool,
     #[serde(default)]
     pub telegram_cf: bool,
+    #[serde(default)]
+    pub telegram_workers: Workers,
+    #[serde(default)]
+    pub telegram_no_tcp: bool,
     #[serde(default)]
     pub meta_disabled: u8,
     pub telegram_status: String,

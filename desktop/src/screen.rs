@@ -724,33 +724,74 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
     let counters = if page == 3 {
         d.set_tg(proxy(s).into());
         d.set_tg_note(s.telegram_status.as_str().into());
-        d.set_progress_label(
-            if !a.last_error.is_empty() {
-                a.last_error.as_str()
+        d.set_no_tcp(s.telegram_no_tcp);
+        let workers = s.telegram_workers.hosts().len();
+        let fallback = if s.telegram_no_tcp {
+            "Прямой TCP выключен."
+        } else {
+            "Прямой TCP только при отказе."
+        };
+        let primary = if !s.telegram_cf {
+            "Cloudflare выключен. Основной маршрут — прямой WSS."
+        } else if workers == 0 {
+            "Основной маршрут — CFProxy. CFWorker не настроен."
+        } else {
+            "Сначала CFWorker, затем CFProxy."
+        };
+        d.set_progress_label(format!("{primary} {fallback}").into());
+        let route = |name: &str, n: usize, enabled: bool, idle: &str, tone: i32| {
+            let text = if n > 0 {
+                format!("Активно · {n}")
+            } else if enabled {
+                idle.to_owned()
             } else {
-                "Проверка DC не подтверждает доставку сообщений или медиа."
-            }
-            .into(),
-        );
-        let routes = vec![
-            row("Прямой WSS", "Автоматический выбор", "", 1),
+                "Выключен".into()
+            };
             row(
-                "Cloudflare",
-                if s.telegram_cf {
-                    "Резерв разрешён"
-                } else {
-                    "Выключен"
-                },
+                name,
+                text,
                 "",
-                2,
+                if n > 0 {
+                    3
+                } else if enabled {
+                    tone
+                } else {
+                    0
+                },
+            )
+        };
+        let routes = vec![
+            route(
+                "CFWorker",
+                a.cf_worker,
+                s.telegram_cf,
+                if workers > 0 {
+                    "Основной"
+                } else {
+                    "Не настроен"
+                },
+                1,
             ),
-            row("Прямой TCP", format!("Сеансы {}", a.tcp), "", 5),
+            route(
+                "CFProxy",
+                a.cf_proxy,
+                s.telegram_cf,
+                if workers > 0 {
+                    "После Worker"
+                } else {
+                    "Основной"
+                },
+                1,
+            ),
+            route("Прямой WSS", a.direct_wss, !s.telegram_cf, "Основной", 5),
+            route("Прямой TCP", a.tcp, !s.telegram_no_tcp, "Крайний случай", 2),
         ];
         if !d.get_diagram() {
             rows.extend(routes.iter().cloned())
         }
         sync(d.get_routes(), routes, |m| d.set_routes(m));
-        let dc = (1..=5)
+        let dc: Vec<_> = engine::TELEGRAM_DCS
+            .into_iter()
             .map(|id| {
                 let list = s
                     .dc_checks
@@ -760,16 +801,27 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 let ok = list.iter().filter(|c| c.stage == "ok").count();
                 row(
                     format!("DC{id}"),
-                    if list.is_empty() {
+                    if list.iter().any(|c| c.stage == "pending") {
+                        "Проверка…".into()
+                    } else if list.is_empty() && id == 203 {
+                        format!("Сеансы {}", a.dc203)
+                    } else if list.is_empty() {
                         "Нет проверки".into()
                     } else {
                         format!("Ответы {ok}/{}", list.len())
                     },
                     "",
-                    if ok > 0 { 3 } else { 0 },
+                    if !list.is_empty() && ok == list.len() {
+                        3
+                    } else if ok > 0 {
+                        2
+                    } else {
+                        0
+                    },
                 )
             })
             .collect();
+
         sync(d.get_dc(), dc, |m| d.set_dc(m));
         if s.telegram_status.starts_with("SOCKS5 ·") {
             rows.push(link(
@@ -782,7 +834,17 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 "proxy",
             ))
         }
-        rows.push(head("Активность прокси", format!("TCP {}", a.tcp)));
+        rows.push(head("Активность прокси", format!("Сеансы {}", a.active)));
+        rows.push(row(
+            "Неудачные попытки подключения",
+            a.dial_failures,
+            if a.last_dial_error.is_empty() {
+                "Другой адрес может ответить в том же сеансе."
+            } else {
+                &a.last_dial_error
+            },
+            2,
+        ));
         rows.push(row(
             "Отправлено и получено",
             format!("{}  /  {}", traffic(a.sent), traffic(a.received)),
@@ -792,7 +854,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             ),
             1,
         ));
-        rows.push(head("Проверка DC1–DC5", "Сообщения и медиа"));
+        rows.push(head("Проверка DC1–DC5 и DC203", "Сообщения и медиа"));
         for c in &s.dc_checks {
             rows.push(row(
                 format!(
@@ -804,7 +866,13 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                         "Сообщения"
                     }
                 ),
-                format!("{} · {} мс", stage(&c.stage), c.ms),
+                if c.stage == "pending" {
+                    "Проверка…".into()
+                } else if c.via.is_empty() {
+                    format!("{} · {} мс", stage(&c.stage), c.ms)
+                } else {
+                    format!("{} · {} · {} мс", c.via, stage(&c.stage), c.ms)
+                },
                 "",
                 if c.stage == "ok" { 3 } else { 2 },
             ))
@@ -813,7 +881,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             metric("Сессии", a.active, 1, ""),
             metric("MTProto", a.confirmed, 3, ""),
             metric("Медиа", a.media, 5, ""),
-            metric("Ошибки", a.failures, 2, ""),
+            metric("Сбои сеансов", a.failures, 2, ""),
             metric("Передано", traffic(a.sent), 1, ""),
             metric("Получено", traffic(a.received), 1, ""),
         ]

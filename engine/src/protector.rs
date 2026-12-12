@@ -270,7 +270,7 @@ impl Protector {
 }
 impl Engine {
     pub fn meta_config(&mut self, cmd: Command) {
-        self.config.set_meta(cmd);
+        self.config.set_meta(cmd.clone());
         if matches!(cmd, Command::MetaOff | Command::MetaOn) {
             self.protector.reset();
             return;

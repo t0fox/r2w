@@ -201,7 +201,7 @@ impl Session {
         unsafe { WaitForSingleObject(self.child.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
     fn request(&mut self, op: Command) -> io::Result<Snapshot> {
-        let s = request_session(self.pid, op)?;
+        let s = request_session(self.pid, op.clone())?;
         self.rt.forget_bootstrap();
         if s.version != VERSION {
             return Err(io::Error::other("Версия движка отличается от версии R2W."));
@@ -214,6 +214,8 @@ impl Session {
                 meta_enabled: s.meta_enabled,
                 telegram: s.telegram,
                 telegram_cf: s.telegram_cf,
+                telegram_workers: s.telegram_workers.clone(),
+                telegram_no_tcp: s.telegram_no_tcp,
                 meta_disabled: s.meta_disabled,
                 catalog: engine::Catalog {
                     rows: s.catalog.clone(),
@@ -259,8 +261,10 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     }
     let mut c = disk.load()?;
     match op {
-        Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op),
+        Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op.clone()),
         Command::TelegramCf(enabled) => c.telegram_cf = enabled,
+        Command::TelegramWorkers(ref workers) => c.telegram_workers.clone_from(workers),
+        Command::TelegramNoTcp(disabled) => c.telegram_no_tcp = disabled,
         Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
         Command::Clear => c.catalog.clear(),
         Command::Status
@@ -292,6 +296,8 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         meta_enabled: c.meta_enabled,
         telegram: c.telegram,
         telegram_cf: c.telegram_cf,
+        telegram_workers: c.telegram_workers,
+        telegram_no_tcp: c.telegram_no_tcp,
         meta_disabled: c.meta_disabled,
         ..Default::default()
     };
@@ -315,7 +321,7 @@ pub fn request(op: Command) -> io::Result<Snapshot> {
     let Some(s) = slot.as_mut() else {
         return idle(op);
     };
-    let result = s.request(op);
+    let result = s.request(op.clone());
     if op == Command::Stop || !s.alive() {
         slot.take();
     }

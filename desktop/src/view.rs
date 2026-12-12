@@ -190,8 +190,13 @@ impl View {
         if !matches!(op, Command::Status | Command::Overview | Command::Monitor) {
             self.pending = 0;
         }
+        let workers_saved = matches!(op, Command::TelegramWorkers(_));
         self.snapshot = snapshot;
         self.ready = true;
+        if workers_saved {
+            self.ui.global::<D>().set_worker_edit(false);
+            self.toast("Домены CFWorker сохранены");
+        }
         if changed {
             self.unfreeze()
         }
@@ -220,6 +225,7 @@ impl View {
         self.dismiss();
         let d = self.ui.global::<D>();
         self.close_box();
+        d.set_worker_edit(false);
         d.set_page(page);
         d.set_query("".into());
         d.set_filter(0);
@@ -276,7 +282,10 @@ impl View {
         !self.minimized
             && d.get_motion()
             && (d.get_page() == 0 && d.get_hero_visible()
-                || d.get_page() == 3 && d.get_diagram() && d.get_hero_visible())
+                || d.get_page() == 3
+                    && d.get_diagram()
+                    && !d.get_worker_edit()
+                    && d.get_hero_visible())
     }
     pub fn frame(&mut self) {
         let d = self.ui.global::<D>();
@@ -605,6 +614,18 @@ impl View {
                 Command::MetaOn
             }),
             "cf" => self.request(Command::TelegramCf(!s.telegram_cf)),
+            "tcp-reserve" => self.request(Command::TelegramNoTcp(!s.telegram_no_tcp)),
+            "workers" => {
+                d.set_worker_hosts(s.telegram_workers.hosts().join(", ").into());
+                d.set_worker_edit(!d.get_worker_edit());
+                self.render()
+            }
+            "workers-save" if !d.get_busy() && d.get_ready() => {
+                match engine::Workers::parse(d.get_worker_hosts().as_str()) {
+                    Ok(hosts) => self.request(Command::TelegramWorkers(hosts)),
+                    Err(reason) => self.toast(reason),
+                }
+            }
             "product" => {
                 if let Some(i) = arg.parse::<u8>().ok().filter(|i| *i < 7) {
                     self.request(Command::MetaProduct(i, s.meta_disabled & (1 << i) != 0))

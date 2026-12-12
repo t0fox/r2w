@@ -26,7 +26,7 @@ component Services inherits Card {
         x: parent.width - 64px; y: 29px; checked: root.tg ? D.telegram : D.meta; enabled: D.ready && !D.busy;
         clicked => {D.action(root.tg ? "telegram" : "meta");}
     }
-    if root.tg: Label {x: parent.width - 244px; y: 58px; height: 29px; text: "Резерв Cloudflare"; color: D.sub;}
+    if root.tg: Label {x: parent.width - 244px; y: 58px; height: 29px; text: "Через Cloudflare"; color: D.sub;}
     if root.tg: Switch {x: parent.width - 64px; y: 61px; checked: D.cf; enabled: D.ready && !D.busy; clicked => {D.action("cf");}}
     if root.voice: Btn {
         width: self.preferred-width; height: self.preferred-height;
@@ -37,15 +37,26 @@ component Services inherits Card {
     Strip {y: 108px; data: D.counters; compact: true;}
 }
 component Routes inherits Card {
-    height: D.diagram ? 414px : 72px;
+    height: D.worker-edit ? 266px : D.diagram ? 414px : 72px;
     animate height {duration: D.fast; easing: ease-out;}
     clip: true;
     Heading {x: 20px; y: 17px; height: 38px; text: "Маршруты";}
+    Btn { x: parent.width - 354px; y: 17px; width: 115px; height: 36px; text: "Настроить"; selected: D.worker-edit; enabled: D.ready && !D.busy; clicked => { D.action("workers"); } }
     HorizontalLayout {x: parent.width - 232px; width: 212px; height: 36px; y: 17px; spacing: 5px;
-        for name[i] in ["Схема", "Сводка"]: Btn {text: name; selected: D.diagram == (i == 0); clicked => {D.diagram = i == 0; D.action("routes");}}
+        for name[i] in ["Схема", "Сводка"]: Btn {text: name; selected: !D.worker-edit && D.diagram == (i == 0); clicked => {D.worker-edit = false; D.diagram = i == 0; D.action("routes");}}
         Btn {width: 36px; text: D.motion ? "Ⅱ" : "▶"; clicked => {D.action("motion");}}
     }
-    if D.diagram: Card {
+    if D.worker-edit: Rectangle {
+        x: 20px; y: 68px; width: parent.width - 40px; height: 186px;
+        Label { y: 0px; height: 20px; text: "Мои CFWorker"; font-weight: 800; }
+        Label { y: 24px; height: 36px; width: parent.width; color: D.sub; wrap: word-wrap; font-size: 13px;
+            text: D.cf ? "До 8 своих доменов через запятую. Оставьте поле пустым, чтобы сразу использовать CFProxy." : "Включите «Через Cloudflare», чтобы использовать сохранённые домены."; }
+        Field {y: 69px; width: parent.width; height: 38px; search-icon: false; value <=> D.worker-hosts; hint: "имя.проект.workers.dev"; submit => {D.action("workers-save");}}
+        Switch {x: 0px; y: 134px; checked: !D.no-tcp; enabled: D.ready && !D.busy; clicked => {D.action("tcp-reserve");}}
+        Label { x: 52px; y: 125px; width: parent.width - 190px; height: 40px; text: "Прямой TCP при отказе"; font-size: 13px; wrap: word-wrap; }
+        Btn { x: parent.width - 124px; y: 125px; width: 124px; height: 39px; text: "Сохранить"; primary: true; enabled: D.ready && !D.busy; clicked => {D.action("workers-save");} }
+    }
+    if D.diagram && !D.worker-edit: Card {
         y: 70px; x: 19px; width: parent.width - 38px; height: 292px; background: D.bg;
         for section[i] in ["Клиент", "Прокси R2W", "Транспорт", "Дата-центры"]: Label {
             x: parent.width * (i == 0 ? 0.02 : i == 1 ? 0.25 : i == 2 ? 0.44 : 0.81);
@@ -64,18 +75,18 @@ component Routes inherits Card {
         Image {x: parent.width * 0.21; y: 67px; width: parent.width * 0.22; height: 189px; source: D.globe; image-fit: contain;}
         Mono {x: parent.width * 0.21; y: 253px; text: "TCP   TLS   WS"; horizontal-alignment: center; width: parent.width * 0.22; font-size: 11px;}
         for r[i] in D.routes: Card {
-            x: parent.width * 0.45; y: 49px + i * 79px; width: parent.width * 0.32; height: 64px; border-radius: 8px;
-            Rectangle {x: 9px; y: 19px; width: 6px; height: 6px; border-radius: 3px; background: D.tone(r.tone);}
-            Label {x: 22px; y: 10px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
-            Label {x: 22px; y: 34px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
+            x: parent.width * 0.45; y: 44px + i * 61px; width: parent.width * 0.32; height: 56px; border-radius: 8px;
+            Rectangle {x: 9px; y: 16px; width: 6px; height: 6px; border-radius: 3px; background: D.tone(r.tone);}
+            Label {x: 22px; y: 7px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
+            Label {x: 22px; y: 29px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
         }
         for r[i] in D.dc: Card {
-            x: parent.width * 0.805; y: 44px + i * 48px; width: parent.width * 0.18; height: 42px; border-radius: 6px;
+            x: parent.width * 0.805; y: 44px + i * 40px; width: parent.width * 0.18; height: 38px; border-radius: 6px;
             Label {x: 9px; y: 4px; text: r.label; font-size: 11px; font-weight: 700; color: D.tone(r.tone);}
-            Label {x: 9px; y: 21px; width: parent.width - 14px; text: r.value; font-size: 11px; color: D.sub;}
+            Label {x: 9px; y: 19px; width: parent.width - 14px; text: r.value; font-size: 11px; color: D.sub;}
         }
     }
-    if D.diagram: Label {x: 20px; y: 375px; width: parent.width - 40px; text: D.progress-label; color: D.sub; font-size: 13px;}
+    if D.diagram && !D.worker-edit: Label {x: 20px; y: 366px; height: 43px; wrap: word-wrap; width: parent.width - 40px; text: D.progress-label; color: D.sub; font-size: 13px;}
 }
 component Archive inherits Card {
     height: 314px;
@@ -134,8 +145,8 @@ export component Pages inherits Rectangle {
             Btn {text: "Обновить"; enabled: !D.busy; clicked => {D.action("refresh");}}
         }
         if D.page == 3 || D.page == 5: HorizontalLayout {height: 36px; spacing: 12px;
-            Label {text: D.page == 3 ? "Маршруты и проверка DC1–DC5" : "Продукты Meta"; font-weight: 700; horizontal-stretch: 1;}
-            Btn {text: D.page == 3 ? "Проверить DC1–DC5" : "Проверить адреса"; enabled: D.enabled && !D.busy && !D.processing && (D.page == 3 ? D.telegram : D.meta); clicked => {D.action(D.page == 3 ? "dc" : "check");}}
+            Label {text: D.page == 3 ? "Проверка маршрутов" : "Продукты Meta"; font-weight: 700; horizontal-stretch: 1;}
+            Btn {text: D.page == 3 ? "Проверить DC1–DC5 и DC203" : "Проверить адреса"; enabled: D.enabled && !D.busy && !D.processing && (D.page == 3 ? D.telegram : D.meta); clicked => {D.action(D.page == 3 ? "dc" : "check");}}
         }
         if D.page <= 2 || D.page == 8: ListView {
             private property <int> active: D.page * 10 + D.filter;

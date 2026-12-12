@@ -47,6 +47,8 @@ fn validate(data: &[u8], nonce: [u8; 16]) -> bool {
 }
 
 async fn exchange(
+    port: u16,
+    via: &mut String,
     dc: u8,
     media: bool,
     activity: &crate::telegram::policy::Activity,
@@ -57,8 +59,8 @@ async fn exchange(
     let client = TcpSocket::new_v4()?;
     client.bind((Ipv4Addr::LOCALHOST, 0).into())?;
     // Отмечаем точный локальный сокет до начала соединения. Отмена снимает отметку.
-    let _probe = activity.probe(client.local_addr()?);
-    let mut socket = client.connect((Ipv4Addr::LOCALHOST, 11443).into()).await?;
+    let _probe = activity.probe(client.local_addr()?, via);
+    let mut socket = client.connect((Ipv4Addr::LOCALHOST, port).into()).await?;
     socket.write_all(&[5, 1, 0]).await?;
     let mut method = [0; 2];
     socket.read_exact(&mut method).await?;
@@ -113,13 +115,17 @@ pub async fn listen(
     let activity = activity.as_ref();
     while let Some(_scope) = work.recv().await {
         // Одна пара на каждый DC. Остановка сервера отменяет незавершённые проверки.
-        for dc in 1..=5 {
+        for (index, dc) in engine::TELEGRAM_DCS.into_iter().enumerate() {
             let one = |media| async move {
                 let started = Instant::now();
-                let result =
-                    tokio::time::timeout(Duration::from_secs(8), exchange(dc, media, activity))
-                        .await;
+                let mut via = String::new();
+                let result = tokio::time::timeout(
+                    Duration::from_secs(13),
+                    exchange(11443, &mut via, dc, media, activity),
+                )
+                .await;
                 DcCheck {
+                    via,
                     dc,
                     media,
                     stage: match result {
@@ -133,7 +139,7 @@ pub async fn listen(
                 }
             };
             let (a, b) = tokio::join!(one(false), one(true));
-            let start = (usize::from(dc) - 1) * 2;
+            let start = index * 2;
             report.lock().unwrap()[start..start + 2].clone_from_slice(&[a, b]);
         }
     }
@@ -142,6 +148,78 @@ pub async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "Требуется доступ к Telegram через CFProxy"]
+    async fn live_cfproxy_without_direct_connections() {
+        use tg_ws_proxy_rs::{config::Config, server};
+        let mut cfg = Config::embedded_defaults().with_defaults();
+        let routes = crate::telegram::Routes::from(&engine::Config {
+            telegram_no_tcp: true,
+            ..Default::default()
+        });
+        let policy = Arc::new(crate::telegram::policy::Policy::new(&cfg, &routes));
+        cfg.router = Some(policy.clone());
+        cfg.host = Some("127.0.0.1".into());
+        cfg.port = 0;
+        cfg.socks_enabled = true;
+        cfg.socks_host = Ipv4Addr::LOCALHOST.into();
+        cfg.socks_port = 0;
+        cfg.pool_size = 0;
+        cfg.no_outbound_proxy = true;
+        cfg.skip_tls_verify = false;
+        let (ready, port) = tokio::sync::oneshot::channel();
+        let (done, stop) = tokio::sync::oneshot::channel();
+        let service = tokio::spawn(server::run_with_listen(
+            cfg,
+            async {
+                let _ = stop.await;
+            },
+            move |info| {
+                let _ = ready.send(info.socks_addr.unwrap().port());
+            },
+        ));
+        let port = tokio::time::timeout(Duration::from_secs(8), port)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ok = 0;
+        for dc in engine::TELEGRAM_DCS {
+            let probe = async |media| {
+                let mut via = String::new();
+                let result = tokio::time::timeout(
+                    Duration::from_secs(13),
+                    exchange(port, &mut via, dc, media, &policy.activity),
+                )
+                .await;
+                if matches!(result, Ok(Ok(true))) {
+                    assert_eq!(via, "CFProxy");
+                }
+                result
+            };
+            let started = Instant::now();
+            let (chat, media) = tokio::join!(probe(false), probe(true));
+            eprintln!(
+                "DC{dc} сообщения {chat:?} медиа {media:?} {} мс",
+                started.elapsed().as_millis()
+            );
+            ok += usize::from(matches!(chat, Ok(Ok(true))))
+                + usize::from(matches!(media, Ok(Ok(true))));
+        }
+        let _ = done.send(());
+        service.await.unwrap().unwrap();
+        let stats = policy.activity.stats.lock().unwrap();
+        assert_eq!(
+            (
+                stats.active,
+                stats.confirmed,
+                stats.failures,
+                stats.dial_failures
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(ok, 12, "Проверка всех ответов CFProxy");
+    }
     #[test]
     fn only_a_matching_complete_res_pq_counts() {
         let mut d = vec![0; 76];

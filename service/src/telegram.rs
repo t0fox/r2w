@@ -8,10 +8,25 @@ use std::{
 };
 use tg_ws_proxy_rs::{config::Config, server};
 use tokio::sync::oneshot;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routes {
+    cf: bool,
+    workers: engine::Workers,
+    no_tcp: bool,
+}
+impl From<&engine::Config> for Routes {
+    fn from(config: &engine::Config) -> Self {
+        Self {
+            cf: config.telegram_cf,
+            workers: config.telegram_workers.clone(),
+            no_tcp: config.telegram_no_tcp,
+        }
+    }
+}
 pub struct Telegram {
     pub state: Arc<Mutex<String>>,
     pub report: crate::tg_check::Results,
-    pub cf: bool,
+    routes: Routes,
     pub policy: Arc<Policy>,
     started: std::time::Instant,
     requests: tokio::sync::mpsc::Sender<Arc<Vec<String>>>,
@@ -29,7 +44,9 @@ impl Telegram {
             return;
         }
         let domains = Arc::new(
-            (1..=5)
+            engine::TELEGRAM_DCS
+                .into_iter()
+                .map(u32::from)
                 .flat_map(|dc| {
                     [false, true]
                         .into_iter()
@@ -40,9 +57,10 @@ impl Telegram {
         engine.diagnostic_hosts = Arc::downgrade(&domains);
         if self.requests.try_send(domains).is_ok() {
             report.clear();
-            for dc in 1..=5 {
+            for dc in engine::TELEGRAM_DCS {
                 for media in [false, true] {
                     report.push(engine::DcCheck {
+                        via: String::new(),
                         dc,
                         media,
                         stage: "pending".into(),
@@ -52,15 +70,15 @@ impl Telegram {
             }
         }
     }
-    pub fn needs_restart(&self, cf: bool) -> bool {
-        cf != self.cf
+    pub fn needs_restart(&self, routes: &Routes) -> bool {
+        routes != &self.routes
             || (self
                 .worker
                 .as_ref()
                 .is_some_and(thread::JoinHandle::is_finished)
                 && self.started.elapsed() >= Duration::from_secs(15))
     }
-    pub fn start(cf: bool) -> Self {
+    pub fn start(routes: Routes) -> Self {
         let report = crate::tg_check::Results::default();
         let data = report.clone();
         let (requests, jobs) = tokio::sync::mpsc::channel(1);
@@ -68,7 +86,7 @@ impl Telegram {
         let status = state.clone();
         let (stop, rx) = oneshot::channel();
         let mut cfg = Config::embedded_defaults().with_defaults();
-        let policy = Arc::new(Policy::new(&cfg, cf));
+        let policy = Arc::new(Policy::new(&cfg, &routes));
         let activity = policy.activity.clone();
         cfg.router = Some(policy.clone());
         // Выбор адреса выполняет Policy. Внутренний пул сервера при этом не используется.
@@ -112,7 +130,7 @@ impl Telegram {
         });
         Self {
             report,
-            cf,
+            routes,
             policy,
             started: std::time::Instant::now(),
             requests,

@@ -69,6 +69,9 @@ export global D {
     in-out property <bool> collecting;
     in-out property <bool> telegram;
     in-out property <bool> cf;
+    in-out property <bool> worker-edit;
+    in-out property <bool> no-tcp;
+    in-out property <string> worker-hosts;
     in-out property <bool> meta;
     in-out property <bool> stale;
     in-out property <int> page;
@@ -221,15 +224,16 @@ export component Field inherits Rectangle {
     in-out property <string> value <=> edit.text;
     in property <string> hint;
     in property <length> inset;
+    in property <bool> search-icon: true;
     callback edited;
     callback submit;
     forward-focus: edit;
     background: D.deep; border-color: edit.has-focus ? D.acc : D.line; border-width: 1px; border-radius: 8px;
     preferred-height: 38px; min-width: 94px; horizontal-stretch: 1;
-    Glyph { source: @image-url("assets/search.svg"); x: 11px; width: 16px; height: 16px; ink: D.dim; }
-    if root.value == "": Label { x: 36px; width: parent.width - 44px; text: root.hint; color: D.dim; font-size: 13px; }
+    if root.search-icon: Glyph { source: @image-url("assets/search.svg"); x: 11px; width: 16px; height: 16px; ink: D.dim; }
+    if root.value == "": Label { x: root.search-icon ? 36px : 12px; width: parent.width - 44px; text: root.hint; color: D.dim; font-size: 13px; }
     edit := TextInput {
-        x: 36px; width: parent.width - 44px - root.inset; height: 100%; color: D.ink; font-family: "R2W Sans";
+        x: root.search-icon ? 36px : 12px; width: parent.width - self.x - 8px - root.inset; height: 100%; color: D.ink; font-family: "R2W Sans";
         font-size: 14px; single-line: true; vertical-alignment: center; selection-background-color: D.acc;
         selection-foreground-color: D.bg;
         edited => {root.edited();} accepted => {root.submit();}

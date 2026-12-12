@@ -48,18 +48,19 @@ try {
         Start-Sleep -Milliseconds 250
     }
     & $svc --telegram-check | Out-Null
-    $until = [DateTime]::UtcNow.AddSeconds(48)
+    $until = [DateTime]::UtcNow.AddSeconds(88)
     do {
         Start-Sleep -Milliseconds 500
         $results = (Read-State).dc_checks
         if ([DateTime]::UtcNow -gt $until) {throw 'Telegram check failed to complete'}
     } while ($results.stage -contains 'pending')
-    if ($results.Count -ne 10) {throw 'Missing Telegram checks'}
+    if ($results.Count -ne 12) {throw 'Missing Telegram checks'}
     foreach ($media in @($false, $true)) {
         $routes = @($results | Where-Object { $_.media -eq $media })
-        if (($routes.dc -join ',') -ne '1,2,3,4,5') {throw 'Wrong DC map'}
+        if (($routes.dc -join ',') -ne '1,2,3,4,5,203') {throw 'Wrong DC map'}
         if ($routes | Where-Object { $_.stage -notin @('ok','timeout','invalid','unavailable') }) {throw 'Invalid stage'}
-        Write-Host "Telegram DC1-5 media=$media states=$($routes.stage -join ',') ms=$($routes.ms -join ',')"
+        if ($routes | Where-Object { $_.stage -eq 'ok' -and $_.via -notin @('CFProxy','Прямой TCP') }) {throw 'Неожиданный маршрут Telegram'}
+        Write-Host "Telegram DC1-5,203 via=$($routes.via -join ',') media=$media states=$($routes.stage -join ',') ms=$($routes.ms -join ',')"
     }
     & $svc --telegram-off | Out-Null
     if ((Read-State).dc_checks.Count) {throw 'Stale DC results after stop'}

@@ -109,6 +109,34 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 assert_eq!(d.get_counts().row_count(), 6);
             }
             let shot = v.ui.window().take_snapshot()?;
+            if page == 3 {
+                assert_eq!(d.get_routes().row_count(), 4);
+                assert_eq!(d.get_dc().row_count(), engine::TELEGRAM_DCS.len());
+                for (i, label) in ["CFWorker", "CFProxy", "Прямой WSS", "Прямой TCP"]
+                    .iter()
+                    .enumerate()
+                {
+                    assert_eq!(d.get_routes().row_data(i).unwrap().label.as_str(), *label);
+                }
+                if !light {
+                    v.action("workers");
+                    let d = v.ui.global::<D>();
+                    assert!(d.get_worker_edit());
+                    assert_eq!(
+                        d.get_worker_hosts().as_str(),
+                        data.telegram_workers.hosts().join(", ")
+                    );
+                    d.set_worker_hosts("my-worker.example.org".into());
+                    v.render();
+                    assert_eq!(
+                        v.ui.global::<D>().get_worker_hosts().as_str(),
+                        "my-worker.example.org"
+                    );
+                    snapshot(&v, &dir, "worker-settings")?;
+                    v.action("workers");
+                    assert!(!v.ui.global::<D>().get_worker_edit());
+                }
+            }
             if page == 4 {
                 check_voice_button(&v.ui);
             }
@@ -118,6 +146,7 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             out.set_color(png::ColorType::Rgba);
             out.set_depth(png::BitDepth::Eight);
             out.write_header()?.write_image_data(shot.as_bytes())?;
+            let d = v.ui.global::<D>();
             report.push(serde_json::json!({"page":page,"theme":mode,"width":shot.width(),"height":shot.height(),"rows":d.get_rows().row_count(),"summary":d.get_summary().iter().map(|m|m.value.to_string()).collect::<Vec<_>>(),"history":v.resources.history.len()}));
         }
     }

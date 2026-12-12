@@ -221,7 +221,7 @@ impl Server {
                 PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
                 1,
                 SIZE as u32,
-                256,
+                MAX_REQUEST as u32,
                 100,
                 &attrs,
             );
@@ -255,12 +255,12 @@ impl Server {
                 sleep(WAIT);
                 continue;
             }
-            let mut b = [0; 64];
+            let mut b = [0; 512];
             match self.0.read(&mut b) {
                 Ok(0) => return Err(invalid()),
                 Ok(n) => {
                     data.extend_from_slice(&b[..n]);
-                    if data.len() > 64 {
+                    if data.len() > MAX_REQUEST {
                         return Err(invalid());
                     }
                     if data.ends_with(b"\n") || data == b"!" {
@@ -317,6 +317,8 @@ impl Server {
         r
     }
 }
+// Восемь доменов по 253 байта, оболочка команды JSON и перевод строки.
+const MAX_REQUEST: usize = 2304;
 pub struct Disk(pub PathBuf);
 impl Storage for Disk {
     fn load(&self) -> io::Result<Config> {

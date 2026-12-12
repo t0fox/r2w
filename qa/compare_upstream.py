@@ -86,6 +86,13 @@ print(f"Verified imported files and Slint icons at {rev}")
 
 check("engine/src/protector.rs", fragment("crates/r2o-telegram/src/meta_edge.rs",
       "pub const META_HOSTS", "/// Возвращает точное"))
+check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/default_domains.rs",
+      "static FALLBACK_ENCODED:", "/// Расшифровать"))
+# Для Worker используется туннель из общей зависимости. Сверяем путь с клиентом R2O.
+worker_path = fragment("crates/r2o-telegram/src/ws_client.rs",
+                       "pub fn cf_worker_path(", "pub(crate) async fn connect_ws_for_dc_with_outbound(")
+require(worker_path in source("vendor/tg-ws-proxy-rs/src/ws_client.rs").decode(),
+        "Различается путь CFWorker в R2O и tg-ws-proxy-rs")
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
       "pub fn cf_ws_domains(", "pub(crate) async fn connect_cf_domain_with_outbound_opts("))
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",

@@ -41,14 +41,14 @@ experience[-1]["target"] = dict(experience[-1]["target"], host="expired.example.
 activity = [dict(id=i, attempt=i%4+1, acked=bool(i%2), at=now-i, host=item["target"]["host"], endpoint=item["target"]["endpoint"],
                  transport=6, shape=1, recipe=item["recipe"], warm=bool(i%2), ms=item["ms"], stage="pending")
             for i,item in enumerate(catalog[:32])]
-checks = [dict(dc=dc, media=media, stage="ok" if dc!=2 else "timeout", ms=dc*36)
-          for dc in range(1,6) for media in (False,True)]
+checks = [dict(dc=dc, media=media, stage="ok" if dc!=2 else "timeout", via="CFWorker" if media else "CFProxy", ms=dc*36 if dc<10 else 425)
+          for dc in [1,2,3,4,5,203] for media in (False,True)]
 snapshot = dict(catalog_revision="fixture", network_epoch="1", process_times=None, version="0.1.0", running=True, enabled=True,
                 desired=True, network="ethernet", error="", probe="", cpu=0.1, memory=34000000, catalog=catalog, experience=experience, activity=activity,
                 outcomes=[dict(a, stage="protocol") for a in activity[:6]], stats=dict(active=32, application=19, applied=432, pending_checks=5,
                 started=61, protocol=306, voice_stage=3, voice_in=62, voice_out=75, voice_recent=1), capacity=128, log=["1 Тест"],
-                telegram=True, telegram_cf=True, telegram_status="SOCKS5 · 127.0.0.1:11443", telegram_activity=dict(active=3, confirmed=2,
-                media=1, sent=514, received=1201000), dc_checks=checks, meta_enabled=True, protection=[])
+                telegram=True, telegram_cf=True, telegram_workers=["demo.example.org"], telegram_status="SOCKS5 · 127.0.0.1:11443", telegram_activity=dict(active=3, confirmed=2,
+                media=1, cf_worker=2, cf_proxy=1, dc203=1, dial_failures=4, sent=514, received=1201000), dc_checks=checks, meta_enabled=True, protection=[])
 fixture = base / "snapshot.json"
 fixture.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
 runs = []
@@ -73,7 +73,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
-    for page in ("plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
+    for page in ("worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
         assert (shots / (page+".png")).stat().st_size>5000
     for a,b in (("box-dark","box-folded"),("box-dark","target-dark"),("box-dark","plans")):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)
@@ -123,7 +123,7 @@ filtered["distribution"] = distribution
 assert (shots / "box-filter.png").stat().st_size > 5000
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,catalog_frames=30,catalog=details,navigation=navigation,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
 if "--scroll" in sys.argv[2:]:

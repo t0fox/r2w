@@ -4,7 +4,7 @@ use super::response::MtprotoResponseObserver;
 use engine::TelegramActivity;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     future::Future,
     net::{IpAddr, SocketAddr},
     pin::Pin,
@@ -33,6 +33,7 @@ const RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Edge {
+    path: Transport,
     dc: u32,
     media: bool,
     name: String,
@@ -43,7 +44,8 @@ struct Edge {
 pub(crate) struct Activity {
     pub stats: Mutex<TelegramActivity>,
     failed: Mutex<HashMap<Edge, Instant>>,
-    probes: Mutex<HashSet<SocketAddr>>,
+    preferred: Mutex<HashMap<(Transport, u32, bool), String>>,
+    probes: Mutex<HashMap<SocketAddr, &'static str>>,
 }
 
 impl Activity {
@@ -62,6 +64,16 @@ impl Activity {
             failed.insert(edge.clone(), now + RETRY);
         }
     }
+    fn dial_failure(&self, path: Transport, dc: u32, media: bool, reason: &str) {
+        let mut stats = self.stats.lock().unwrap();
+        stats.dial_failures += 1;
+        let kind = if media {
+            "медиа"
+        } else {
+            "сообщения"
+        };
+        stats.last_dial_error = format!("{} · DC{dc} · {kind} · {reason}", path.label());
+    }
     fn failure(&self, edge: &Edge, reason: &str, stalled: bool) {
         self.pause(edge);
         let mut stats = self.stats.lock().unwrap();
@@ -72,18 +84,25 @@ impl Activity {
         } else {
             "сообщения"
         };
-        stats.last_error = format!("DC{} · {kind} · {reason}", edge.dc);
+        stats.last_error = format!("{} · DC{} · {kind} · {reason}", edge.path.label(), edge.dc);
     }
-    pub(crate) fn probe(&self, peer: SocketAddr) -> Probe<'_> {
-        self.probes.lock().unwrap().insert(peer);
-        Probe(self, peer)
+    fn selected(&self, peer: SocketAddr, path: Transport) {
+        if let Some(via) = self.probes.lock().unwrap().get_mut(&peer) {
+            *via = path.label();
+        }
+    }
+    pub(crate) fn probe<'a>(&'a self, peer: SocketAddr, via: &'a mut String) -> Probe<'a> {
+        self.probes.lock().unwrap().insert(peer, "");
+        Probe(self, peer, via)
     }
 }
 
-pub(crate) struct Probe<'a>(&'a Activity, SocketAddr);
+pub(crate) struct Probe<'a>(&'a Activity, SocketAddr, &'a mut String);
 impl Drop for Probe<'_> {
     fn drop(&mut self) {
-        self.0.probes.lock().unwrap().remove(&self.1);
+        if let Some(path) = self.0.probes.lock().unwrap().remove(&self.1) {
+            *self.2 = path.into();
+        }
     }
 }
 
@@ -99,17 +118,15 @@ struct Session {
     activity: Arc<Activity>,
     edge: Edge,
     diagnostic: bool,
-    tcp: bool,
     pending: Mutex<Pending>,
     request: Notify,
 }
 impl Session {
-    fn new(activity: Arc<Activity>, edge: Edge, diagnostic: bool, tcp: bool) -> Self {
+    fn new(activity: Arc<Activity>, edge: Edge, diagnostic: bool) -> Self {
         Self {
             activity,
             edge,
             diagnostic,
-            tcp,
             pending: Mutex::default(),
             request: Notify::new(),
         }
@@ -124,7 +141,8 @@ impl Session {
         let mut stats = self.activity.stats.lock().unwrap();
         stats.active += 1;
         stats.media += usize::from(self.edge.media);
-        stats.tcp += usize::from(self.tcp);
+        *self.edge.path.count(&mut stats) += 1;
+        stats.dc203 += usize::from(self.edge.dc == 203);
     }
     fn close(&self) {
         let mut p = self.pending.lock().unwrap();
@@ -135,7 +153,8 @@ impl Session {
         let mut stats = self.activity.stats.lock().unwrap();
         stats.active -= 1;
         stats.media -= usize::from(self.edge.media);
-        stats.tcp -= usize::from(self.tcp);
+        *self.edge.path.count(&mut stats) -= 1;
+        stats.dc203 -= usize::from(self.edge.dc == 203);
         stats.confirmed -= usize::from(p.confirmed);
     }
 }
@@ -180,6 +199,12 @@ impl WsObserver for Session {
         if complete && !p.confirmed {
             p.confirmed = true;
             self.activity.failed.lock().unwrap().remove(&self.edge);
+            if matches!(self.edge.path, Transport::Worker | Transport::Proxy) {
+                self.activity.preferred.lock().unwrap().insert(
+                    (self.edge.path, self.edge.dc, self.edge.media),
+                    self.edge.name.clone(),
+                );
+            }
             self.activity.stats.lock().unwrap().confirmed += 1;
             if !self.edge.media {
                 p.observer = None;
@@ -269,6 +294,30 @@ impl TcpObserver for Session {
     }
 }
 
+// Встроенный список R2O 7481507, r2o-telegram/src/default_domains.rs, AGPL-3.0-only.
+static FALLBACK_ENCODED: &[&str] = &[
+    "virkgj.com",
+    "vmmzovy.com",
+    "mkuosckvso.com",
+    "zaewayzmplad.com",
+    "twdmbzcm.com",
+    "awzwsldi.com",
+    "clngqrflngqin.com",
+    "tjacxbqtj.com",
+    "bxaxtxmrw.com",
+    "dmohrsgmohcrwb.com",
+    "vwbmtmoi.com",
+    "khgrre.com",
+    "ulihssf.com",
+    "tmhqsdqmfpmk.com",
+    "xwuwoqbm.com",
+    "orgcnunpj.com",
+    "zhkuldz.com",
+    "zypoljnslxa.com",
+    "efabnxaowuzs.com",
+    "zaftuzsftqdq.com",
+];
+
 // Очередь и ограничение параллелизма из r2o-telegram/src/ws_client.rs.
 type CandidateFuture<'a, T, E> = Pin<Box<dyn Future<Output = (String, Result<T, E>)> + Send + 'a>>;
 
@@ -357,43 +406,129 @@ pub(crate) struct Policy {
     pub activity: Arc<Activity>,
     direct: HashMap<u32, String>,
     domains: Vec<String>,
+    routes: super::Routes,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Transport {
+    Worker,
+    Proxy,
+    Direct,
+    Tcp,
+}
+
+impl Transport {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Worker => "CFWorker",
+            Self::Proxy => "CFProxy",
+            Self::Direct => "Прямой WSS",
+            Self::Tcp => "Прямой TCP",
+        }
+    }
+    fn count(self, stats: &mut TelegramActivity) -> &mut usize {
+        match self {
+            Self::Worker => &mut stats.cf_worker,
+            Self::Proxy => &mut stats.cf_proxy,
+            Self::Direct => &mut stats.direct_wss,
+            Self::Tcp => &mut stats.tcp,
+        }
+    }
 }
 
 impl Policy {
-    pub fn new(cfg: &Config, cf: bool) -> Self {
+    pub fn new(cfg: &Config, routes: &super::Routes) -> Self {
         Self {
             activity: Arc::default(),
             direct: cfg.dc_redirects(),
-            domains: if cf {
-                tg_ws_proxy_rs::default_domains::fallback_domains()
+            domains: if routes.cf {
+                FALLBACK_ENCODED
+                    .iter()
+                    .filter_map(|s| tg_ws_proxy_rs::default_domains::deobfuscate(s))
+                    .collect()
             } else {
                 vec![]
             },
+            routes: routes.clone(),
         }
     }
-    pub fn names(&self, dc: u32, media: bool) -> Vec<String> {
-        let mut names = ws_client::ws_domains(dc, media);
-        names.extend(cf_ws_domains(dc, &self.domains, media));
-        names
+
+    // В обычном режиме R2O прямой WSS выключен. Прямой TCP разрешён только
+    // после исчерпания очереди и только если пользователь оставил этот резерв.
+    fn order(&self) -> impl Iterator<Item = Transport> {
+        [
+            (self.routes.cf && !self.routes.workers.hosts().is_empty())
+                .then_some(Transport::Worker),
+            (self.routes.cf && !self.domains.is_empty()).then_some(Transport::Proxy),
+            (!self.routes.cf).then_some(Transport::Direct),
+            (!self.routes.no_tcp).then_some(Transport::Tcp),
+        ]
+        .into_iter()
+        .flatten()
     }
+
+    fn hosts(&self, path: Transport, dc: u32, media: bool) -> Vec<String> {
+        match path {
+            Transport::Worker => self.routes.workers.hosts().to_vec(),
+            Transport::Proxy => cf_ws_domains(dc, &self.domains, media),
+            Transport::Direct => ws_client::ws_domains(dc, media),
+            Transport::Tcp => vec![],
+        }
+    }
+
+    pub fn names(&self, dc: u32, media: bool) -> Vec<String> {
+        self.order()
+            .flat_map(|path| self.hosts(path, dc, media))
+            .collect()
+    }
+
     async fn attempt(&self, edge: Edge, diagnostic: bool) -> Result<RouterUpstream, bool> {
         if !diagnostic && !self.activity.available(&edge) {
             return Err(false);
         }
         let _slot = DIRECT_WS_DIALS.acquire().await.map_err(|_| true)?;
-        // Общий предел охватывает TCP, TLS и переход на WebSocket.
+        if !diagnostic && !self.activity.available(&edge) {
+            return Err(false);
+        }
         let limit = Duration::from_secs(2);
-        let dial = timeout(
-            limit,
-            ws_client::connect_ws(&edge.endpoint.ip().to_string(), &edge.name, false, limit),
-        )
+        let dial = timeout(limit, async {
+            if edge.path == Transport::Worker {
+                // Проверяем TLS и используем тот же публичный адрес, который проверили после DNS.
+                let Some(dst) = config::default_dc_ip(edge.dc) else {
+                    return WsConnectResult::Failed("Неизвестный DC".into());
+                };
+                let options = ws_client::CfDialOpts {
+                    cf_ips: &[edge.endpoint.ip()],
+                    disable_tls: false,
+                    fail_cooldown: Duration::ZERO,
+                };
+                ws_client::connect_cf_worker_ws_for_dc_with_outbound_opts(
+                    &edge.name,
+                    dst,
+                    edge.dc,
+                    edge.media,
+                    false,
+                    limit,
+                    &tg_ws_proxy_rs::outbound::OutboundConnector::direct(),
+                    options,
+                )
+                .await
+                .map_or_else(
+                    || WsConnectResult::Failed("CFWorker".into()),
+                    WsConnectResult::Connected,
+                )
+            } else {
+                ws_client::connect_ws(&edge.endpoint.ip().to_string(), &edge.name, false, limit)
+                    .await
+            }
+        })
         .await
         .unwrap_or(WsConnectResult::TimedOut);
         if let WsConnectResult::Connected(stream) = dial {
             return Ok(RouterUpstream::Ws {
                 stream,
-                packet_framing: true,
-                observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic, false)),
+                packet_framing: edge.path != Transport::Worker,
+                observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic)),
             });
         }
         if !diagnostic {
@@ -403,21 +538,115 @@ impl Policy {
                 WsConnectResult::ConnectTimedOut(_) => "тайм-аут TCP",
                 _ => "ошибка соединения WSS",
             };
-            self.activity.failure(&edge, reason, false);
+            self.activity.pause(&edge);
+            self.activity
+                .dial_failure(edge.path, edge.dc, edge.media, reason);
         }
         Err(matches!(dial, WsConnectResult::ConnectTimedOut(_)))
     }
-    async fn websocket(&self, req: &RouteRequest, diagnostic: bool) -> Option<RouterUpstream> {
+
+    async fn cloud_host(
+        &self,
+        path: Transport,
+        dc: u32,
+        media: bool,
+        name: String,
+        diagnostic: bool,
+    ) -> Result<RouterUpstream, ()> {
+        let mut candidates = Vec::new();
+        if let Ok(Ok(addrs)) = timeout(
+            Duration::from_millis(800),
+            tokio::net::lookup_host((name.as_str(), 443)),
+        )
+        .await
+        {
+            for addr in addrs.filter(|a| engine::public_endpoint(a.ip())) {
+                let key = addr.to_string();
+                if !candidates.contains(&key) {
+                    candidates.push(key);
+                }
+                if candidates.len() == 4 {
+                    break;
+                }
+            }
+        }
+        if candidates.is_empty() {
+            if !diagnostic {
+                self.activity
+                    .dial_failure(path, dc, media, "DNS не вернул публичный адрес");
+            }
+            return Err(());
+        }
+        let (winner, _) = race_ws_candidates(
+            candidates,
+            CF_EDGE_HEDGE_DELAY,
+            |addr| {
+                let name = name.clone();
+                async move {
+                    let endpoint = addr.parse().map_err(|_| false)?;
+                    self.attempt(
+                        Edge {
+                            path,
+                            dc,
+                            media,
+                            name,
+                            endpoint,
+                        },
+                        diagnostic,
+                    )
+                    .await
+                }
+            },
+            |_| false,
+        )
+        .await;
+        winner.map(|(_, route)| route).ok_or(())
+    }
+
+    async fn try_host(
+        &self,
+        path: Transport,
+        dc: u32,
+        media: bool,
+        name: String,
+        diagnostic: bool,
+    ) -> Result<RouterUpstream, ()> {
+        // Один домен с несколькими недоступными адресами не должен исчерпать
+        // всё время CFProxy. Worker с одним заданным доменом получает свой срок целиком.
+        let dial = self.cloud_host(path, dc, media, name, diagnostic);
+        if path != Transport::Proxy || self.domains.len() < 3 {
+            return dial.await;
+        }
+        match timeout(Duration::from_millis(1500), dial).await {
+            Ok(result) => result,
+            Err(_) => {
+                if !diagnostic {
+                    self.activity
+                        .dial_failure(path, dc, media, "домен не ответил вовремя");
+                }
+                Err(())
+            }
+        }
+    }
+
+    async fn websocket(
+        &self,
+        path: Transport,
+        req: &RouteRequest,
+        diagnostic: bool,
+    ) -> Option<RouterUpstream> {
         let dc = req.dc;
         let media = req.media;
-        if let Some(ip) = self.direct.get(&dc).and_then(|v| v.parse().ok()) {
-            let endpoint = SocketAddr::new(ip, 443);
+        let mut hosts = self.hosts(path, dc, media);
+        if path == Transport::Direct {
+            let endpoint = SocketAddr::new(self.direct.get(&dc)?.parse().ok()?, 443);
             let (winner, _) = race_ws_candidates(
-                ws_client::ws_domains(dc, media),
+                hosts,
                 DIRECT_WS_HEDGE_DELAY,
                 |name| {
                     self.attempt(
                         Edge {
+                            path,
                             dc,
                             media,
                             name,
@@ -429,54 +658,84 @@ impl Policy {
                 |failures| failures.iter().any(|(_, tcp_timeout)| *tcp_timeout),
             )
             .await;
-            if let Some((_, route)) = winner {
-                return Some(route);
+            return winner.map(|(_, route)| route);
+        }
+        // Предпочтение получает адрес с ответом MTProto в этом DC и классе трафика.
+        if !diagnostic
+            && let Some(host) = self
+                .activity
+                .preferred
+                .lock()
+                .unwrap()
+                .get(&(path, dc, media))
+            && let Some(i) = hosts.iter().position(|name| name == host)
+        {
+            hosts[..=i].rotate_right(1);
+        }
+        // Два первых запроса медиа должны иметь разные домены CFProxy.
+        if path == Transport::Proxy
+            && media
+            && hosts.len() > 2
+            && hosts[0].split_once('.').map(|s| s.1) == hosts[1].split_once('.').map(|s| s.1)
+        {
+            hosts.swap(1, 2);
+        }
+        let (winner, _) = race_ws_candidates(
+            hosts,
+            CF_EDGE_HEDGE_DELAY,
+            |name| self.try_host(path, dc, media, name, diagnostic),
+            |_| false,
+        )
+        .await;
+        winner.map(|(_, route)| route)
+    }
+
+    async fn route(&self, req: &RouteRequest, diagnostic: bool) -> Option<RouterUpstream> {
+        // Как в cf_tiers R2O, Worker получает до половины общего времени.
+        let budget = Duration::from_secs(if self.routes.cf { 10 } else { 5 });
+        let deadline = Instant::now() + budget;
+        for path in self.order() {
+            if path == Transport::Tcp {
+                let edge = Edge {
+                    path,
+                    dc: req.dc,
+                    media: req.media,
+                    name: String::new(),
+                    endpoint: req.destination,
+                };
+                if !diagnostic && !self.activity.available(&edge) {
+                    return None;
+                }
+                if diagnostic {
+                    self.activity.selected(req.peer, path);
+                }
+                return Some(RouterUpstream::Tcp {
+                    observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic)),
+                });
+            }
+            let end = if path == Transport::Worker && !self.domains.is_empty() {
+                deadline - budget / 2
+            } else {
+                deadline
+            };
+            match tokio::time::timeout_at(end, self.websocket(path, req, diagnostic)).await {
+                Ok(Some(route)) => {
+                    if diagnostic {
+                        self.activity.selected(req.peer, path);
+                    }
+                    return Some(route);
+                }
+                Err(_) if !diagnostic => {
+                    self.activity
+                        .dial_failure(path, req.dc, req.media, "время подключения истекло")
+                }
+                _ => (),
             }
         }
-        for name in cf_ws_domains(dc, &self.domains, media) {
-            let Ok(Ok(addrs)) = timeout(
-                Duration::from_millis(800),
-                tokio::net::lookup_host((name.as_str(), 443)),
-            )
-            .await
-            else {
-                continue;
-            };
-            let mut candidates = Vec::new();
-            for addr in addrs.filter(|a| engine::public_endpoint(a.ip())) {
-                let key = addr.to_string();
-                if !candidates.contains(&key) {
-                    candidates.push(key);
-                    if candidates.len() == 4 {
-                        break;
-                    }
-                }
-            }
-            let (winner, _) = race_ws_candidates(
-                candidates,
-                CF_EDGE_HEDGE_DELAY,
-                |addr| {
-                    let name = name.clone();
-                    async move {
-                        let endpoint = addr.parse().map_err(|_| false)?;
-                        self.attempt(
-                            Edge {
-                                dc,
-                                media,
-                                name,
-                                endpoint,
-                            },
-                            diagnostic,
-                        )
-                        .await
-                    }
-                },
-                |_| false,
-            )
-            .await;
-            if let Some((_, route)) = winner {
-                return Some(route);
-            }
+        if !diagnostic {
+            let mut stats = self.activity.stats.lock().unwrap();
+            stats.failures += 1;
+            stats.last_error = format!("DC{} · нет доступного маршрута · TCP отключён", req.dc);
         }
         None
     }
@@ -500,21 +759,8 @@ impl RouterPolicy for Policy {
     }
     fn select_upstream(&self, req: RouteRequest) -> Task<'_, Option<RouterUpstream>> {
         Box::pin(async move {
-            let diagnostic = self.activity.probes.lock().unwrap().contains(&req.peer);
-            if let Ok(Some(route)) =
-                timeout(Duration::from_secs(5), self.websocket(&req, diagnostic)).await
-            {
-                return Some(route);
-            }
-            let edge = Edge {
-                dc: req.dc,
-                media: req.media,
-                name: String::new(),
-                endpoint: req.destination,
-            };
-            Some(RouterUpstream::Tcp {
-                observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic, true)),
-            })
+            let diagnostic = self.activity.probes.lock().unwrap().contains_key(&req.peer);
+            self.route(&req, diagnostic).await
         })
     }
 }
@@ -535,8 +781,120 @@ pub fn cf_ws_domains(dc: u32, cf_domains: &[String], is_media: bool) -> Vec<Stri
 mod tests {
     use super::*;
 
+    fn test_policy(cf: bool, workers: &str, no_tcp: bool) -> Policy {
+        let routes = super::super::Routes {
+            cf,
+            workers: engine::Workers::parse(workers).unwrap(),
+            no_tcp,
+        };
+        Policy::new(&Config::embedded_defaults().with_defaults(), &routes)
+    }
+
+    #[test]
+    fn cloud_routes_precede_last_resort_and_never_race_direct_wss() {
+        use Transport::*;
+        let defaults = test_policy(true, "", false);
+        assert_eq!(defaults.order().collect::<Vec<_>>(), [Proxy, Tcp]);
+        assert_eq!(defaults.domains.len(), 20);
+        let full = test_policy(true, "w.example.org, backup.example.org", false);
+        assert_eq!(full.order().collect::<Vec<_>>(), [Worker, Proxy, Tcp]);
+        let cloud_only = test_policy(true, "w.example.org", true);
+        assert_eq!(cloud_only.order().collect::<Vec<_>>(), [Worker, Proxy]);
+        let legacy = test_policy(false, "w.example.org", false);
+        assert_eq!(legacy.order().collect::<Vec<_>>(), [Direct, Tcp]);
+        for dc in [1, 2, 3, 4, 5, 203] {
+            for media in [true, false] {
+                let names = full.names(dc, media);
+                assert_eq!(&names[..2], ["w.example.org", "backup.example.org"]);
+                assert!(
+                    names[2].starts_with(&format!("kws{dc}{}.", if media { "-1" } else { "" }))
+                );
+                assert!(!names.iter().any(|name| name.ends_with("web.telegram.org")));
+                assert_eq!(legacy.names(dc, media), ws_client::ws_domains(dc, media));
+            }
+        }
+        assert_eq!(
+            ws_client::cf_worker_path("192.0.2.1", 203, true),
+            "/apiws?dst=192.0.2.1&dc=203&media=1"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_cloud_upstream_never_silently_switches_to_direct_wss() {
+        let mut policy = test_policy(true, "", false);
+        policy.domains.clear();
+        let req = RouteRequest {
+            peer: "127.0.0.1:50000".parse().unwrap(),
+            destination: "192.0.2.1:443".parse().unwrap(),
+            dc: 203,
+            media: true,
+            intercepted: false,
+            worker_port: tg_ws_proxy_rs::router::WorkerPort::Standard,
+        };
+        let Some(RouterUpstream::Tcp { observer }) = policy.route(&req, false).await else {
+            panic!("Нет разрешённого резерва")
+        };
+        observer.connected();
+        assert_eq!(policy.activity.stats.lock().unwrap().tcp, 1);
+        drop(observer);
+        policy.routes.no_tcp = true;
+        assert!(policy.route(&req, true).await.is_none());
+        assert_eq!(policy.activity.stats.lock().unwrap().failures, 0);
+        assert!(policy.route(&req, false).await.is_none());
+        assert_eq!(policy.activity.stats.lock().unwrap().failures, 1);
+    }
+
+    #[test]
+    fn sessions_by_transport_are_live_and_dial_errors_are_not_session_failures() {
+        let activity = Arc::<Activity>::default();
+        activity.dial_failure(Transport::Proxy, 203, true, "тайм-аут TCP");
+        let routes = [Transport::Proxy, Transport::Worker, Transport::Direct];
+        let sessions = routes.map(|path| {
+            Session::new(
+                activity.clone(),
+                Edge {
+                    dc: 203,
+                    path,
+                    ..edge()
+                },
+                false,
+            )
+        });
+        for session in &sessions {
+            session.start(ProtoTag::Intermediate, None);
+        }
+        let s = activity.stats.lock().unwrap().clone();
+        assert_eq!(
+            (
+                s.active,
+                s.cf_proxy,
+                s.cf_worker,
+                s.direct_wss,
+                s.tcp,
+                s.dc203
+            ),
+            (3, 1, 1, 1, 0, 3)
+        );
+        assert_eq!((s.failures, s.dial_failures), (0, 1));
+        assert!(s.last_dial_error.contains("CFProxy · DC203 · медиа"));
+        drop(sessions);
+        let s = activity.stats.lock().unwrap().clone();
+        assert_eq!(
+            (
+                s.active,
+                s.cf_proxy,
+                s.cf_worker,
+                s.direct_wss,
+                s.tcp,
+                s.dc203
+            ),
+            (0, 0, 0, 0, 0, 0)
+        );
+    }
+
     fn edge() -> Edge {
         Edge {
+            path: Transport::Proxy,
             dc: 4,
             media: true,
             name: "kws4-1.example.org".into(),
@@ -579,7 +937,7 @@ mod tests {
     #[test]
     fn only_a_live_session_with_a_full_reply_counts() {
         let activity = Arc::<Activity>::default();
-        let session = Session::new(activity.clone(), edge(), false, false);
+        let session = Session::new(activity.clone(), edge(), false);
         session.start(ProtoTag::Intermediate, None);
         WsObserver::upload(&session, 40);
         WsObserver::download(&session, &[0, 0, 0, 128]);
@@ -596,7 +954,7 @@ mod tests {
             (stats.active, stats.confirmed, stats.media, stats.failures),
             (0, 0, 0, 0)
         );
-        let test = Session::new(activity.clone(), edge(), true, false);
+        let test = Session::new(activity.clone(), edge(), true);
         test.start(ProtoTag::Intermediate, None);
         WsObserver::upload(&test, 40);
         WsObserver::download(&test, &frame);
@@ -632,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn stall_is_reported_only_after_a_request() {
         let activity = Arc::<Activity>::default();
-        let s = Session::new(activity.clone(), edge(), false, false);
+        let s = Session::new(activity.clone(), edge(), false);
         s.start(ProtoTag::Intermediate, None);
         assert!(
             timeout(Duration::from_millis(5), s.wait_for_stall())

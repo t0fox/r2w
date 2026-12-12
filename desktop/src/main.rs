@@ -63,11 +63,11 @@ fn ipc(op: Command) -> io::Result<Snapshot> {
         return portable::request(op);
     }
     let _g = LOCK.lock().unwrap();
-    match Local.request(op) {
+    match Local.request(op.clone()) {
         Err(e) if op == Command::Enable && e.kind() == io::ErrorKind::NotConnected => {
             Local.start()?;
             for _ in 0..50 {
-                match Local.request(op) {
+                match Local.request(op.clone()) {
                     Err(e) if e.kind() == io::ErrorKind::NotConnected => {
                         thread::sleep(Duration::from_millis(100))
                     }
@@ -197,11 +197,11 @@ fn worker(rx: mpsc::Receiver<Job>) {
     for job in rx {
         match job {
             Job::Query(op) => {
-                let response = ipc(op).map(|snapshot| {
+                let response = ipc(op.clone()).map(|snapshot| {
                     let index = (!matches!(op, Command::Overview | Command::Monitor))
                         .then(|| screen::Index::new(&snapshot));
                     Reply {
-                        op,
+                        op: op.clone(),
                         snapshot,
                         index,
                     }

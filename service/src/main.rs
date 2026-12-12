@@ -169,12 +169,12 @@ impl Service {
         }
     }
     fn reconcile(&mut self, network: Option<&network::Network>) {
-        let (desired, telegram, cf, meta) = {
+        let (desired, telegram, routes, meta) = {
             let e = self.engine.lock().unwrap();
             (
                 e.config.enabled && !self.sleeping,
                 e.config.telegram,
-                e.config.telegram_cf,
+                telegram::Routes::from(&e.config),
                 e.config.meta_enabled,
             )
         };
@@ -205,9 +205,9 @@ impl Service {
             }
         }
         if self.backend.is_some() && telegram {
-            if self.tg.as_ref().is_none_or(|tg| tg.needs_restart(cf)) {
+            if self.tg.as_ref().is_none_or(|tg| tg.needs_restart(&routes)) {
                 self.tg.take();
-                self.tg = Some(telegram::Telegram::start(cf))
+                self.tg = Some(telegram::Telegram::start(routes))
             }
         } else {
             self.tg.take();
@@ -245,8 +245,12 @@ impl Service {
                     Command::MetaOn
                     | Command::MetaOff
                     | Command::MetaProduct(..)
-                    | Command::MetaCheck => e.meta_config(cmd),
+                    | Command::MetaCheck => e.meta_config(cmd.clone()),
                     Command::TelegramCf(enabled) => e.config.telegram_cf = enabled,
+                    Command::TelegramWorkers(ref workers) => {
+                        e.config.telegram_workers.clone_from(workers)
+                    }
+                    Command::TelegramNoTcp(disabled) => e.config.telegram_no_tcp = disabled,
                     Command::TelegramOn | Command::TelegramOff => {
                         e.config.telegram = cmd == Command::TelegramOn
                     }
@@ -313,6 +317,8 @@ impl Service {
             protection: e.protection(),
             telegram: e.config.telegram,
             telegram_cf: e.config.telegram_cf,
+            telegram_workers: e.config.telegram_workers.clone(),
+            telegram_no_tcp: e.config.telegram_no_tcp,
             telegram_activity: self
                 .tg
                 .as_ref()

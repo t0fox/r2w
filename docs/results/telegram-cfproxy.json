@@ -1,0 +1,353 @@
+{
+  "transport": "CFProxy",
+  "direct_wss": false,
+  "direct_tcp": false,
+  "baseline": [
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 592
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 514
+      },
+      {
+        "dc": "DC3",
+        "chat": false,
+        "media": true,
+        "pair_ms": 5010
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 345
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 731
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 462
+      }
+    ],
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 801
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 909
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 682
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 325
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": false,
+        "pair_ms": 5035
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 498
+      }
+    ],
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 835
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 655
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 693
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 422
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 3385
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 436
+      }
+    ]
+  ],
+  "per_domain_limit": [
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 874
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 354
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 549
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 429
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 2102
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 1795
+      }
+    ],
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 829
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 274
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 604
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 383
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 2515
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 1853
+      }
+    ],
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 622
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 275
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 717
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 1884
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 1028
+      },
+      {
+        "dc": "DC203",
+        "chat": false,
+        "media": true,
+        "pair_ms": 5007
+      }
+    ]
+  ],
+  "final": [
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 763
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 342
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 807
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 248
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 683
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 326
+      }
+    ],
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 654
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 493
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 676
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 406
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 713
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 423
+      }
+    ],
+    [
+      {
+        "dc": "DC1",
+        "chat": true,
+        "media": true,
+        "pair_ms": 796
+      },
+      {
+        "dc": "DC2",
+        "chat": true,
+        "media": true,
+        "pair_ms": 1822
+      },
+      {
+        "dc": "DC3",
+        "chat": true,
+        "media": true,
+        "pair_ms": 932
+      },
+      {
+        "dc": "DC4",
+        "chat": true,
+        "media": true,
+        "pair_ms": 504
+      },
+      {
+        "dc": "DC5",
+        "chat": true,
+        "media": true,
+        "pair_ms": 834
+      },
+      {
+        "dc": "DC203",
+        "chat": true,
+        "media": true,
+        "pair_ms": 397
+      }
+    ]
+  ]
+}
