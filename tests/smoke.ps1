@@ -7,7 +7,9 @@ $svc = "$base\app\r2o-service.exe"
 $gui = "$base\app\r2o-desktop.exe"
 if ((Test-Path $base) -or (Get-Service R2ODesktop -ErrorAction SilentlyContinue)) { throw 'Need a clean VM' }
 function Invoke-Setup([string]$Path) {
-    $p = Start-Process $Path -ArgumentList '/S' -Wait -PassThru
+    Write-Host "Running $Path"
+    $p = Start-Process $Path -ArgumentList '/S' -PassThru
+    if (!$p.WaitForExit(150000)) { throw "Timeout $Path" }
     if ($p.ExitCode -ne 0) { throw "Setup failed $($p.ExitCode)" }
 }
 function Read-ServiceSnapshot {
@@ -37,7 +39,7 @@ try {
         idlePercent = ((($processes | Measure-Object CPU -Sum).Sum - $start)*20/[Environment]::ProcessorCount)
         workingSets = @($processes | Select-Object ProcessName,WorkingSet64,CPU)
     }
-    $measure | ConvertTo-Json -Depth 4 | Set-Content build/measurements.json
+    $measure | ConvertTo-Json -Depth 4 | Tee-Object -FilePath build/measurements.json
     if (!$p.CloseMainWindow()) {throw 'Close failed'}
     Start-Sleep 3
     $p.Refresh()
@@ -45,10 +47,11 @@ try {
     if ($WithDriver) {
         & $svc --enable
         if (!(Read-ServiceSnapshot).enabled) {throw 'WinDivert'}
-        & $svc --disable
+        & ./tests/measure.ps1
+        & $svc --disable | Out-Null
         if ((Read-ServiceSnapshot).enabled) {throw 'still enabled'}
     }
-    & $svc --clear
+    & $svc --clear | Out-Null
     $state = (Get-FileHash "$base\app\state.json").Hash
     Restart-Service R2ODesktop
     & $svc --health

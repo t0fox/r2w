@@ -10,7 +10,8 @@ Copy-Item "$wd/x64/WinDivert.dll","$wd/x64/WinDivert64.sys" build
 Copy-Item "$wd/LICENSE" build/WinDivert-LICENSE.txt
 $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
 if (!$tool) { throw 'Install Windows SDK signing tools' }
-& $tool.FullName verify /kp build/WinDivert64.sys
+# 2.2.2-A is dual-signed. Index 1 is the Microsoft WHCP kernel signature.
+& $tool.FullName verify /v /kp /ds 1 build/WinDivert64.sys
 if ($LASTEXITCODE) { throw 'Invalid kernel signature' }
 Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile build/MicrosoftEdgeWebview2Setup.exe
 $auth = Get-AuthenticodeSignature build/MicrosoftEdgeWebview2Setup.exe

@@ -41,7 +41,7 @@ unsafe extern "system" {
 // Leave bulk TLS and QUIC data in the kernel. Pass-through observation uses
 // SNIFF+RECV_ONLY so clients never depend on the speed of the telemetry loop.
 const ACTIVE:&std::ffi::CStr=c"!loopback and !impostor and outbound and ((tcp and tcp.DstPort == 443 and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1) or (udp and udp.DstPort == 443 and udp.PayloadLength >= 1200 and udp.Payload[0] >= 192))";
-const WATCH:&std::ffi::CStr=c"!loopback and !impostor and ((tcp and ((outbound and (tcp.DstPort == 80 or (tcp.DstPort == 443 and tcp.Syn))) or (inbound and (tcp.SrcPort == 80 or (tcp.SrcPort == 443 and (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or (udp and ((inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or udp.SrcPort == 53 or udp.DstPort == 53 or (udp.SrcPort >= 50000 and udp.SrcPort <= 50099) or (udp.DstPort >= 50000 and udp.DstPort <= 50099))))";
+const WATCH:&std::ffi::CStr=c"!loopback and !impostor and ((tcp and ((outbound and (tcp.DstPort == 80 or (tcp.DstPort == 443 and tcp.Syn))) or (inbound and (tcp.SrcPort == 80 or (tcp.SrcPort == 443 and (tcp.Syn or tcp.Rst or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or (udp and ((inbound and udp.SrcPort == 443 and udp.Payload[0] >= 192) or (inbound and (udp.SrcPort == 53 or (udp.SrcPort >= 50000 and udp.SrcPort <= 50099))) or (outbound and (udp.DstPort == 53 or (udp.DstPort >= 50000 and udp.DstPort <= 50099))))))";
 pub fn check() -> bool {
     [ACTIVE, WATCH].iter().all(|f| unsafe {
         WinDivertHelperCompileFilter(

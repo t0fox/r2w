@@ -191,3 +191,17 @@ fn bad_packet_is_returned_once() {
     assert!(sink.0.is_empty());
     assert_eq!(e.stats.applied, 0)
 }
+
+#[test]
+fn same_flight_cannot_change_recipe_or_extend_deadline() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let p = frame(false, true, 443, false, HELLO);
+    e.process(&p, true, 5, &mut cap);
+    let mut retry = Capture::default();
+    std::thread::sleep(std::time::Duration::from_millis(260));
+    e.process(&p, true, 5, &mut retry);
+    assert_eq!(cap.0, retry.0);
+    e.tick(std::time::Instant::now() + std::time::Duration::from_millis(4900));
+    assert_eq!(e.stats.timeouts, 1);
+}

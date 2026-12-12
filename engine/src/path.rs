@@ -318,19 +318,21 @@ impl Engine {
             Target::new(&self.network, interface, peer, &host, SHAPE_QUIC, 0)?
         };
         let end = input.seq.wrapping_add(data.len() as u32);
-        if let Some(old) = self.flows.remove(&k) {
-            if old.target == target
+        // A retransmission shares its ACK and server response with the first
+        // attempt. Keep the same recipe and deadline even if parallel flows
+        // changed the ranking in the meantime.
+        let prior = self.flows.remove(&k).filter(|old| {
+            old.target == target
                 && old.end == end
+                && old.next == next
                 && old.quic == qid
-                && at.duration_since(old.start).as_millis() >= 250
-            {
-                self.reject(old, at)
-            }
-        }
+                && old.http.is_none()
+        });
+        let choices = prior.as_ref().map(|old| vec![old.recipe]);
         let cached = self.config.catalog.exact(&target, now());
         let step = self.failed.get(&target).map_or(0, |f| f.0);
         let mut chosen = Recipe::Direct;
-        for recipe in candidates(&target, cached, step) {
+        for recipe in choices.unwrap_or_else(|| candidates(&target, cached, step)) {
             if recipe == Recipe::Direct {
                 break;
             }
@@ -345,6 +347,13 @@ impl Engine {
                 self.stats.applied += 1;
                 break;
             }
+        }
+        if let Some(old) = prior {
+            if old.recipe != chosen {
+                return None;
+            }
+            self.flows.insert(k, old);
+            return Some(chosen != Recipe::Direct);
         }
         if chosen == Recipe::Direct && io.send(p).is_err() {
             self.stats.local_errors += 1;
