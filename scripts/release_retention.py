@@ -26,7 +26,7 @@ def ordered_releases(pages, latest_tag):
             ids.add(release_id)
             releases.append(release)
     if latest_tag not in tags:
-        raise ValueError(f"Latest published R2O release is missing: {latest_tag}")
+        raise ValueError(f"Latest published R2W release is missing: {latest_tag}")
     # GitHub returns UTC ISO-8601 published_at timestamps. Pin the explicit latest.
     return sorted(releases, key=lambda r: (r["tag_name"] == latest_tag,
                   r["published_at"], r["id"]), reverse=True)

@@ -1,0 +1,50 @@
+{
+  "platform": "Microsoft Windows Server 2025 Datacenter",
+  "files": 9028801.0,
+  "idlePercent": 1.71875,
+  "workingSets": [
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 39088128,
+      "CPU": 0.171875
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 75952128,
+      "CPU": 0.265625
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 9682944,
+      "CPU": 0.0
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 20316160,
+      "CPU": 0.109375
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 111452160,
+      "CPU": 0.765625
+    },
+    {
+      "ProcessName": "msedgewebview2",
+      "WorkingSet64": 45211648,
+      "CPU": 0.125
+    },
+    {
+      "ProcessName": "r2w-desktop",
+      "WorkingSet64": 29331456,
+      "CPU": 0.09375
+    },
+    {
+      "ProcessName": "r2w-service",
+      "WorkingSet64": 7856128,
+      "CPU": 0.03125
+    }
+  ],
+  "trayWorkingSet": 29499392,
+  "trayWebViewProcesses": 0,
+  "serviceEnabledIdlePercent": 0.15597813011920225
+}

@@ -183,6 +183,7 @@ def sign(directory, pem=None):
                     "-out", str(path)+".sig")
             verify(path, public)
         audit(directory, public)
+        return public.read_bytes()
 
 
 def audit(directory, public=PUBLIC):
@@ -278,7 +279,10 @@ def package():
     with tempfile.TemporaryDirectory() as work:
         scratch = Path(work)/"release"
         shutil.copytree(OUT, scratch)
-        sign(scratch)
+        ephemeral = Path(work)/"test-public.pem"
+        ephemeral.write_bytes(sign(scratch))
+        command("node", "scripts/check-site-delivery.mjs", scratch, ephemeral)
+        print("Verified installer, source and update feed in an isolated Worker")
     require(ci(commit) == (info, item), "Windows CI changed during verification")
     print(f"Verified R2W Desktop {version} · {tag} · {manifest['sha256']}")
 
