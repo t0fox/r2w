@@ -23,8 +23,10 @@ if (!(Test-Path $compiler)) {
     choco install nsis -y --no-progress
     if ($LASTEXITCODE) { throw 'Install NSIS 3' }
 }
-& $compiler /V3 packaging/setup.nsi
+& $compiler /V3 /INPUTCHARSET UTF8 packaging/setup.nsi
 if ($LASTEXITCODE) { throw 'NSIS failed' }
+python -B -X utf8 packaging/check_dialog.py dist/R2W-Desktop-x64.exe
+if ($LASTEXITCODE) { throw 'Повреждён текст мастера установки' }
 $hash = (Get-FileHash dist/R2W-Desktop-x64.exe).Hash.ToLowerInvariant()
 $version = ((cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'r2w-desktop').version
 if ($LASTEXITCODE -or !$version) {throw 'Не удалось прочитать версию рабочей области'}

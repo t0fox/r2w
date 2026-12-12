@@ -182,7 +182,7 @@ public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
     Write-Host 'Moved service and catalog to custom folder and updated in place'
 
     $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-    & $compiler /V2 /DR2W_ROLLBACK_TEST packaging/setup.nsi
+    & $compiler /V2 /INPUTCHARSET UTF8 /DR2W_ROLLBACK_TEST packaging/setup.nsi
     if ($LASTEXITCODE) {throw 'Could not compile rollback test'}
     # До перезагрузки Windows может удерживать драйвер в прежнем каталоге.
     # Проверяем причину отказа для существующего пути и сохраняем содержимое папки.
