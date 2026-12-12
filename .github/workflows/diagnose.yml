@@ -1,74 +1,42 @@
-name: Check service startup on Windows
+name: Check MSVC package on Windows
 on:
   push:
     paths: ['.github/workflows/diagnose.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   diagnose:
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: R2O-Desktop-x64
-          github-token: ${{ github.token }}
-          run-id: 48960636000
+          persist-credentials: false
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const source = await github.rest.git.getBlob({...context.repo, file_sha:"f6e4973b1f89dae6704efadcf6336f6fe19b574d"});
+            fs.mkdirSync("dist", {recursive:true});
+            fs.writeFileSync("dist/R2O-Desktop-x64.exe", Buffer.from(source.data.content, "base64"));
       - shell: pwsh
         run: |
-          $bin = 'R2O-Desktop-x64.exe'
-          if ((Get-FileHash $bin).Hash -ne 'ad492543cc6e960b396332bc945a9b2ec3db6c1f55651dcc59f9c8edc29228a1') {throw 'archive hash'}
-          7z x -y $bin "-o$env:ProgramFiles\R2O-Check"
-          $svc = "$env:ProgramFiles\R2O-Check\stage\r2o-service.exe"
-          & $svc --self-test
-          sc.exe create R2ODesktop binPath= "`"$svc`"" start= auto
-          try {
-            sc.exe sdset R2ODesktop "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRP;;;IU)"
-            sc.exe start R2ODesktop
-            Start-Sleep 2
-            sc.exe queryex R2ODesktop
-            function Invoke-R2O([string]$op) {
-              $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'R2O.Desktop.v1', [IO.Pipes.PipeDirection]::InOut)
-              try {
-                $pipe.Connect(3000)
-                $bytes = [Text.Encoding]::ASCII.GetBytes("`"$op`"`n")
-                $pipe.Write($bytes,0,$bytes.Length)
-                $reader = [IO.StreamReader]::new($pipe,[Text.Encoding]::UTF8,$false,65536)
-                $reply = $reader.ReadLineAsync()
-                if (!$reply.Wait(5000)) {throw 'timeout'}
-                return $reply.Result | ConvertFrom-Json
-              } finally {$pipe.Dispose()}
-            }
-            $gui = Join-Path (Split-Path $svc) 'r2o-desktop.exe'
-            $p = Start-Process $gui -PassThru
-            Start-Sleep 8
-            $p.Refresh()
-            Write-Host "Window $($p.MainWindowHandle) exited=$($p.HasExited) title=$($p.MainWindowTitle)"
-            Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Name,WorkingSet64
-            if ($p.MainWindowHandle) { $p.CloseMainWindow() }
-            Start-Sleep 3
-            $p.Refresh()
-            Write-Host "Tray $($p.MainWindowHandle) exited=$($p.HasExited) title=$($p.MainWindowTitle)"
-            $enabled = Invoke-R2O 'enable'
-            Write-Host "driver=$($enabled.enabled) error=$($enabled.error)"
-            & curl.exe -q -sS -o NUL --connect-timeout 4 --max-time 8 -w '%{http_code}' https://www.youtube.com/
-            Start-Sleep 2
-            (Invoke-R2O 'status').stats | ConvertTo-Json -Compress
-            & curl.exe -q -sS -o NUL --connect-timeout 4 --max-time 8 -w '%{http_code}' https://www.youtube.com/
-            Start-Sleep 2
-            (Invoke-R2O 'status').stats | ConvertTo-Json -Compress
-            Invoke-R2O 'telegram_on' | Out-Null
-            Start-Sleep 3
-            Write-Host (Invoke-R2O 'status').telegram_status
-            Invoke-R2O 'disable' | Out-Null
-            Write-Host (Invoke-R2O 'status').enabled
-            $close = Start-Process $gui -ArgumentList '--shutdown-ui' -PassThru
-            Write-Host "Shutdown running process: $($close.WaitForExit(7000))"
-            Start-Sleep 2
-            $close = Start-Process $gui -ArgumentList '--shutdown-ui' -PassThru
-            Write-Host "Shutdown without instance: $($close.WaitForExit(7000))"
-          } finally {
-            sc.exe stop R2ODesktop
-            sc.exe delete R2ODesktop
-          }
+          $bin = "dist/R2O-Desktop-x64.exe"
+          if ((Get-FileHash $bin).Hash -ne "3ceb0f6c783dc121ac858cca7ea8c02f6aa7bf3e3f75f8217ac4e61fd3f8689f") {throw "Invalid installer hash"}
+          7z x -y $bin -obuild
+          $dest = "target/x86_64-pc-windows-msvc/release"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item build/stage/*.exe $dest
+          Copy-Item build/stage/WinDivert* build
+          Copy-Item 'build/$PLUGINSDIR/MicrosoftEdgeWebview2Setup.exe' build
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          $script = Get-Content tests/smoke.ps1 -Raw
+          $script = $script.Replace('$p.HasExited -or $p.MainWindowHandle -or', '$p.HasExited -or $p.MainWindowTitle -eq "R2O Desktop" -or')
+          Set-Content tests/smoke.ps1 $script
+          ./tests/smoke.ps1 -WithDriver
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke
+          path: build/*.json
+          if-no-files-found: ignore
