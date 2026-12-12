@@ -82,18 +82,70 @@ fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
             .find(|r| r.id.starts_with("plan:"));
     if let Some(plan) = plan {
         v.action(plan.id.as_str());
+        let d = v.ui.global::<D>();
+        assert!(!d.get_inspector().is_empty());
+        assert!(d.get_plans().iter().any(|p| p.id == d.get_plan_key()));
+        let total = d.get_targets().row_count();
+        assert!(total > 0);
+        let first = d.get_targets().row_data(0).unwrap();
+        snapshot(&v, &dir, "plans")?;
+        d.set_light(false);
+        snapshot(&v, &dir, "box-dark")?;
+        d.set_proof_key(first.id.clone());
+        snapshot(&v, &dir, "target-dark")?;
+        d.set_box_query(first.host.clone());
+        v.filter_targets();
+        let d = v.ui.global::<D>();
+        assert!(d.get_targets().iter().any(|r| r.id == first.id));
+        d.set_box_query("missing.invalid.invalid".into());
+        v.filter_targets();
+        assert_eq!(v.ui.global::<D>().get_targets().row_count(), 0);
+        assert!(v.key(KeyCode::Escape, false));
+        assert!(v.ui.global::<D>().get_inspector().is_empty());
+        v.action("tab:2");
+        snapshot(&v, &dir, "boxes-dark")?;
+        let d = v.ui.global::<D>();
+        let card = d.get_rows().iter().find(|r| r.box_row).unwrap();
+        v.action(&card.id);
+        let d = v.ui.global::<D>();
+        assert_eq!(d.get_targets().row_count(), total);
+        assert!(d.get_plan_key().is_empty());
+        snapshot(&v, &dir, "box-folded")?;
+        v.action("back");
+        v.action("tab:6");
+        let d = v.ui.global::<D>();
+        let group = d
+            .get_rows()
+            .iter()
+            .find(|r| r.id.starts_with("fold:targets:"))
+            .unwrap();
+        v.action(&group.id);
         assert!(
             v.ui.global::<D>()
                 .get_rows()
                 .iter()
                 .any(|r| r.id.starts_with("binding:"))
         );
-        let shot = v.ui.window().take_snapshot()?;
-        let file = std::fs::File::create_new(dir.join("plans.png"))?;
-        let mut out = png::Encoder::new(std::io::BufWriter::new(file), shot.width(), shot.height());
-        out.set_color(png::ColorType::Rgba);
-        out.set_depth(png::BitDepth::Eight);
-        out.write_header()?.write_image_data(shot.as_bytes())?;
+        snapshot(&v, &dir, "bindings")?;
+        v.action("tab:5");
+        let d = v.ui.global::<D>();
+        if let Some(row) = d
+            .get_rows()
+            .iter()
+            .find(|r| r.id.starts_with("fold:history:"))
+        {
+            v.action(&row.id);
+            snapshot(&v, &dir, "experience")?;
+        }
+        let d = v.ui.global::<D>();
+        serde_json::to_writer_pretty(
+            std::fs::File::create_new(dir.join("catalog.json"))?,
+            &serde_json::json!({
+                "targets":total,"first":first.host.as_str(),"wins":first.wins.as_str(),"evidence":first.evidence.as_str(),"protocol":first.protocol.as_str(),
+                "history":d.get_rows().iter().filter(|r|r.id.starts_with("fold:history:")).count(),
+                "rejection":d.get_rows().iter().any(|r|r.label=="Последний отказ")
+            }),
+        )?;
     }
     v.action("palette");
     assert!(v.ui.global::<D>().get_commands().row_count() >= 10);
@@ -119,5 +171,15 @@ fn capture(mut v: View, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
     assert!(v.ui.global::<D>().get_dialog().is_empty());
     v.ui.hide()?;
     serde_json::to_writer_pretty(std::fs::File::create_new(dir.join("report.json"))?, &report)?;
+    Ok(())
+}
+
+fn snapshot(v: &View, dir: &std::path::Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let shot = v.ui.window().take_snapshot()?;
+    let file = std::fs::File::create_new(dir.join(format!("{name}.png")))?;
+    let mut out = png::Encoder::new(std::io::BufWriter::new(file), shot.width(), shot.height());
+    out.set_color(png::ColorType::Rgba);
+    out.set_depth(png::BitDepth::Eight);
+    out.write_header()?.write_image_data(shot.as_bytes())?;
     Ok(())
 }

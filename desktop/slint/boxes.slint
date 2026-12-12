@@ -1,0 +1,251 @@
+// Сводка и раскрытая коробка. Подписи и порядок колонок взяты из панели R2O 4ec4003.
+import { D, Item, BoxInfo, PlanInfo, Proof, Heading, Label, Mono, Glyph, Card, Field, Btn, Line } from "base.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+component Arrow inherits Path {
+    in property <bool> opened;
+    width: 11px; height: 9px; stroke-width: 1.4px;
+    stroke: opened ? D.amber : D.dim; viewbox-width: 12; viewbox-height: 10;
+    private property <float> edge: opened ? 7 : 3;
+    animate edge {duration: D.fast;}
+    MoveTo {x: 1; y: root.edge;}
+    LineTo {x: 6; y: 10 - root.edge;}
+    LineTo {x: 11; y: root.edge;}
+}
+component Tag inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: D.sub;
+    preferred-width: caption.preferred-width + 15px;
+    preferred-height: 23px;
+    border-width: 1px; border-radius: 5px;
+    background: ink.transparentize(0.94);
+    border-color: ink.transparentize(0.78);
+    caption := Mono { text: root.text; width: parent.width - 6px; color: root.ink; horizontal-alignment: center; font-size: 10px; }
+}
+
+component BoxHeader inherits Rectangle {
+    in property <BoxInfo> data;
+    in property <bool> opened;
+    private property <bool> narrow: self.width < 805px;
+    private property <int> shown: min(data.tags.length, opened && !narrow ? 12 : 2);
+    private property <int> columns: root.width > 850px && root.shown > 2 ? 2 : 1;
+    private property <length> meta-width: columns * (narrow ? 186px : 191px);
+    height: max(86px, 42px + ceil(shown / columns) * 26px);
+    border-radius: 10px;
+    background: hit.has-hover ? D.hover : root.opened ? (D.light ? #f5f8f9 : #161d22) : D.surface;
+    animate background { duration: D.fast; }
+    Rectangle {
+        width: 35px; height: 35px; x: 14px; border-radius: 9px; border-width: 1px;
+        background: D.amber.transparentize(0.91); border-color: D.amber.transparentize(0.67);
+        Glyph { width: 19px; height: 19px; ink: D.amber; source: @image-url("assets/boxes.svg"); }
+    }
+    Rectangle {
+        x: 62px; width: tags.x - self.x - 12px; height: 62px;
+        Heading { x: 0px; y: parent.width < 305px ? 0px : 6px; text: root.data.title; font-size: 15px; height: 22px; }
+        Label { x: parent.width < 305px ? 0px : 103px; y: parent.width < 305px ? 21px : 6px; text: root.data.code; height: 21px; width: parent.width - self.x; font-size: 12px; color: D.dim; }
+        Label { x: 0px; y: parent.width < 305px ? 41px : 31px; text: root.data.signal; height: 21px; width: parent.width; color: D.sub; font-size: parent.width < 305px ? 11px : 13px; }
+    }
+    tags := Rectangle {
+        width: root.meta-width; x: parent.width - self.width - 124px;
+        height: ceil(root.shown / root.columns) * 26px + 22px;
+        for i in root.shown: Tag {
+            text: root.data.tags[i]; width: min(self.preferred-width, (parent.width / root.columns) - 3px);
+            x: parent.width - self.width - mod(i, root.columns) * parent.width / root.columns;
+            y: floor(i / root.columns) * 26px; height: 22px;
+        }
+        Label { text: (root.data.tags.length > root.shown ? "+ " + (root.data.tags.length - root.shown) + "   ·   " : "") + root.data.when; width: parent.width;
+            horizontal-alignment: right; y: parent.height - 21px; height: 21px; font-size: 12px; color: D.dim; }
+    }
+    Rectangle {
+        x: parent.width - 112px; width: 85px; height: 46px;
+        Label { y: 1px; width: parent.width; text: root.data.count; height: 22px; font-weight: 800; font-size: 13px; }
+        Label { y: 24px; width: parent.width; text: root.data.plans; height: 21px; font-size: 12px; color: D.sub; }
+    }
+    Arrow {x: parent.width - 26px; opened: root.opened;}
+    accessible-role: button;
+    accessible-label: (opened ? "Свернуть " : "Открыть ") + data.title + " · " + data.count;
+    accessible-action-default => { D.action(root.opened ? "back" : "box:" + root.data.id); }
+    hit := TouchArea {mouse-cursor: pointer; clicked => { D.action(root.opened ? "back" : "box:" + root.data.id); }}
+}
+export component CatalogLine inherits Rectangle {
+    in property <Item> data;
+    private property <BoxInfo> info: data.box-row ? D.box-list[data.mark] : { };
+    height: data.box-row ? max(86px,42px + min(2,info.tags.length) * 26px) + 7px :
+        data.header ? 50px : data.note != "" ? 67px : 44px;
+    if root.data.box-row: Card {
+        y: 0px; height: parent.height - 7px; border-radius: 10px;
+        BoxHeader { data: root.info; width: parent.width - 2px; height: parent.height - 2px; }
+    }
+    if !root.data.box-row: Line {data: root.data; clicked => {D.action(root.data.id);}}
+}
+
+component PlanTile inherits Rectangle {
+    in property <PlanInfo> data;
+    callback reveal(length,length);
+    init => {if self.active {delay.start();}}
+    changed active => {if self.active {delay.restart();}}
+    delay := Timer {
+        interval: D.motion ? 224ms : 1ms; running: false;
+        triggered => {
+            self.stop();
+            if root.active { root.reveal(root.y,root.height); }
+        }
+    }
+    private property <bool> active: data.id == D.plan-key;
+    private property <bool> narrow: self.width < 268px;
+    private property <length> head-height: narrow ? 68px : 60px;
+    private property <length> extra: active ? body.preferred-height + 2px : 0px;
+    height: head-height + extra; clip: true;
+    animate extra { duration: D.motion ? 205ms : 0ms; easing: ease-out; }
+    border-radius: 9px; border-width: 1px;
+    border-color: active ? D.amber.transparentize(0.57) : D.line;
+    background: D.surface;
+    Rectangle {
+        y: 1px; height: root.head-height - 2px; width: parent.width - 2px; border-radius: 8px;
+        background: area.has-hover ? D.hover : D.light ? #f0f5f6 : #171d21;
+        animate background { duration: D.fast; }
+        proto := Tag {x: 8px; width: self.preferred-width; height: 20px; y: root.narrow ? 5px : (parent.height - self.height)/2; text: root.data.protocol; }
+        Label {
+            x: root.narrow ? 9px : proto.x + proto.width + 7px; y: root.narrow ? 25px : 3px;
+            width: (root.narrow ? parent.width - 6px : wins.x - 4px) - self.x;
+            height: root.narrow ? 41px : parent.height - 6px; font-size: 12px; font-weight: 700;
+            color: D.sub; wrap: word-wrap; text: root.data.title;
+        }
+        wins := Mono { x: parent.width - self.width - 25px; y: root.narrow ? 4px : (parent.height - self.height)/2; height: 21px;
+            text: root.data.wins; font-size: 10px; }
+        Arrow { x: parent.width - 19px; y: root.narrow ? 10px : (parent.height - self.height)/2; opened: root.active; }
+        accessible-role: button; accessible-label: root.data.title;
+        accessible-action-default => { D.plan-key = root.active ? "" : root.data.id; }
+        area := TouchArea {mouse-cursor: pointer; clicked => {D.plan-key = root.active ? "" : root.data.id;}}
+    }
+    body := VerticalLayout {
+        x: 1px; width: parent.width - 2px; y: root.head-height; height: self.preferred-height; spacing: 6px;
+        Rectangle {height: 1px; background: D.line;}
+        VerticalLayout {padding-left: 11px; padding-right: 11px; padding-top: 5px; padding-bottom: 5px; spacing: 6px;
+            Label {text: "Как работает план"; font-size: 13px; font-weight: 800;}
+            Label {text: root.data.explanation; font-size: 13px; color: D.sub; wrap: word-wrap; overflow: clip; }
+            Label {text: root.data.proof; color: D.ok; font-size: 12px; wrap: word-wrap; }
+        }
+        Rectangle {
+            background: D.bg;
+            height: program.preferred-height + 22px;
+            program := Mono {width: parent.width - 20px; font-size: 11px; text: root.data.source; color: D.sub; wrap: word-wrap; overflow: clip;}
+            TouchArea {mouse-cursor: pointer; clicked => {D.action("copy-plan:" + root.data.id);}}
+        }
+    }
+}
+
+// На узком экране протокол переносится под имя цели. В таблице остаются
+// доказательство, число успехов и время подтверждения.
+component TargetLine inherits Rectangle {
+    in property <Proof> data;
+    in property <bool> header;
+    private property <bool> narrow: self.width < 545px;
+    private property <bool> tiny: self.width < 468px;
+    private property <bool> active: !header && data.id != "" && D.proof-key == data.id;
+    private property <length> top: header ? 30px : narrow ? 69px : 49px;
+    private property <length> level: narrow ? self.width * 0.39 : self.width * 0.53;
+    private property <length> wins: self.width - (tiny ? 111px : 142px);
+    private property <length> when: self.width - (tiny ? 72px : 93px);
+    height: top + (active ? tail.preferred-height + 5px : 0px);
+    background: header ? transparent : hit.has-hover || active ? D.hover :
+        data.plan == D.plan-key ? D.amber.transparentize(0.95) : transparent;
+    animate background {duration: D.fast;}
+    Rectangle { y: parent.height - 1px; height: 1px; background: D.line; }
+    Rectangle {
+        y: 0px; height: root.top;
+        Label { x: 6px; width: (root.narrow ? root.level : parent.width * 0.31) - 13px;
+            y: root.header ? 0px : 2px; height: root.header ? parent.height : root.narrow ? 32px : parent.height - 4px;
+            font-size: root.header ? 11px : 12px; font-weight: 700;
+            color: root.header ? D.sub : D.ink; wrap: word-wrap;
+            text: root.header ? (root.narrow ? "Цель и протокол" : "Цель") : root.data.host; }
+        if !root.narrow && root.header: Label {x: parent.width * 0.31; text: "Протокол"; color: D.sub; font-size: 11px; font-weight: 700;}
+        if !root.header: Mono {
+            x: root.narrow ? 6px : parent.width * 0.31; width: root.level - self.x - 6px;
+            y: root.narrow ? 33px : 0px; height: root.narrow ? 35px : parent.height;
+            text: root.data.protocol; color: D.sub; wrap: word-wrap; font-size: root.narrow ? 9px : 10px;
+        }
+        if root.header: Label {x: root.level; width: root.wins - self.x; text: root.tiny ? "Итог" : "Доказательство"; color: D.sub; font-size: 11px; font-weight: 700;}
+        if !root.header: Rectangle {
+            x: root.level; width: min(root.wins - self.x - 3px, badge.preferred-width + 12px); height: max(23px,badge.preferred-height + 8px);
+            background: D.tone(root.data.tone).transparentize(0.92); border-color: D.tone(root.data.tone).transparentize(0.68);
+            border-width: 1px; border-radius: 5px;
+            badge := Mono { width: parent.width - 6px; text: root.data.evidence; horizontal-alignment: center;
+                font-size: root.tiny ? 9px : 10px; wrap: word-wrap; color: D.tone(root.data.tone); }
+        }
+        Label { x: root.wins; width: root.when - self.x; font-size: root.tiny ? 10px : 11px; horizontal-alignment: center;
+            text: root.header ? "Успехи" : root.data.wins; color: root.header ? D.sub : D.ink; font-weight: 700; }
+        Label { x: root.when; width: parent.width - self.x - 1px; horizontal-alignment: center;
+            text: root.header ? (root.tiny ? "Когда" : "Подтверждено") : root.data.when; wrap: word-wrap;
+            font-size: root.tiny ? 10px : 11px; color: root.header ? D.sub : D.dim; font-weight: root.header ? 700 : 500; }
+        hit := TouchArea {enabled: !root.header; mouse-cursor: pointer; clicked => {
+            D.proof-key = root.active ? "" : root.data.id;
+        }}
+    }
+    tail := VerticalLayout {
+        visible: root.active; y: root.top; x: 6px; width: parent.width - 12px; height: self.preferred-height;
+        spacing: 5px; padding-bottom: 5px;
+        Label {text: root.data.host; wrap: word-wrap; overflow: clip; font-size: 12px; font-weight: 700;}
+        Label {text: root.data.note; wrap: word-wrap; overflow: clip; font-size: 12px; color: D.sub;}
+        Mono {text: root.data.details; wrap: word-wrap; overflow: clip; font-size: 10px;}
+        HorizontalLayout { height: 30px; spacing: 8px; alignment: start;
+            Btn {text: "Показать план"; size: 12px; clicked => {D.plan-key = root.data.plan;}}
+            Btn {text: "Скопировать"; size: 12px; clicked => {D.action(root.data.id);}}
+        }
+    }
+}
+
+export component BoxInspector inherits Card {
+    border-radius: 11px;
+    private property <length> pad: self.width < 800px ? 9px : 16px;
+    private property <length> left: max(217px, (self.width - 3 * pad) * 0.31);
+    private property <length> right: left + 2 * pad;
+    private property <bool> entering;
+    init => {self.entering = D.motion; }
+    entrance := Timer {running: root.entering; interval: 16ms; triggered => {root.entering = false;}}
+    summary := BoxHeader {x: 1px; y: 1px; width: parent.width - 2px; opened: true; data: D.box-info;}
+    Rectangle {y: summary.height; height: 1px; background: D.line;}
+    Rectangle {
+        x: 0px; y: summary.height + (root.entering ? 13px : 1px); height: parent.height - summary.height - 3px;
+        animate y {duration: D.motion && !root.entering ? 220ms : 0ms; easing: ease-out;}
+        clip: true;
+        aside := ScrollView {
+            x: root.pad; width: root.left; height: parent.height - 6px; content-width: self.visible-width;
+            VerticalLayout { y: 0px; width: aside.visible-width; height: self.preferred-height; alignment: start; padding-right: 6px; padding-top: 15px; padding-bottom: 20px; spacing: 10px;
+                Mono { text: D.box-info.dates; font-size: 10px; wrap: word-wrap; overflow: clip; }
+                Heading { text: "Поведение"; font-size: 14px; }
+                Label { text: D.box-info.behavior; color: D.sub; font-size: 13px; wrap: word-wrap; overflow: clip; }
+                Heading { text: "Планы"; font-size: 14px; }
+                for p in D.plans: PlanTile {
+                    data: p;
+                    reveal(top, size) => {
+                        if (top + aside.content-y < 0px || top + size + aside.content-y > aside.visible-height) {
+                            aside.content-y = min(0px, max(aside.visible-height - aside.content-height, 3px - top));
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            x: root.right; width: parent.width - self.x - root.pad;
+            Heading { x: 5px; y: 11px; height: 33px; width: parent.width * 0.43; text: D.target-count; font-size: parent.width < 465px ? 12px : 14px; }
+            Field {
+                x: parent.width - self.width - 1px; y: 10px; width: min(247px, parent.width * 0.52); height: 33px;
+                inset: 33px; value <=> D.box-query; hint: "Найти цель или IP";
+                private property <bool> take: D.focus-query;
+                changed take => {self.focus();}
+                edited => {D.proof-key = ""; D.filter-targets();}
+                if D.box-query != "": Btn {width: 27px; height: 27px; x: parent.width - 30px; flat: true; glyph: @image-url("assets/close.svg");
+                    clicked => {D.box-query = ""; D.proof-key = ""; D.filter-targets();}}
+            }
+            TargetLine {y: 50px; header: true;}
+            if D.targets.length == 0: Label { y: 91px; height: 30px; color: D.dim; text: "Целей по запросу нет"; }
+            ListView {
+                y: 80px; height: parent.height - self.y - 5px;
+                private property <string> q: D.box-query;
+                changed q => {self.content-y = 0px;}
+                for r in D.targets: TargetLine {data: r; width: parent.width;}
+            }
+        }
+    }
+}

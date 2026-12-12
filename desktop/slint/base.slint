@@ -6,12 +6,37 @@ import "assets/unbounded-600.ttf";
 import "assets/plexmono-400.ttf";
 import "assets/plexmono-semibold-600.ttf";
 
+export struct BoxInfo {
+    id: string, title: string, code: string, signal: string, behavior: string,
+    count: string, plans: string, when: string, dates: string, tags: [string],
+}
+export struct PlanInfo {
+    id: string, protocol: string, title: string, wins: string, explanation: string,
+    proof: string, source: string,
+}
+export struct Proof {
+    index: int,
+    id: string, plan: string, host: string, protocol: string, evidence: string,
+    tone: int, wins: string, when: string, note: string, details: string,
+}
 export struct Item {
+    box-row: bool,
     id: string, label: string, value: string, note: string, tone: int, depth: int,
     opened: bool, step: int, mark: int, toggle: bool, checked: bool, disabled: bool, header: bool,
 }
 export struct Metric { label: string, value: string, tone: int, id: string }
 export global D {
+    in-out property <[BoxInfo]> box-list;
+    in-out property <BoxInfo> box-info;
+    in-out property <[PlanInfo]> plans;
+    in-out property <[Proof]> targets;
+    in-out property <[Proof]> all-targets;
+    callback filter-targets();
+    in-out property <string> inspector;
+    in-out property <string> box-query;
+    in-out property <string> plan-key;
+    in-out property <string> proof-key;
+    in-out property <string> target-count;
     in-out property <bool> light;
     in-out property <bool> compact;
     in-out property <bool> diagram: true;
@@ -190,6 +215,7 @@ export component Switch inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> value <=> edit.text;
     in property <string> hint;
+    in property <length> inset;
     callback edited;
     callback submit;
     forward-focus: edit;
@@ -198,7 +224,7 @@ export component Field inherits Rectangle {
     Glyph { source: @image-url("assets/search.svg"); x: 11px; width: 16px; height: 16px; ink: D.dim; }
     if root.value == "": Label { x: 36px; width: parent.width - 44px; text: root.hint; color: D.dim; font-size: 13px; }
     edit := TextInput {
-        x: 36px; width: parent.width - 44px; height: 100%; color: D.ink; font-family: "R2W Sans";
+        x: 36px; width: parent.width - 44px - root.inset; height: 100%; color: D.ink; font-family: "R2W Sans";
         font-size: 14px; single-line: true; vertical-alignment: center; selection-background-color: D.acc;
         selection-foreground-color: D.bg;
         edited => {root.edited();} accepted => {root.submit();}

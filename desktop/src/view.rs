@@ -182,6 +182,7 @@ impl View {
         let same_revision =
             snapshot.catalog_revision == self.index.revision && snapshot.network == prev.network;
         if let Some(i) = index {
+            self.ui.global::<D>().set_proof_key("".into());
             self.index = i
         } else {
             snapshot.catalog = std::mem::take(&mut prev.catalog);
@@ -219,6 +220,7 @@ impl View {
         }
         self.dismiss();
         let d = self.ui.global::<D>();
+        self.close_box();
         d.set_page(page);
         d.set_query("".into());
         d.set_filter(0);
@@ -429,9 +431,29 @@ impl View {
         }
         self.dismiss();
     }
+    pub fn filter_targets(&self) {
+        screen::filter_targets(&self.ui.global::<D>(), &self.index);
+    }
+    fn close_box(&self) {
+        let d = self.ui.global::<D>();
+        d.set_inspector("".into());
+        d.set_box_query("".into());
+        d.set_proof_key("".into());
+        d.set_plan_key("".into());
+        d.set_targets(Default::default());
+        d.set_all_targets(Default::default());
+        d.set_plans(Default::default());
+    }
     pub fn key(&mut self, key: KeyCode, ctrl: bool) -> bool {
         let d = self.ui.global::<D>();
         match key {
+            KeyCode::Escape
+                if !d.get_palette()
+                    && d.get_dialog().is_empty()
+                    && !d.get_inspector().is_empty() =>
+            {
+                self.close_box()
+            }
             KeyCode::Escape => self.dismiss(),
             KeyCode::KeyK if ctrl => self.action("palette"),
             KeyCode::ArrowDown | KeyCode::ArrowUp if d.get_palette() => {
@@ -461,18 +483,54 @@ impl View {
                     self.navigate(page)
                 }
             }
-            "plan" => {
-                if let Some((key, _)) = arg.split_once(':') {
-                    self.open.insert(key.into());
-                    self.open.insert(arg.into());
-                    d.set_filter(2);
-                    d.set_query(key.into());
+            "tab" => {
+                if let Ok(tab) = arg.parse::<i32>() {
+                    if d.get_page() != 2 {
+                        self.navigate(2)
+                    }
+                    self.ui.global::<D>().set_filter(tab);
                     self.render()
                 }
             }
+            "back" => self.close_box(),
+            "box" | "plan" | "focus" => {
+                if cmd == "focus" {
+                    self.navigate(2);
+                }
+                self.close_box();
+                let d = self.ui.global::<D>();
+                let mut fields = arg.splitn(3, ':');
+                let key = fields.next().unwrap_or_default();
+                if let Some(plan) = fields.next() {
+                    d.set_plan_key(plan.into());
+                    if cmd == "focus" {
+                        d.set_filter(2);
+                        d.set_box_query(fields.next().unwrap_or_default().into());
+                    }
+                }
+                if cmd == "box" {
+                    d.set_box_query(d.get_query());
+                }
+                d.set_inspector(key.into());
+                self.render()
+            }
             "lookup" => {
                 self.navigate(2);
-                self.ui.global::<D>().set_query(arg.into());
+                let d = self.ui.global::<D>();
+                d.set_query(arg.into());
+                if let Some((i, _)) = self
+                    .snapshot
+                    .catalog
+                    .iter()
+                    .enumerate()
+                    .find(|(_, b)| b.target.host == arg)
+                {
+                    let entry = &self.index.search[i];
+                    d.set_filter(2);
+                    d.set_box_query(arg.into());
+                    d.set_inspector(entry.group.as_str().into());
+                    d.set_plan_key(entry.plan_id.as_str().into());
+                }
                 self.render()
             }
             "fold" => {
@@ -480,6 +538,11 @@ impl View {
                     self.open.insert(arg.to_owned());
                 }
                 self.render()
+            }
+            "copy-plan" => {
+                if let Some(p) = d.get_plans().iter().find(|p| p.id == arg) {
+                    self.copy(p.source.to_string());
+                }
             }
             "binding" => {
                 if let Some(b) = arg.parse::<usize>().ok().and_then(|i| s.catalog.get(i)) {

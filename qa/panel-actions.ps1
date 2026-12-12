@@ -17,6 +17,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class SlintActions {
     [DllImport("user32.dll")]public static extern bool PostMessageW(IntPtr w,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")]public static extern bool PrintWindow(IntPtr w,IntPtr dc,uint flags);
     [DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr w);
     [DllImport("user32.dll")]public static extern bool GetClientRect(IntPtr w,[Out] int[] r);
 }
@@ -35,6 +36,33 @@ function Invoke-PanelClick([int]$X,[int]$Y) {
         if (![SlintActions]::PostMessageW($h,$m,[int]($m -eq 513),$p)) {throw 'Не удалось нажать кнопку'}
     }
     Start-Sleep -Milliseconds 380
+}
+function Save-PanelRegion([string]$Name,[int]$Left,[int]$Top,[int]$Width,[int]$Height) {
+    $app.Refresh()
+    $h=$app.MainWindowHandle
+    $k=[SlintActions]::GetDpiForWindow($h)/96.0
+    $frame=[System.Drawing.Bitmap]::new([int](1180*$k),[int](780*$k))
+    try {
+        $graphics=[System.Drawing.Graphics]::FromImage($frame)
+        $dc=$graphics.GetHdc()
+        try {
+            if (![SlintActions]::PrintWindow($h,$dc,3)) {throw 'Не удалось прочитать окно R2W'}
+        } finally {
+            $graphics.ReleaseHdc($dc)
+            $graphics.Dispose()
+        }
+        $frame.Save("$dir\$Name.png",[System.Drawing.Imaging.ImageFormat]::Png)
+        $rect=[System.Drawing.Rectangle]::new([int]($Left*$k),[int]($Top*$k),[int]($Width*$k),[int]($Height*$k))
+        $sample=$frame.Clone($rect,$frame.PixelFormat)
+        $buffer=[IO.MemoryStream]::new()
+        try {
+            $sample.Save($buffer,[System.Drawing.Imaging.ImageFormat]::Png)
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($buffer.ToArray()))
+        } finally {
+            $buffer.Dispose()
+            $sample.Dispose()
+        }
+    } finally { $frame.Dispose() }
 }
 function Start-PanelWindow {
     $p=Start-Process $exe -WorkingDirectory $dir.FullName -WindowStyle Hidden -PassThru -RedirectStandardError "$dir\panel.err"
@@ -56,6 +84,23 @@ function Stop-PanelWindow {
 foreach ($first in $true,$false) {
     $app=Start-PanelWindow
     try {
+        if ($first) {
+            # Проверяем изменения в независимых областях под строками нажатия.
+            Invoke-PanelClick 98 239
+            Invoke-PanelClick 533 181
+            $closed=Save-PanelRegion boxes 580 220 475 290
+            Invoke-PanelClick 435 427
+            $opened=Save-PanelRegion box 580 220 475 290
+            if ($closed -eq $opened) {throw 'Не открылась коробка'}
+            $left=Save-PanelRegion initial 280 450 227 155
+            Invoke-PanelClick 387 361
+            if ($left -eq (Save-PanelRegion plan 280 450 227 155)) {throw 'Нет описания плана'}
+            $right=Save-PanelRegion table 580 335 475 104
+            Invoke-PanelClick 665 292
+            if ($right -eq (Save-PanelRegion target 580 335 475 104)) {throw 'Не раскрылась цель'}
+            Invoke-PanelClick 377 141
+            if ($closed -ne (Save-PanelRegion back 580 220 475 290)) {throw 'Не восстановилась вкладка коробок'}
+        }
         Invoke-PanelClick 1128 39
         if (!(Get-Content $settings -Raw | ConvertFrom-Json).light) {throw 'Светлая тема'}
         Invoke-PanelClick 98 321
@@ -73,4 +118,4 @@ foreach ($first in $true,$false) {
         if (Get-Process R2W-Engine -ErrorAction SilentlyContinue) {throw 'Неожиданный запуск движка'}
     } finally {Stop-PanelWindow}
 }
-Write-Output "Проверены настройки, каталог, Telegram и Meta в двух запусках · $dir"
+Write-Output "Проверены коробка, план, цель, настройки, каталог, Telegram и Meta в двух запусках · $dir"

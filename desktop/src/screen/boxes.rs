@@ -1,0 +1,663 @@
+//! Карточки коробок и опыт Discovery по снимку службы Windows.
+//! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O 4ec4003.
+use super::*;
+use crate::{BoxInfo, PlanInfo, Proof};
+use engine::Binding;
+use std::cmp::Reverse;
+
+pub(super) fn plan_id(t: &Target, r: Recipe) -> String {
+    format!("{}-{r:?}", proto(t.shape, t.transport))
+}
+pub(super) fn shape(t: &Target) -> String {
+    let name = match t.shape {
+        1 | 8 | 11 => "TLS 1.3",
+        2 | 9 | 12 => "TLS 1.2",
+        6 | 10 | 13 => "TLS 1.3 + ECH",
+        3 => "QUIC",
+        5 => "Голос",
+        7 => "HTTP",
+        254 => "TLS 1.3 GREASE",
+        _ if t.transport == 17 => "UDP",
+        _ => "TCP",
+    };
+    let suffix = match (t.shape, t.profile) {
+        (8..=10, _) | (1 | 2 | 6, 1) => " без TCP-меток",
+        (11..=13, _) | (1 | 2 | 6, 2) => " с TCP-метками",
+        _ => "",
+    };
+    format!("{name}{suffix}")
+}
+pub(super) fn evidence(b: &Binding) -> (&'static str, i32) {
+    if b.target.shape == 5 {
+        ("RTP в обе стороны", 3)
+    } else if matches!(b.evidence, Evidence::Application) {
+        ("обмен прошёл", 3)
+    } else {
+        ("сервер ответил", 2)
+    }
+}
+fn how(r: Recipe) -> &'static str {
+    match r {
+        Recipe::Direct => "Движок оставляет запрос без изменений и наблюдает за ответом сервера.",
+        Recipe::Header => {
+            "Движок отделяет первый байт заголовка TLS от остальной части запроса. Обе части отправляются в исходном порядке."
+        }
+        Recipe::Middle => {
+            "Имя сервера в приветствии TLS разделено между двумя сегментами. Сервер получает части в исходном порядке."
+        }
+        Recipe::Reverse => {
+            "Граница сегментов проходит после первой буквы имени сервера. Сначала отправляется вторая часть. TCP восстанавливает исходное сообщение."
+        }
+        Recipe::QuicSplit => {
+            "Начальное сообщение QUIC делится на части. Сервер собирает из них исходное приветствие."
+        }
+        Recipe::VoiceBinding => {
+            "Перед запросом IP Discovery клиент отправляет STUN Binding. Подтверждение требует обмена RTP в обе стороны."
+        }
+    }
+}
+fn count(n: usize, names: [&str; 3]) -> String {
+    let i = match (n % 100, n % 10) {
+        (11..=14, _) => 2,
+        (_, 1) => 0,
+        (_, 2..=4) => 1,
+        _ => 2,
+    };
+    format!("{n} {}", names[i])
+}
+fn targets(n: usize) -> String {
+    count(n, ["цель", "цели", "целей"])
+}
+fn ago(now: u64, at: u64) -> String {
+    if at == 0 || at > now {
+        return "—".into();
+    }
+    let age = now - at;
+    match age {
+        0..=44 => "только что".into(),
+        45..=59 => format!("{age} с назад"),
+        60..=3599 => format!("{} мин назад", age / 60),
+        3600..=86399 => format!("{} ч назад", age / 3600),
+        _ => format!("{} дн. назад", age / 86400),
+    }
+}
+type Plans<'a> = BTreeMap<&'a str, Vec<usize>>;
+fn describe(s: &Snapshot, key: &str, number: usize, plans: &Plans<'_>, now: u64) -> BoxInfo {
+    let mut tags = BTreeSet::new();
+    let mut oldest = u64::MAX;
+    let mut latest = 0;
+    let mut total = 0;
+    let t = &s.catalog[plans.values().next().unwrap()[0]].target;
+    for &i in plans.values().flatten() {
+        let b = &s.catalog[i];
+        if b.at != 0 {
+            oldest = oldest.min(b.at)
+        }
+        latest = latest.max(b.at);
+        tags.insert(shape(&b.target));
+        if b.target.endpoint.is_ipv6() {
+            tags.insert("IPv6".into());
+        }
+        total += 1;
+    }
+    let place = if t.network.is_empty() || s.network.is_empty() {
+        "Сохранённая сеть"
+    } else if t.network == s.network {
+        "Текущая сеть"
+    } else {
+        "Другая сеть"
+    };
+    let count_text = targets(total);
+    let plans_text = count(plans.len(), ["план", "плана", "планов"]);
+    let dates = if latest == 0 {
+        "Дата подтверждения неизвестна".to_owned()
+    } else if oldest == latest {
+        format!("Подтверждено {}", time(latest))
+    } else {
+        format!("Подтверждения с {} по {}", time(oldest), time(latest))
+    };
+    BoxInfo {
+        id: key.into(),
+        title: format!("Коробка {number}").into(),
+        code: format!("{place} · интерфейс {}", t.interface).into(),
+        signal: format!("Общая коробка · {count_text} · {plans_text}").into(),
+        behavior:
+            "Общий признак сбоя не измерен. Для каждой цели показаны её план и подтверждение."
+                .into(),
+        count: count_text.into(),
+        plans: plans_text.into(),
+        when: ago(now, latest).into(),
+        dates: dates.into(),
+        tags: model(tags.into_iter().map(Into::into).collect()),
+    }
+}
+fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
+    let mut left = Vec::new();
+    let mut ids = Vec::new();
+    let mut selected = false;
+    for (&id, group) in plans {
+        let b = &s.catalog[group[0]];
+        let mut known = 0;
+        let mut successes = 0;
+        let mut confirmed = 0;
+        for &i in group {
+            let item = &index.search[i];
+            if let Some(n) = item.successes {
+                known += 1;
+                successes += usize::from(n);
+            }
+            if s.catalog[i].at != 0 {
+                confirmed += 1
+            }
+            ids.push(i)
+        }
+        let wins = if known == 0 {
+            targets(group.len())
+        } else {
+            let text = count(successes, ["успех", "успеха", "успехов"]);
+            if known == group.len() {
+                text
+            } else {
+                format!("≥ {text}")
+            }
+        };
+        let info = PlanInfo {
+            id: id.into(),
+            protocol: proto(b.target.shape, b.target.transport).into(),
+            title: explanation(b.recipe).into(),
+            wins: wins.into(),
+            explanation: how(b.recipe).into(),
+            proof: format!("Цели с подтверждением · {confirmed}").into(),
+            source: format!("# {:?}\n{}", b.recipe, b.recipe.description()).into(),
+        };
+        selected |= d.get_plan_key() == id;
+        left.push((Reverse(successes), Reverse(group.len()), info))
+    }
+    if !selected {
+        d.set_plan_key("".into())
+    }
+    left.sort_by_key(|(wins, n, _)| (*wins, *n));
+    sync(
+        d.get_plans(),
+        left.into_iter().map(|(_, _, p)| p).collect(),
+        |m| d.set_plans(m),
+    );
+    ids.sort_by_key(|&i| Reverse(s.catalog[i].at));
+    let right = ids
+        .into_iter()
+        .map(|i| {
+            let b = &s.catalog[i];
+            let t = &b.target;
+            let x = &index.search[i];
+            let (level, tone) = evidence(b);
+            Proof {
+                index: i as i32,
+                id: format!("binding:{i}").into(),
+                plan: x.plan_id.as_str().into(),
+                host: if t.host == "@discord-voice" {
+                    "Голос Discord"
+                } else {
+                    t.host.as_str()
+                }
+                .into(),
+                protocol: format!(
+                    "{} · {}",
+                    shape(t),
+                    if t.endpoint.is_ipv6() { "IPv6" } else { "IPv4" }
+                )
+                .into(),
+                evidence: level.into(),
+                tone,
+                wins: x
+                    .successes
+                    .map_or_else(|| "—".into(), |n| n.to_string().into()),
+                when: ago(now, b.at).into(),
+                note: format!(
+                    "{} · {} · {} мс · {}",
+                    explanation(b.recipe),
+                    t.endpoint,
+                    b.ms,
+                    time(b.at)
+                )
+                .into(),
+                details: format!(
+                    "{} · профиль {} · {} · {}",
+                    x.scope,
+                    t.profile,
+                    if t.prefix {
+                        "Префикс"
+                    } else {
+                        "Целиком"
+                    },
+                    if x.successes.is_some() {
+                        "Данные опыта"
+                    } else {
+                        "Нет счётчика в истории"
+                    }
+                )
+                .into(),
+            }
+        })
+        .collect();
+    d.set_all_targets(model(right));
+    filter_targets(d, index);
+}
+
+// При вводе в поиск по коробке фильтруем готовую таблицу без повторной
+// сборки планов, скрытого списка семейств и истории Discovery.
+pub fn filter_targets(d: &D, index: &Index) {
+    use slint::ModelExt;
+    let q = d.get_box_query().trim().to_lowercase();
+    let all = d.get_all_targets();
+    let total = all.row_count();
+    let rows = if q.is_empty() {
+        all
+    } else {
+        let visible: Vec<_> = index.search.iter().map(|x| x.text.contains(&q)).collect();
+        ModelRc::new(all.filter(move |r| visible.get(r.index as usize) == Some(&true)))
+    };
+    d.set_target_count(
+        if total == rows.row_count() {
+            targets(total)
+        } else {
+            format!("Найдено {} из {total}", rows.row_count())
+        }
+        .into(),
+    );
+    d.set_targets(rows);
+}
+
+fn history(
+    rows: &mut Vec<Item>,
+    s: &Snapshot,
+    index: &Index,
+    open: &BTreeSet<String>,
+    matches: impl Fn(&Target, &str) -> bool,
+    query: &str,
+    protocol: &str,
+    network: bool,
+    now: u64,
+) {
+    let mut entries: Vec<_> = s
+        .experience
+        .iter()
+        .filter(|r| {
+            let t = &r.target;
+            matches(
+                t,
+                &format!(
+                    "{} {} {:?} {} {} {} {}",
+                    t.host,
+                    target(t),
+                    r.recipe,
+                    catalog::context(t),
+                    catalog::group(t),
+                    shape(t),
+                    explanation(r.recipe)
+                )
+                .to_lowercase(),
+            )
+        })
+        .collect();
+    entries.sort_by_key(|r| Reverse(r.success_at.max(r.rejected_at)));
+    rows.push(head("История подтверждений и отказов", entries.len()));
+    for r in entries {
+        let t = &r.target;
+        let scope = catalog::context(t);
+        let held = r.suspended(now);
+        let label = if held {
+            "Есть отказ"
+        } else if r.successes > 0 {
+            "Подтверждён"
+        } else {
+            "Нет подтверждения"
+        };
+        let key = format!("history:{scope}:{}:{}:{:?}", t.host, t.endpoint, r.recipe);
+        if fold(
+            rows,
+            open,
+            key,
+            &t.host,
+            format!("{label} · {} мс", r.average_ms),
+            format!(
+                "{} · {} · {} · {}",
+                explanation(r.recipe),
+                shape(t),
+                count(r.successes as usize, ["успех", "успеха", "успехов"]),
+                time(r.success_at)
+            ),
+            0,
+        ) {
+            rows.push(Item {
+                depth: 1,
+                ..row(
+                    "Последнее подтверждение",
+                    time(r.success_at),
+                    format!(
+                        "{} · {} · в среднем проб за проверку {}",
+                        t.endpoint,
+                        if t.shape == 5 {
+                            "RTP в обе стороны"
+                        } else if r.application {
+                            "Полный HTTP"
+                        } else {
+                            "Ответ протокола"
+                        },
+                        r.average_probes
+                    ),
+                    3,
+                )
+            });
+            if r.rejected_at != 0 {
+                rows.push(Item {
+                    depth: 1,
+                    ..row(
+                        "Последний отказ",
+                        time(r.rejected_at),
+                        if held {
+                            "Приоритет плана временно приостановлен"
+                        } else {
+                            "Срок приостановки истёк"
+                        },
+                        if held { 4 } else { 0 },
+                    )
+                })
+            }
+            let plan = plan_id(t, r.recipe);
+            let group = catalog::group(t);
+            let active = index
+                .search
+                .iter()
+                .any(|e| e.group == group && e.plan_id == plan);
+            let item = row(
+                explanation(r.recipe),
+                if active {
+                    "Открыть план"
+                } else {
+                    "Нет в коробке"
+                },
+                target(t),
+                1,
+            );
+            rows.push(Item {
+                depth: 1,
+                ..if active {
+                    link(item, format!("plan:{group}:{plan}"))
+                } else {
+                    item
+                }
+            });
+        }
+    }
+    if network {
+        rows.push(row(
+            "Последние замеры",
+            "",
+            "Выберите «Все сети». Для замеров служба не передаёт идентификатор сети.",
+            0,
+        ));
+        return;
+    }
+    let items: Vec<_> = index
+        .history
+        .iter()
+        .filter(|r| {
+            (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
+                && format!(
+                    "{} {} {:?} {}",
+                    r.host,
+                    r.endpoint,
+                    r.recipe,
+                    stage(&r.stage)
+                )
+                .to_lowercase()
+                .contains(query)
+        })
+        .map(flow)
+        .collect();
+    rows.push(head("Последние замеры", items.len()));
+    rows.extend(items);
+}
+
+pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec<Item> {
+    let query = d.get_query().trim().to_lowercase();
+    let protocol = d.get_protocol();
+    let network = d.get_network();
+    let matches = |t: &Target, text: &str| {
+        (!network || !s.network.is_empty() && t.network == s.network)
+            && (protocol == PROTOCOLS[0] || protocol == proto(t.shape, t.transport))
+            && text.contains(&query)
+    };
+    let mut families = BTreeMap::<&str, Vec<usize>>::new();
+    let mut boxes = BTreeMap::<&str, Plans>::new();
+    let mut n = 0;
+    for (i, (b, item)) in s.catalog.iter().zip(&index.search).enumerate() {
+        if !matches(&b.target, &item.text) {
+            continue;
+        }
+        n += 1;
+        families.entry(&item.family).or_default().push(i);
+        boxes
+            .entry(&item.group)
+            .or_default()
+            .entry(&item.plan_id)
+            .or_default()
+            .push(i);
+    }
+    d.set_details(format!("Показано {n} из {}", s.catalog.len()).into());
+    d.set_location(
+        format!(
+            "Семейства {}    ·    Коробки {}    ·    Привязки {n}    ·    Опыт {}",
+            families.len(),
+            boxes.len(),
+            s.experience.len()
+        )
+        .into(),
+    );
+    let mut rows = Vec::new();
+    let tab = d.get_filter();
+    let now = now();
+    if tab == 0 || tab == 1 {
+        rows.push(head("Семейства доменов", families.len()));
+        if families.is_empty() {
+            rows.push(row(
+                "Нет подтверждённых доменов",
+                "",
+                "Здесь появятся семейства, цели и исключения.",
+                0,
+            ))
+        }
+        for (domain, ids) in families {
+            let variants = ids
+                .iter()
+                .map(|i| explanation(s.catalog[*i].recipe))
+                .collect::<BTreeSet<_>>();
+            if fold(
+                &mut rows,
+                open,
+                format!("domain:{domain}"),
+                domain,
+                targets(ids.len()),
+                variants.into_iter().collect::<Vec<_>>().join("  ·  "),
+                0,
+            ) {
+                bindings(&mut rows, s, &ids, 1);
+            }
+        }
+    }
+    let focus = d.get_inspector();
+    if !focus.is_empty() {
+        if let Some(number) = index.groups.iter().position(|k| k == focus.as_str()) {
+            // Отбор в общем каталоге не меняет статистику самой коробки.
+            let mut plans = Plans::new();
+            for (i, item) in index
+                .search
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.group == focus.as_str())
+            {
+                plans.entry(&item.plan_id).or_default().push(i);
+            }
+            d.set_box_info(describe(s, &focus, number + 1, &plans, now));
+            details(d, s, index, &plans, now);
+        } else {
+            d.set_inspector("".into());
+            d.set_targets(Default::default());
+            d.set_all_targets(Default::default());
+            d.set_plans(Default::default());
+        }
+    }
+    if tab == 0 || tab == 2 {
+        rows.push(head("Коробки", boxes.len()));
+        if boxes.is_empty() {
+            rows.push(row(
+                if s.catalog.is_empty() {
+                    "Нет коробок"
+                } else {
+                    "Коробки и цели не найдены"
+                },
+                "",
+                if s.catalog.is_empty() {
+                    "После первого подтверждения здесь появятся планы и цели."
+                } else {
+                    "Измените запрос или фильтр."
+                },
+                0,
+            ));
+        }
+        let mut cards = Vec::new();
+        for (i, key) in index.groups.iter().enumerate() {
+            let Some(plans) = boxes.get(key.as_str()) else {
+                continue;
+            };
+            let card = describe(s, key, i + 1, plans, now);
+            rows.push(Item {
+                box_row: true,
+                mark: cards.len() as i32,
+                ..link(
+                    row(&card.title, &card.count, &card.signal, 2),
+                    format!("box:{key}"),
+                )
+            });
+            cards.push(card);
+        }
+        d.set_box_list(model(cards));
+    }
+    if tab == 0 || tab == 3 {
+        let mut items = Vec::new();
+        for r in &s.experience {
+            let t = &r.target;
+            if !matches(
+                t,
+                &format!(
+                    "{} {} {:?} {} {} {} {}",
+                    t.host,
+                    target(t),
+                    r.recipe,
+                    catalog::context(t),
+                    catalog::group(t),
+                    shape(t),
+                    explanation(r.recipe)
+                )
+                .to_lowercase(),
+            ) {
+                continue;
+            }
+            let held = r.suspended(now);
+            let text = if held {
+                "Приоритет приостановлен".to_owned()
+            } else {
+                format!("{} подтв. · {} мс", r.successes, r.average_ms)
+            };
+            let note = format!(
+                "{} · {} · пробы {} · {}",
+                explanation(r.recipe),
+                t.endpoint,
+                r.average_probes,
+                time(r.success_at)
+            );
+            items.push(link(
+                row(&t.host, text, note, if held { 4 } else { 1 }),
+                format!("lookup:{}", t.host),
+            ));
+        }
+        rows.push(head("Опыт Discovery", items.len()));
+        rows.extend(items);
+    }
+    if tab == 5 {
+        history(
+            &mut rows, s, index, open, matches, &query, &protocol, network, now,
+        )
+    }
+    if tab == 4 || tab == 6 {
+        let mut list = Vec::new();
+        for (i, key) in index.groups.iter().enumerate() {
+            let Some(plans) = boxes.get(key.as_str()) else {
+                continue;
+            };
+            for (&id, ids) in plans {
+                let b = &s.catalog[ids[0]];
+                let latest = ids.iter().map(|&j| s.catalog[j].at).max().unwrap();
+                list.push((i + 1, key, id, ids, b, latest));
+            }
+        }
+        if tab == 6 {
+            list.sort_by_key(|x| Reverse(x.5))
+        }
+        rows.push(head(
+            if tab == 4 {
+                "Планы в коробках"
+            } else {
+                "Привязки по планам"
+            },
+            list.len(),
+        ));
+        for (number, key, id, ids, b, latest) in list {
+            let note = format!(
+                "Коробка {number} · {} · последнее подтверждение {}",
+                proto(b.target.shape, b.target.transport),
+                time(latest)
+            );
+            if tab == 4 {
+                rows.push(link(
+                    row(explanation(b.recipe), targets(ids.len()), note, 2),
+                    format!("plan:{key}:{id}"),
+                ));
+            } else if fold(
+                &mut rows,
+                open,
+                format!("targets:{key}:{id}"),
+                explanation(b.recipe),
+                targets(ids.len()),
+                note,
+                0,
+            ) {
+                rows.push(Item {
+                    depth: 1,
+                    ..link(
+                        row("Открыть план", format!("Коробка {number}"), "", 1),
+                        format!("plan:{key}:{id}"),
+                    )
+                });
+                let mut ordered = ids.clone();
+                ordered.sort_by_key(|&j| Reverse(s.catalog[j].at));
+                bindings(&mut rows, s, &ordered, 1);
+            }
+        }
+        if tab == 4 {
+            rows.push(head("Доступные операции", "WinDivert"));
+            for recipe in Recipe::available() {
+                let spec = recipe.description();
+                if !format!("{recipe:?} {spec} {}", explanation(recipe))
+                    .to_lowercase()
+                    .contains(&query)
+                {
+                    continue;
+                }
+                rows.push(head(explanation(recipe), plan(recipe)));
+                rows.extend(spec.lines().map(|l| row(l, "", "", 1)));
+            }
+        }
+    }
+    rows
+}

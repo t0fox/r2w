@@ -1,5 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { D, Item, Label, Heading, Mono, Glyph, Card, Btn, Field, Line, Switch } from "base.slint";
+import { BoxInspector, CatalogLine } from "boxes.slint";
 import { Strip, Plot } from "dashboard.slint";
 
 component Services inherits Card {
@@ -105,13 +106,14 @@ component Toolbar inherits Card {
         if D.page == 2: Btn {text: "Сбросить"; danger: true; enabled: !D.busy && D.ready; clicked => {D.action("clear");}}
     }
     HorizontalLayout {x: 10px; y: 55px; height: 37px; width: parent.width - 20px; alignment: start; spacing: 4px;
-        for f[i] in D.filters: Btn { text: f; size: 12px; selected: D.filter == i; flat: true; clicked => {D.filter = i; D.filter-changed();} }
+        for f[i] in D.filters: Btn { text: f; size: root.width < 715px ? 11px : 12px; selected: D.filter == i; flat: true; clicked => {D.filter = i; D.filter-changed();} }
     }
 }
 export component Pages inherits Rectangle {
     private property <int> page: D.page;
-
-    VerticalLayout {
+    private property <bool> inspecting: D.page == 2 && D.inspector != "";
+    if root.inspecting: BoxInspector { y: 1px; height: parent.height - 12px; }
+    if !root.inspecting: VerticalLayout {
         padding: 2px; spacing: 13px;
         if D.page == 1 || D.page == 2: Card {height: 112px;
             Heading {x: 20px; y: 15px; text: D.page == 2 ? "Сводка каталога" : "Поиски и замеры";}
@@ -133,7 +135,7 @@ export component Pages inherits Rectangle {
         if D.page <= 2 || D.page == 8: ListView {
             private property <int> active: D.page * 10 + D.filter;
             changed active => { self.content-y = 0px; }
-            for row in D.rows: Line {data: row; width: parent.width; clicked => {D.action(row.id);}}
+            for row in D.rows: CatalogLine {data: row; width: parent.width;}
         }
         if D.page > 2 && D.page != 8: scroll := ScrollView {
             private property <int> active: D.page * 10 + D.filter;

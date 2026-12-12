@@ -5,6 +5,8 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::rc::Rc;
+mod boxes;
+pub use boxes::{boxes, filter_targets};
 pub const TITLES: [&str; 10] = [
     "Обзор",
     "Живые поиски",
@@ -429,6 +431,7 @@ pub fn filters(page: i32) -> &'static [&'static str] {
             "Опыт Discovery",
             "Планы",
             "История",
+            "Привязки",
         ],
         8 => &[
             "Все события",
@@ -528,41 +531,81 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
     );
     rows
 }
+pub struct Indexed {
+    pub family: String,
+    pub scope: String,
+    pub group: String,
+    pub text: String,
+    pub plan_id: String,
+    pub successes: Option<u16>,
+}
 #[derive(Default)]
 pub struct Index {
     pub revision: String,
-    pub search: Vec<(String, String, String)>,
+    pub search: Vec<Indexed>,
+    groups: Vec<String>,
     totals: [usize; 4],
     pub history: Vec<Observation>,
 }
 impl Index {
     pub fn new(s: &Snapshot) -> Self {
         let mut families = BTreeSet::new();
-        let mut boxes = BTreeSet::new();
+        let mut groups = BTreeMap::<String, (bool, std::cmp::Reverse<u64>)>::new();
         let mut plans = BTreeSet::new();
         let mut search = Vec::with_capacity(s.catalog.len());
         for b in &s.catalog {
             let t = &b.target;
             let name = engine::registrable_domain(&t.host).unwrap_or_else(|| t.host.clone());
-            let key = catalog::context(t);
+            let scope = catalog::context(t);
+            let group = catalog::group(t);
+            let plan_id = boxes::plan_id(t, b.recipe);
             families.insert(name.clone());
-            boxes.insert(key.clone());
-            plans.insert((key.clone(), plan(b.recipe)));
+            let order = (t.network != s.network, std::cmp::Reverse(b.at));
+            groups
+                .entry(group.clone())
+                .and_modify(|v| *v = (*v).min(order))
+                .or_insert(order);
+            plans.insert((group.clone(), plan_id.clone()));
             let text = format!(
-                "{name} {key} {} {} {:?} {}",
+                "{name} {scope} {group} {} {} {} {:?} {} {} {}",
                 t.host,
+                t.endpoint,
                 target(t),
                 b.recipe,
-                explanation(b.recipe)
+                explanation(b.recipe),
+                boxes::shape(t),
+                boxes::evidence(b).0
             )
             .to_lowercase();
-            search.push((name, key, text));
+            // Успехи принадлежат конкретной цели и плану. Соседние записи не суммируем.
+            let successes = s
+                .experience
+                .iter()
+                .find(|r| r.target == *t && r.recipe == b.recipe)
+                .map(|r| r.successes);
+            search.push(Indexed {
+                family: name,
+                scope,
+                group,
+                text,
+                plan_id,
+                successes,
+            });
+        }
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        groups.sort_by_key(|(_, order)| *order);
+        let groups: Vec<_> = groups.into_iter().map(|(key, _)| key).collect();
+        for r in &mut search {
+            if let Some(i) = groups.iter().position(|k| k == &r.group) {
+                r.text.push_str(&format!(" коробка {}", i + 1));
+            }
         }
         Self {
             revision: s.catalog_revision.clone(),
             history: s.outcomes.clone(),
             search,
-            totals: [families.len(), boxes.len(), plans.len(), s.catalog.len()],
+            totals: [families.len(), groups.len(), plans.len(), s.catalog.len()],
+            groups,
         }
     }
     pub fn summary(&self, d: &D) {
@@ -572,7 +615,14 @@ impl Index {
             labels
                 .iter()
                 .enumerate()
-                .map(|(i, l)| metric(l, self.totals[i], [1, 2, 5, 3][i], "page:2"))
+                .map(|(i, l)| {
+                    metric(
+                        l,
+                        self.totals[i],
+                        [1, 2, 5, 3][i],
+                        ["tab:1", "tab:2", "tab:4", "tab:6"][i],
+                    )
+                })
                 .collect(),
             |m| d.set_summary(m),
         )
@@ -628,223 +678,6 @@ fn bindings(rows: &mut Vec<Item>, s: &Snapshot, ids: &[usize], depth: i32) {
             )
         });
     }
-}
-pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec<Item> {
-    let query = d.get_query().trim().to_lowercase();
-    let protocol = d.get_protocol();
-    let matches = |t: &Target, text: &str| {
-        (!d.get_network() || t.network.is_empty() || t.network == s.network)
-            && (protocol == PROTOCOLS[0] || protocol == proto(t.shape, t.transport))
-            && text.contains(&query)
-    };
-    let mut families = BTreeMap::<&str, Vec<usize>>::new();
-    let mut boxes = BTreeMap::<&str, BTreeMap<String, Vec<usize>>>::new();
-    let mut n = 0;
-    for (i, (b, (family, key, text))) in s.catalog.iter().zip(&index.search).enumerate() {
-        if !matches(&b.target, text) {
-            continue;
-        }
-        n += 1;
-        families.entry(family).or_default().push(i);
-        boxes
-            .entry(key)
-            .or_default()
-            .entry(plan(b.recipe))
-            .or_default()
-            .push(i);
-    }
-    d.set_details(format!("Показано {n} из {}", s.catalog.len()).into());
-    d.set_location(
-        format!(
-            "Семейства {}    ·    Коробки {}    ·    Привязки {n}    ·    Опыт {}",
-            families.len(),
-            boxes.len(),
-            s.experience.len()
-        )
-        .into(),
-    );
-    let mut rows = vec![];
-    let tab = d.get_filter();
-    if tab == 0 || tab == 1 {
-        rows.push(head("Семейства доменов", families.len()));
-        if families.is_empty() {
-            rows.push(row(
-                "Нет подтверждённых доменов",
-                "",
-                "Здесь появятся семейства, цели и исключения.",
-                0,
-            ))
-        }
-        for (domain, ids) in families {
-            let variants = ids
-                .iter()
-                .map(|i| plan(s.catalog[*i].recipe))
-                .collect::<BTreeSet<_>>();
-            if fold(
-                &mut rows,
-                open,
-                format!("domain:{domain}"),
-                domain,
-                format!("Целей {}", ids.len()),
-                variants.into_iter().collect::<Vec<_>>().join("  ·  "),
-                0,
-            ) {
-                bindings(&mut rows, s, &ids, 1);
-            }
-        }
-    }
-    if tab == 0 || tab == 2 {
-        rows.push(head("Коробки", boxes.len()));
-        if boxes.is_empty() {
-            rows.push(row(
-                "Нет коробок",
-                "",
-                "Здесь появятся признаки соединения, планы и привязанные цели.",
-                0,
-            ))
-        }
-        for (&key, plans) in &boxes {
-            let t = &s.catalog[plans.values().next().unwrap()[0]].target;
-            let note = format!(
-                "{} · {} · порт {} · интерфейс {} · профиль {} · backend {} · {}",
-                proto(t.shape, t.transport),
-                if t.endpoint.is_ipv4() { "IPv4" } else { "IPv6" },
-                t.endpoint.port(),
-                t.interface,
-                t.profile,
-                t.backend,
-                if t.network == s.network {
-                    "Текущая сеть"
-                } else {
-                    "Другая сеть"
-                }
-            );
-            if !fold(
-                &mut rows,
-                open,
-                key.to_owned(),
-                key,
-                format!("Планы {}", plans.len()),
-                note,
-                0,
-            ) {
-                continue;
-            }
-            for (p, ids) in plans {
-                let b = &s.catalog[ids[0]];
-                let recipe = b.recipe.description();
-                if fold(
-                    &mut rows,
-                    open,
-                    format!("{key}:{p}"),
-                    &p,
-                    format!("Привязки {}", ids.len()),
-                    explanation(b.recipe).to_owned(),
-                    1,
-                ) {
-                    for l in recipe.lines() {
-                        rows.push(Item {
-                            depth: 2,
-                            ..row(l, "", "", 5)
-                        })
-                    }
-                    bindings(&mut rows, s, ids, 2);
-                }
-            }
-        }
-    }
-    if tab == 0 || tab == 3 {
-        let mut items = Vec::new();
-        for r in &s.experience {
-            let t = &r.target;
-            if !matches(
-                t,
-                &format!(
-                    "{} {} {:?} {}",
-                    t.host,
-                    target(t),
-                    r.recipe,
-                    catalog::context(t)
-                )
-                .to_lowercase(),
-            ) {
-                continue;
-            }
-            let age = now().saturating_sub(r.rejected_at);
-            let held = r.rejected_at > 0 && age <= 600;
-            let text = if held {
-                format!("Отказ TLS · {} мин", (600 - age).div_ceil(60))
-            } else {
-                format!("{} подтв. · {} мс", r.successes, r.average_ms)
-            };
-            let note = format!(
-                "{:?} · {} · пробы {} · {} · {}",
-                r.recipe,
-                t.endpoint,
-                r.average_probes,
-                if r.application {
-                    "HTTP"
-                } else {
-                    "Протокол"
-                },
-                time(r.success_at)
-            );
-            items.push(link(
-                row(&t.host, text, note, if held { 4 } else { 1 }),
-                format!("lookup:{}", t.host),
-            ));
-        }
-        rows.push(head("Опыт Discovery", items.len()));
-        rows.extend(items);
-    }
-    if tab == 5 {
-        let items: Vec<_> = index
-            .history
-            .iter()
-            .filter(|r| {
-                (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
-                    && format!(
-                        "{} {} {:?} {}",
-                        r.host,
-                        r.endpoint,
-                        r.recipe,
-                        stage(&r.stage)
-                    )
-                    .to_lowercase()
-                    .contains(&query)
-            })
-            .map(flow)
-            .collect();
-        rows.push(head("История замеров", items.len()));
-        rows.extend(items);
-    }
-    if tab == 4 {
-        rows.push(head("Планы в коробках", boxes.len()));
-        for (key, plans) in &boxes {
-            for (p, ids) in plans {
-                let b = &s.catalog[ids[0]];
-                rows.push(link(
-                    row(
-                        p,
-                        format!("Привязки {}", ids.len()),
-                        format!("{key} · {}", explanation(b.recipe)),
-                        2,
-                    ),
-                    format!("plan:{key}:{p}"),
-                ));
-            }
-        }
-        rows.push(head("Доступные операции", "WinDivert"));
-        for recipe in Recipe::available() {
-            let spec = recipe.description();
-            if !format!("{recipe:?} {spec}").to_lowercase().contains(&query) {
-                continue;
-            }
-            rows.push(head(&plan(recipe), "WinDivert"));
-            rows.extend(spec.lines().map(|l| row(l, "", "", 1)));
-        }
-    }
-    rows
 }
 pub fn logs(d: &D, s: &Snapshot) -> Vec<Item> {
     let k = ["", "system", "protocol", "application", "reset", "timeout"]
@@ -1276,14 +1109,14 @@ pub fn commands(d: &D, s: &Snapshot, index: &Index) {
         .map(|(i, name)| link(row(name, "Перейти", "", 1), format!("page:{i}")))
         .collect();
     if !q.is_empty() {
-        for (b, (_, key, text)) in s
+        for (b, entry) in s
             .catalog
             .iter()
             .zip(&index.search)
-            .filter(|(_, (_, _, text))| text.contains(&q))
+            .filter(|(_, entry)| entry.text.contains(&q))
             .take(50)
         {
-            let _ = text;
+            let key = &entry.scope;
             items.push(link(
                 row(
                     &b.target.host,
@@ -1291,7 +1124,10 @@ pub fn commands(d: &D, s: &Snapshot, index: &Index) {
                     format!("{key} · {}", b.target.endpoint),
                     2,
                 ),
-                format!("lookup:{}", b.target.host),
+                format!(
+                    "focus:{}:{}:{} {}",
+                    entry.group, entry.plan_id, b.target.host, b.target.endpoint
+                ),
             ));
         }
     }

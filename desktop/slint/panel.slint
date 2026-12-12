@@ -1,8 +1,8 @@
-import { D, Item, Metric, Label, Heading, Mono, Glyph, Card, Btn, Switch, Line, Field } from "base.slint";
+import { D, Item, Metric, BoxInfo, Proof, PlanInfo, Label, Heading, Mono, Glyph, Card, Btn, Switch, Line, Field } from "base.slint";
 import { ListView } from "std-widgets.slint";
 import { Pages } from "pages.slint";
 import { Overview } from "dashboard.slint";
-export { D, Item, Metric }
+export { D, Item, Metric, BoxInfo, Proof, PlanInfo }
 export component Tray inherits SystemTrayIcon {
     in property <bool> portable;
     icon: @image-url("../icons/icon.png");

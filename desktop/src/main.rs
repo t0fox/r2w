@@ -383,6 +383,7 @@ fn open() {
         move_timer()
     });
     d.on_filter_changed(|| with_view(View::render));
+    d.on_filter_targets(|| with_view(|v| v.filter_targets()));
     d.on_moving(|| {
         let _ = slint::invoke_from_event_loop(move_timer);
     });
