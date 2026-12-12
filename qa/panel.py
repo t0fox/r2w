@@ -33,7 +33,7 @@ window.__TAURI__={core:{invoke:async(key,args)=>{
  const running=test.connection==='ready',enabled=running&&test.enabled,filled=enabled&&!test.empty;
  const stats={packets:4823,applied:86,cached:34,active:1,connected:112,ack:95,protocol:73,application:14,last_ms:52,cold_ms:118,warm_ms:52,dns:122,dns_v4:91,dns_v6:35,meta:6,voice:2,dns_blocked:0,local_errors:0,timeouts:3};
  if(!enabled)for(const k in stats)stats[k]=k.endsWith('_ms')?null:0;
- return {version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,connection:test.connection,
+ return {version:'0.1.0',memory:30100000,cpu:.3,updates:test.updates??true,autostart:test.autostart,minimize:test.minimize??true,connection:test.connection,
  resources:{system:88.1,svc:.2,gui:.3,web:{counted:5,memory:96300000,cpu:1.2,count:5,read:5}},catalog:brief?null:{boxes:filled?boxes:{},plans},
  service:{enabled,running,desired:enabled,version:'0.1.0',network:'ethernet',stats:running?stats:{},capacity:2048,
  catalog_revision:"1",catalog:!brief&&filled?catalog:[],outcomes:filled?samples.slice(1):[],activity:filled?samples.slice(0,1):[],
@@ -178,6 +178,9 @@ with sync_playwright() as pw:
     snap("light")
     go("settings")
     click("#autostart")
+    assert page.is_checked("#minimize")
+    click("#minimize")
+    assert not page.evaluate('test.minimize')
     go("diagnostics")
     click("#collect")
     click("#refresh")

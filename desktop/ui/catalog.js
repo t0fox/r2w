@@ -74,7 +74,7 @@
         case "split": return a === "sni_middle" ? "разрез SNI" : "разрез " + (a || "");
         case "fake": return "ложный №" + (a || "?").replace("payload=", "");
         case "poison": return "порча " + (b || "");
-        case "order": return "порядок " + (a || "");
+        case "order": return a==="forward"?"прямой порядок":a==="reverse"?"обратный порядок":"порядок " + (a || "");
         case "settle": return "пауза " + planMicros(a);
         case "pace": case "delay": return "шаг " + planMicros(a);
         default: return "";
@@ -243,7 +243,7 @@
   function experiencePlansNode(doc, summary, app) {
     var table = experienceTable(doc, "experience-plans",
       ["c-plan", "c-model", "c-bindings", "c-history", "c-state"],
-      ["План", "Совместимость", "Привязки", "Подтверждения и опыт", "Статус"]);
+      ["План", "Совместимость", "Привязки", "Опыт", "Статус"]);
     summary.plans.forEach(function (entry) {
       var plan = entry.plan || {};
       var planId = str(plan.id);

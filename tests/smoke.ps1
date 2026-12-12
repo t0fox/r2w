@@ -108,8 +108,24 @@ try {
             [ordered]@{name=$_.ProcessName;workingSet=$_.WorkingSet64;percent=100*($_.CPU-$startCpu[$_.Id])/$duration/[Environment]::ProcessorCount}
         })
         $measure | ConvertTo-Json -Depth 5 | Set-Content build/measurements.json
-        if (!$p.CloseMainWindow()) {throw 'Could not close the reopened panel'}
-        Start-Sleep 3
+        # Default minimize action must release the reopened WebView2 as well.
+        Add-Type -Namespace R2W -Name Window -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
+'@
+        $p.Refresh()
+        if (![R2W.Window]::ShowWindowAsync($p.MainWindowHandle, 6)) { throw 'Minimize request failed' }
+        for ($i=0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $p.Refresh()
+            $remaining = @(Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'msedgewebview2').Count
+            if ($p.MainWindowTitle -ne 'R2W Desktop' -and !$remaining) {break}
+        }
+        if ($p.HasExited -or $remaining -or $p.MainWindowTitle -eq 'R2W Desktop' -or !(Read-ServiceSnapshot).enabled) {throw 'Minimize did not unload panel to tray'}
+        $measure.minimizedWorkingSet = $p.WorkingSet64
+        $measure.minimizedWebViewProcesses = $remaining
+        $measure | ConvertTo-Json -Depth 5 | Set-Content build/measurements.json
+        Write-Host 'Minimized to tray, WebView2 released, processing still enabled'
         $after = Read-ServiceSnapshot
         if ($after.capacity -le 0 -or $after.activity.Count -gt 24 -or $after.outcomes.Count -gt 80) {throw 'Invalid Discovery snapshot'}
         if ($after.stats.protocol -and !$after.outcomes.Count) {throw 'Missing Discovery outcomes'}

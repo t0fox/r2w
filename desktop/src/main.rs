@@ -41,12 +41,17 @@ fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
         Ok(key
             .get_value::<String, _>("R2W Desktop")
             .is_ok_and(|s| s == command))
-    } else if name == "updates" {
+    } else if matches!(name, "updates" | "minimize") {
+        let field = if name == "updates" {
+            "Updates"
+        } else {
+            "MinimizeToTray"
+        };
         let (key, _) = hk.create_subkey(PREFS)?;
         if let Some(on) = value {
-            key.set_value("Updates", &(on as u32))?
+            key.set_value(field, &(on as u32))?
         }
-        Ok(key.get_value::<u32, _>("Updates").unwrap_or(1) != 0)
+        Ok(key.get_value::<u32, _>(field).unwrap_or(1) != 0)
     } else {
         Err(io::ErrorKind::InvalidInput.into())
     }
@@ -152,6 +157,7 @@ async fn control(op: Command) -> Result<serde_json::Value, String> {
         let catalog=if matches!(op,Command::Overview|Command::Monitor) {serde_json::Value::Null} else {catalog::view(&s.catalog)};
         let (cpu,mem)=METER.lock().unwrap().read();
         Ok(serde_json::json!({"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
+            "minimize":setting("minimize",None).unwrap_or(true),
             "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
             "update":MESSAGE.lock().unwrap().clone()}))
     }).await.map_err(|e|e.to_string())?
@@ -280,7 +286,21 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("R2W Desktop");
     // Closing destroys the WebView, freeing its renderer. Tray owns the app lifetime.
-    app.run(|_, event| {
+    app.run(|app, event| {
+        // The native minimize button should be as light as closing to tray.
+        // Confirm Windows' state so a resize or focus change never closes the UI.
+        if let RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Resized(_),
+            ..
+        } = &event
+            && label == "main"
+            && let Some(window) = app.get_webview_window(label)
+            && window.is_minimized().unwrap_or(false)
+            && setting("minimize", None).unwrap_or(true)
+        {
+            let _ = window.close();
+        }
         if let RunEvent::ExitRequested {
             code: None, api, ..
         } = event

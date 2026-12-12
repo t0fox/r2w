@@ -267,9 +267,6 @@ body:before {
 .running .tracer {
   animation-duration: 5s;
 }
-.hunting .tracer {
-  animation-duration: 2.6s;
-}
 @keyframes travel {
   to {
     stroke-dashoffset: -583;
@@ -1384,7 +1381,24 @@ dialog::backdrop {
 #searches .live-title span {
   flex-shrink: 0;
 }
-#now .mast,
-.mast {
+#mast.mast {
   background: var(--bg);
+}
+/* Mark actual state changes once. Don't keep the compositor awake in idle. */
+#app .lamp[data-tone]::after,
+#mast .lamp[data-tone]::after {
+  animation-iteration-count: 1;
+}
+@media (max-width: 930px) {
+  #boxes :is(h3, summary),
+  #boxes-body .box-card {
+    scroll-margin-top: 202px;
+  }
+  #boxes-body .box-meta {
+    max-width: 140px;
+  }
+  #boxes-body .box-summary {
+    gap: 8px;
+    padding: 12px;
+  }
 }

@@ -1144,6 +1144,7 @@ function renderPage() {
   else if (screen === 'updates') updates();
   else if (screen === 'settings') {
     $('autostart').checked = state.autostart;
+    $('minimize').checked = state.minimize ?? true;
     $('stop').disabled = !ready;
     rows('build', [
       ['Панель', state.version],
@@ -1303,7 +1304,7 @@ for (const k of ['telegram-on', 'dns', 'use_warp'])
     request(
       (k === 'use_warp' ? 'warp' : k === 'telegram-on' ? 'telegram' : k) + ($(k).checked ? '_on' : '_off'),
     );
-for (const k of ['autostart', 'update-auto'])
+for (const k of ['autostart', 'minimize', 'update-auto'])
   $(k).onchange = async () => {
     try {
       await invoke('preference', { name: k === 'update-auto' ? 'updates' : k, on: $(k).checked });
