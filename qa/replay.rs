@@ -1,0 +1,190 @@
+// Feed the Windows adapter in memory. Compare decisions, not implementation text.
+// The fixtures and Capture sink are the same ones used on Windows.
+include!("flows.rs");
+
+#[test]
+fn parity_signaling() {
+    use r2o_core::tls;
+    let mut cases = 0;
+    for port in (1..=u16::MAX)
+        .filter(|p| tls::is_discord_rtc_websocket_port(*p) || [2047, 2054, 4443, 8444].contains(p))
+    {
+        for host in [
+            "ams1.discord.media",
+            "AMS1.DISCORD.MEDIA",
+            "discord.media",
+            "notdiscord.media",
+            "ams1.discord.media.example",
+            "example.org",
+        ] {
+            let client = hello_named(host);
+            let name = &client[tls::complete_sni(&client).unwrap()];
+            let rtc = tls::is_discord_rtc_websocket(name, port);
+            for v6 in [false, true] {
+                let mut e = init();
+                let mut sink = Capture::default();
+                let packet = frame(v6, true, port, false, &client);
+                e.process(&packet, true, 1, &mut sink);
+                assert_eq!(e.stats.rtc_hello == 1, rtc, "{host}:{port}");
+                assert_eq!(
+                    !e.activity().is_empty(),
+                    port == 443 || rtc,
+                    "{host}:{port}"
+                );
+                if !rtc && port != 443 {
+                    assert_eq!(sink.0, [packet]);
+                }
+                assert!(e.config.catalog.rows.is_empty());
+                cases += 1;
+            }
+        }
+    }
+    println!("TLS signaling decisions: {cases}");
+}
+
+#[test]
+fn parity_voice_requests() {
+    use r2o_core::stun;
+    let mut cases = 0;
+    let request = discovery(false);
+    let mut bodies = vec![
+        request.to_vec(),
+        discovery(true).to_vec(),
+        stun::binding_request([7; 12]).to_vec(),
+        request[..73].to_vec(),
+        vec![0; 74],
+    ];
+    for pos in 0..request.len() {
+        let mut changed = request;
+        changed[pos] ^= 1;
+        bodies.push(changed.to_vec());
+    }
+    for port in [443, 49999, 50000, 50099, 50100, 65535] {
+        for body in &bodies {
+            let voice = stun::is_discord_voice_request(body, port);
+            for v6 in [false, true] {
+                let mut e = init();
+                let mut sink = Capture::default();
+                let packet = frame(v6, true, port, true, body);
+                e.process(&packet, true, 1, &mut sink);
+                assert_eq!(e.stats.voice_requests == 1, voice, "UDP {port}, {body:?}");
+                assert_eq!(sink.0.last(), Some(&packet));
+                assert!(e.config.catalog.rows.is_empty());
+                cases += 1;
+            }
+        }
+    }
+    println!("UDP classification decisions: {cases}");
+}
+
+#[test]
+fn parity_http_completion() {
+    use r2o_core::http_response::HttpResponseParser;
+    let mut cases = 0;
+    for response in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 22\r\n\r\nshort",
+    ] {
+        for end in 1..=response.len() {
+            let data = &response.as_bytes()[..end];
+            let mut r = HttpResponseParser::new(false);
+            r.feed(data, false);
+            let complete = r.is_complete() && !r.is_invalid() && (200..400).contains(&r.status());
+            for v6 in [false, true] {
+                let mut e = init();
+                let mut sink = Capture::default();
+                let req = b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n";
+                e.process(&frame(v6, true, 80, false, req), true, 1, &mut sink);
+                e.process(&frame(v6, false, 80, false, data), false, 1, &mut sink);
+                assert_eq!(e.stats.application == 1, complete, "{data:?}");
+                assert_eq!(!e.config.catalog.rows.is_empty(), complete);
+                cases += 1;
+            }
+        }
+    }
+    println!("HTTP completion decisions: {cases}");
+}
+
+#[test]
+fn parity_meta_products() {
+    use r2o_core::meta;
+    let mut cases = 0;
+    for name in [
+        "www.facebook.com",
+        "edge-chat.facebook.com",
+        "cdninstagram.com",
+        "web.whatsapp.com",
+        "messenger.com",
+        "threads.net",
+        "oculus.xx.fbcdn.net",
+        "www.meta.com",
+        "cdn.fbcdn.net",
+        "facebook.com.example",
+        "notinstagram.com",
+    ] {
+        let product = meta::product(name);
+        for v6 in [false, true] {
+            for disabled in 0..=meta::PRODUCTS.len() {
+                let mut e = init();
+                let mut sink = Capture::default();
+                e.meta_config(Command::MetaOn);
+                if disabled < meta::PRODUCTS.len() {
+                    e.meta_config(Command::MetaProduct(disabled as u8, false));
+                }
+                let hello = hello_named(&name.to_ascii_uppercase());
+                e.process(&frame(v6, true, 443, false, &hello), true, 1, &mut sink);
+                let actual = e.protection();
+                assert_eq!(actual.len(), meta::PRODUCTS.len());
+                for (i, &id) in meta::PRODUCTS.iter().enumerate() {
+                    assert_eq!(
+                        actual[i].seen,
+                        usize::from(Some(id) == product && i != disabled),
+                        "{name} {id}"
+                    );
+                }
+                cases += 1;
+            }
+        }
+    }
+    println!("Meta product decisions: {cases}");
+}
+
+#[test]
+fn parity_quic_initial() {
+    let mut cases = 0;
+    for initial in [
+        include_bytes!("fixtures/quic_v1_initial.bin").as_slice(),
+        include_bytes!("fixtures/quic_v2_initial.bin").as_slice(),
+        include_bytes!("fixtures/quic_v1_initial_no_sni.bin").as_slice(),
+    ] {
+        let expected = quic::initial_client_hello_sni(initial);
+        for v6 in [false, true] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let frame = frame(v6, true, 443, true, initial);
+            e.process(&frame, true, 1, &mut sink);
+            assert_eq!(sink.0.len(), 1);
+            let sent = &sink.0[0];
+            let payload = PacketView::parse(sent)
+                .unwrap()
+                .udp_payload_range(sent)
+                .unwrap();
+            assert_eq!(quic::initial_client_hello_sni(&sent[payload]), expected);
+            let rows = e.activity();
+            if let Some(name) = expected.as_ref() {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].host.as_bytes(), name.as_slice());
+            } else {
+                assert_eq!(sent, &frame);
+                assert!(rows.is_empty());
+            }
+            assert!(e.config.catalog.rows.is_empty());
+            cases += 1;
+        }
+    }
+    println!("QUIC Initial decisions: {cases}");
+}

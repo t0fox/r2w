@@ -2,7 +2,7 @@ name: Подписанный выпуск R2W
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/release.yml', 'scripts/**']
+    paths: ['.github/workflows/release.yml', 'scripts/**', 'qa/compare_upstream.py', 'qa/replay.*']
   workflow_dispatch:
     inputs:
       notes:
@@ -195,7 +195,7 @@ jobs:
         run: gh api "repos/$GITHUB_REPOSITORY/languages"
 
   compare-sources:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-upstream]')
+    if: github.event_name == 'push' || inputs.validate_only
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -221,9 +221,10 @@ jobs:
           ref: ${{ steps.ref.outputs.sha }}
           path: upstream
           persist-credentials: false
-      - name: Сверить общие исходники, ресурсы и закреплённые версии
-        run: python3 qa/compare_upstream.py upstream
+      - name: Сверить импорты и сравнить решения R2W с библиотекой R2O
+        run: bash qa/replay.sh upstream
       - name: Прогнать тесты R2O на закреплённой ревизии
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-upstream]')
         working-directory: upstream
         run: |
           cargo +stable test --locked -p r2o-core
