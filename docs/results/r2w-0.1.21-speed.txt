@@ -1,0 +1,40 @@
+previous
+cold_dispatch n=20000 p50_ns=1400 p95_ns=1800
+cold_round n=20000 p50_ns=2200 p95_ns=2700
+warm_dispatch n=20000 p50_ns=1400 p95_ns=1800
+warm_round n=20000 p50_ns=2100 p95_ns=2600
+current
+cold_dispatch n=20000 p50_ns=1500 p95_ns=1900
+cold_round n=20000 p50_ns=2300 p95_ns=2900
+warm_dispatch n=20000 p50_ns=1500 p95_ns=1900
+warm_round n=20000 p50_ns=2200 p95_ns=2800
+current
+cold_dispatch n=20000 p50_ns=1800 p95_ns=2400
+cold_round n=20000 p50_ns=2600 p95_ns=3500
+warm_dispatch n=20000 p50_ns=1800 p95_ns=2500
+warm_round n=20000 p50_ns=2600 p95_ns=3400
+previous
+cold_dispatch n=20000 p50_ns=1400 p95_ns=1800
+cold_round n=20000 p50_ns=2200 p95_ns=2800
+warm_dispatch n=20000 p50_ns=1400 p95_ns=1800
+warm_round n=20000 p50_ns=2100 p95_ns=2700
+previous
+cold_dispatch n=20000 p50_ns=1500 p95_ns=1900
+cold_round n=20000 p50_ns=2300 p95_ns=2800
+warm_dispatch n=20000 p50_ns=1500 p95_ns=1900
+warm_round n=20000 p50_ns=2200 p95_ns=2700
+current
+cold_dispatch n=20000 p50_ns=1500 p95_ns=1900
+cold_round n=20000 p50_ns=2300 p95_ns=2900
+warm_dispatch n=20000 p50_ns=1500 p95_ns=1900
+warm_round n=20000 p50_ns=2300 p95_ns=2800
+current
+cold_dispatch n=20000 p50_ns=1400 p95_ns=1900
+cold_round n=20000 p50_ns=2200 p95_ns=2800
+warm_dispatch n=20000 p50_ns=1400 p95_ns=1900
+warm_round n=20000 p50_ns=2100 p95_ns=2800
+previous
+cold_dispatch n=20000 p50_ns=1700 p95_ns=2300
+cold_round n=20000 p50_ns=2500 p95_ns=3300
+warm_dispatch n=20000 p50_ns=1700 p95_ns=2300
+warm_round n=20000 p50_ns=2400 p95_ns=3200

@@ -50,7 +50,7 @@ function Measure-Panel([string]$Version, [int]$Index) {
         $start = $timer.ElapsedMilliseconds
         Start-Sleep -Seconds 6
         $first = Read-PanelProcesses $app.Id
-        if (!$first.web_count) { throw 'Нет процессов WebView2' }
+        if (!$first.web_count -or (Get-Process -Id $app.Id).MainWindowTitle -ne 'R2W Portable') { throw 'Нет процессов WebView2' }
         $timer.Restart()
         Start-Sleep -Seconds $Seconds
         $last = Read-PanelProcesses $app.Id
@@ -61,11 +61,32 @@ function Measure-Panel([string]$Version, [int]$Index) {
             $before = $first.items | Where-Object key -EQ $proc.key
             if ($before) { $cpu += $proc.cpu - $before.cpu; $common++ }
         }
+        $app.Refresh()
+        if (!$last.web_count -or $app.MainWindowTitle -ne 'R2W Portable') {
+            throw 'Панель закрыта во время замера. Интервал исключён.'
+        }
         if (!$app.CloseMainWindow()) {throw 'Не удалось закрыть окно в трей'}
         Start-Sleep -Seconds 5
         $app.Refresh()
-        if ($app.HasExited -or $app.MainWindowHandle -ne 0) {throw 'Переход в трей не выполнен'}
+        # У служебного окна трея тоже может быть дескриптор.
+        if ($app.HasExited -or (Get-Process -Id $app.Id).MainWindowTitle -eq 'R2W Portable') {
+            throw 'Переход в трей не выполнен'
+        }
         $tray = Read-PanelProcesses $app.Id
+        $afterFive = $tray.web_count
+        $delay = 5
+        while ($tray.web_count -and $delay -lt 20) {
+            Start-Sleep 1
+            $delay++
+            $tray = Read-PanelProcesses $app.Id
+        }
+        $reopen = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+        if (!$reopen.WaitForExit(15000)) {throw 'Второй экземпляр не завершился'}
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 100
+            if ($timer.Elapsed.TotalSeconds -gt 15) {throw 'Не удалось вернуть окно из трея'}
+        } while ((Get-Process -Id $app.Id).MainWindowTitle -ne 'R2W Portable')
         [ordered]@{
             version=$Version;bytes=(Get-Item $exe).Length;sha256=(Get-FileHash $exe).Hash
             window_ms=$start;seconds=$elapsed;cpu_s=$cpu;cpu_percent=100*$cpu/($elapsed*$cores)
@@ -73,6 +94,7 @@ function Measure-Panel([string]$Version, [int]$Index) {
             working_set=$last.working_set;web_working_set=$last.web_working_set
             private_bytes=$last.private_bytes;web_processes=$last.web_count
             tray_working_set=$tray.working_set;tray_web_processes=$tray.web_count
+            tray_after_five=$afterFive;tray_wait_seconds=$delay
         }
     } finally {
         if (!$app.HasExited) {
@@ -85,6 +107,7 @@ function Measure-Panel([string]$Version, [int]$Index) {
 $runs = @()
 foreach ($key in 'previous','current','current','previous') {
     $runs += Measure-Panel $key $runs.Count
+    Write-Host $key $runs[-1].web_processes $runs[-1].tray_web_processes
     [ordered]@{os=[Environment]::OSVersion.Version.ToString();logical_processors=$cores;runs=$runs} |
         ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 $Report
     Start-Sleep 2

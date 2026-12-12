@@ -1,0 +1,23 @@
+Verified 16 imported files at 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1
+engine/src/protector.rs matches 15bcf86 (734 bytes)
+service/src/telegram/policy.rs matches 15bcf86 (368 bytes)
+service/src/telegram/policy.rs matches 15bcf86 (2863 bytes)
+engine/src/path/voice.rs matches 15bcf86 (83 bytes)
+engine/src/path/voice.rs matches 15bcf86 (69 bytes)
+engine/src/path/voice.rs matches 15bcf86 (59 bytes)
+engine/src/path/voice.rs matches 15bcf86 (26 bytes)
+desktop/ui/cpu-history.js matches 15bcf86 (7095 bytes)
+desktop/ui/upstream.css matches 15bcf86 (1529 bytes)
+engine/src/learning.rs matches 15bcf86 (1684 bytes)
+engine/src/learning.rs matches 15bcf86 (1046 bytes)
+Comparing R2O inputs at 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1 and 15bcf86e7e0cf4c0e1f62b9238f22c3bc28e01e1
+Cargo.toml  511d147984899885b73c871e88627e1cceeb36c1 == latest
+Cargo.lock  36217bb0ec5de78c2c85cb253079a09e38253ed8 == latest
+crates/r2o-core  5b1521e7981c6198780d32bd29dc515c2ef84567 == latest
+crates/r2o-datapath  4d713076f18de50073fc57aff014552a06513e5e == latest
+crates/r2o-controller  b4dcdda0d0dd5425f5d8937c236b51ae9dfa4004 == latest
+crates/r2o-telegram  cc1c91a2c8837dc2d96abb89fb80ed51b8adfe33 == latest
+crates/r2o-manager  35a8597bc325197f1b005b5a4d5f93faddcca8c0 == latest
+vendor  329428c306619729ce0b9477170b7f4bfe0316ce == latest
+router/files/meta-ranges.txt  8a44885977be4441116dd8f9cc0e509b1b975f77 == latest
+crates/r2o-panel  b165fcdde103288c64bb0b5309547edac3ff69d5 == latest
