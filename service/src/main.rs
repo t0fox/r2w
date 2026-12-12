@@ -26,6 +26,14 @@ use windows_service::{
 define_windows_service!(ffi_main, service_main);
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("--session") => {
+            let client: u32 = std::env::args()
+                .nth(2)
+                .ok_or("Missing session owner")?
+                .parse()?;
+            let (_tx, rx) = mpsc::channel();
+            run(rx, |_| {}, Some(client))?;
+        }
         Some("--self-test") => {
             if !divert::check() {
                 return Err("WinDivert filters".into());
@@ -116,12 +124,12 @@ fn service_main(_: Vec<OsString>) {
         });
     };
     status(ServiceState::StartPending, 0);
-    let r = run(rx, |s| status(s, 0));
+    let r = run(rx, |s| status(s, 0), None);
     status(ServiceState::Stopped, if r.is_ok() { 0 } else { 1064 });
 }
 struct Service {
     engine: Arc<Mutex<Engine>>,
-    disk: Disk,
+    disk: Option<Disk>,
     backend: Option<divert::Backend>,
     tg: Option<telegram::Telegram>,
     warp_ready: bool,
@@ -136,6 +144,8 @@ struct Service {
 }
 impl Service {
     fn save(&mut self) {
+        // Only the unelevated GUI persists portable snapshots.
+        let Some(disk) = &self.disk else { return };
         let snapshot = {
             let mut e = self.engine.lock().unwrap();
             if !e.dirty {
@@ -145,7 +155,7 @@ impl Service {
             e.config.clone()
         };
         self.last_save = Instant::now();
-        match self.disk.store(&snapshot) {
+        match disk.store(&snapshot) {
             Ok(()) => self.write_error.clear(),
             Err(err) => {
                 self.write_error = format!("Запись настроек · {err}");
@@ -296,16 +306,31 @@ impl Service {
         }
     }
 }
-fn run(rx: mpsc::Receiver<Signal>, status: impl Fn(ServiceState)) -> io::Result<()> {
-    let mut pipe = Server::bind()?;
+fn run(
+    rx: mpsc::Receiver<Signal>,
+    status: impl Fn(ServiceState),
+    owner: Option<u32>,
+) -> io::Result<()> {
+    let mut pipe = match owner {
+        Some(id) => Server::session(id)?,
+        None => Server::bind()?,
+    };
     let disk = Disk(std::env::current_exe()?.with_file_name("state.json"));
     let mut engine = Engine::default();
     engine.config = disk.load()?;
+    if owner.is_some() {
+        // Portable never activates just because a state file says so.
+        engine.config.enabled = false;
+    }
     engine.reset(network::Adapters.context().unwrap_or_default());
-    engine.record("Служба запущена");
+    engine.record(if owner.is_some() {
+        "Движок запущен"
+    } else {
+        "Служба запущена"
+    });
     let mut app = Service {
         engine: Arc::new(Mutex::new(engine)),
-        disk,
+        disk: owner.is_none().then_some(disk),
         backend: None,
         tg: None,
         warp_ready: warp::available(),
@@ -322,7 +347,12 @@ fn run(rx: mpsc::Receiver<Signal>, status: impl Fn(ServiceState)) -> io::Result<
     status(ServiceState::Running);
     let mut check = Instant::now();
     let mut route = Instant::now();
-    while !app.exit {
+    let startup = Instant::now();
+    let mut attached = owner.is_none();
+    while !app.exit
+        && pipe.owner_alive()
+        && (attached || startup.elapsed() < Duration::from_secs(15))
+    {
         match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(Signal::Exit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Signal::Sleep) => {
@@ -340,7 +370,10 @@ fn run(rx: mpsc::Receiver<Signal>, status: impl Fn(ServiceState)) -> io::Result<
             }
             _ => (),
         }
-        let _ = pipe.poll(|cmd| app.request(cmd));
+        let _ = pipe.poll(|cmd| {
+            attached = true;
+            app.request(cmd)
+        });
         if check.elapsed() >= Duration::from_secs(1) {
             check = Instant::now();
             app.metrics = app.meter.read();

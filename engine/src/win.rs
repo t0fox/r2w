@@ -106,68 +106,101 @@ impl Ipc for Local {
                 "Служба остановлена",
             ));
         }
-        let until = Instant::now() + Duration::from_secs(3);
-        let mut f = loop {
-            match OpenOptions::new()
-                .access_mode(CLIENT_ACCESS)
-                .security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(NAME)
-            {
-                Ok(f) => break f,
-                Err(e) if Instant::now() < until && matches!(e.raw_os_error(), Some(231 | 2)) => {
-                    sleep(WAIT)
-                }
-                Err(e) => return Err(access_error("Открытие канала", e)),
+        request_peer(NAME, pid, command)
+    }
+}
+/// Portable uses a different first-instance pipe and authenticates the
+/// process returned by ShellExecuteExW, never a service name or path alone.
+fn session_name(pid: u32) -> String {
+    format!("{NAME}.session.{pid}")
+}
+pub fn request_session(pid: u32, command: Command) -> io::Result<Snapshot> {
+    request_peer(&session_name(pid), pid, command)
+}
+fn request_peer(name: &str, pid: u32, command: Command) -> io::Result<Snapshot> {
+    let until = Instant::now() + Duration::from_secs(4);
+    let mut f = loop {
+        match OpenOptions::new()
+            .access_mode(CLIENT_ACCESS)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(name)
+        {
+            Ok(f) => break f,
+            Err(e) if Instant::now() < until && matches!(e.raw_os_error(), Some(231 | 2)) => {
+                sleep(WAIT)
             }
-        };
-        let mut server = 0;
-        unsafe {
-            check(GetNamedPipeServerProcessId(f.as_raw_handle(), &mut server))
-                .map_err(|e| access_error("Проверка владельца канала", e))?;
+            Err(e) => return Err(access_error("Открытие канала", e)),
         }
-        if server != pid {
+    };
+    let mut server = 0;
+    unsafe {
+        check(GetNamedPipeServerProcessId(f.as_raw_handle(), &mut server))
+            .map_err(|e| access_error("Проверка владельца канала", e))?;
+    }
+    if server != pid {
+        return Err(invalid());
+    }
+    let mut cmd = serde_json::to_vec(&command)?;
+    cmd.push(b'\n');
+    f.write_all(&cmd)?;
+    let mut buf = Vec::new();
+    loop {
+        if Instant::now() > until {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let mut n = 0;
+        unsafe {
+            check(PeekNamedPipe(
+                f.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut n,
+                null_mut(),
+            ))?;
+        }
+        if n == 0 {
+            sleep(WAIT);
+            continue;
+        }
+        let start = buf.len();
+        if start + n as usize > SIZE {
             return Err(invalid());
         }
-        let mut cmd = serde_json::to_vec(&command)?;
-        cmd.push(b'\n');
-        f.write_all(&cmd)?;
-        let mut buf = Vec::new();
-        loop {
-            if Instant::now() > until {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            let mut n = 0;
-            unsafe {
-                check(PeekNamedPipe(
-                    f.as_raw_handle(),
-                    null_mut(),
-                    0,
-                    null_mut(),
-                    &mut n,
-                    null_mut(),
-                ))?;
-            }
-            if n == 0 {
-                sleep(WAIT);
-                continue;
-            }
-            let start = buf.len();
-            if start + n as usize > SIZE {
-                return Err(invalid());
-            }
-            buf.resize(start + n as usize, 0);
-            f.read_exact(&mut buf[start..])?;
-            if buf.last() == Some(&b'\n') {
-                let _ = f.write_all(b"!");
-                return Ok(serde_json::from_slice(&buf)?);
-            }
+        buf.resize(start + n as usize, 0);
+        f.read_exact(&mut buf[start..])?;
+        if buf.last() == Some(&b'\n') {
+            let _ = f.write_all(b"!");
+            return Ok(serde_json::from_slice(&buf)?);
         }
     }
 }
-
-pub struct Server(File);
+pub struct Server(File, Option<(u32, std::os::windows::io::OwnedHandle)>);
 impl Server {
     pub fn bind() -> io::Result<Self> {
+        Self::open(NAME, None)
+    }
+    pub fn session(pid: u32) -> io::Result<Self> {
+        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Self::open(
+            &session_name(std::process::id()),
+            Some((pid, unsafe {
+                std::os::windows::io::OwnedHandle::from_raw_handle(h)
+            })),
+        )
+    }
+    pub fn owner_alive(&self) -> bool {
+        self.1.as_ref().is_none_or(|(_, owner)| unsafe {
+            WaitForSingleObject(owner.as_raw_handle(), 0) == WAIT_TIMEOUT
+        })
+    }
+    fn open(
+        name: &str,
+        owner: Option<(u32, std::os::windows::io::OwnedHandle)>,
+    ) -> io::Result<Self> {
         unsafe {
             let mut descriptor = null_mut();
             // No FILE_CREATE_PIPE_INSTANCE for interactive clients.
@@ -183,7 +216,7 @@ impl Server {
                 bInheritHandle: 0,
             };
             let h = CreateNamedPipeW(
-                wide(NAME.as_ref()).as_ptr(),
+                wide(name.as_ref()).as_ptr(),
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
                 1,
@@ -197,7 +230,7 @@ impl Server {
             if h == INVALID_HANDLE_VALUE {
                 return Err(e);
             }
-            Ok(Self(File::from_raw_handle(h)))
+            Ok(Self(File::from_raw_handle(h), owner))
         }
     }
     fn receive(&mut self, timeout: u64) -> io::Result<Vec<u8>> {
@@ -259,6 +292,15 @@ impl Server {
             }
         }
         let r = (|| {
+            if let Some((pid, _)) = &self.1 {
+                let mut client = 0;
+                unsafe {
+                    check(GetNamedPipeClientProcessId(h, &mut client))?;
+                }
+                if *pid != client || !self.owner_alive() {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+            }
             let command: Command = serde_json::from_slice(&self.receive(400)?)?;
             let mut data = serde_json::to_vec(&answer(command))?;
             data.push(b'\n');

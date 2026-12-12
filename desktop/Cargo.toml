@@ -13,7 +13,7 @@ tauri-plugin-single-instance = "2"
 serde_json.workspace = true
 sha2.workspace = true
 winreg = "0.56"
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_UI_Shell","Win32_System_Registry"] }
 webview2-com = "0.39"
 windows-core = "0.62"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
@@ -22,3 +22,4 @@ semver = "1"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+portable = []

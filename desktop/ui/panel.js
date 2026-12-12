@@ -358,7 +358,10 @@ function resources() {
   ];
   const memory = data.reduce((sum, p) => sum + (p.memory || 0), 0);
   const cpuPartial =
-    (ready && data[0].cpu == null) || data[1].cpu == null || web.cpu == null || web.counted !== web.count;
+    (service.running && data[0].cpu == null) ||
+    data[1].cpu == null ||
+    web.cpu == null ||
+    web.counted !== web.count;
   const cpu = data.some((p) => p.cpu != null)
     ? Math.min(
         100,
@@ -543,23 +546,29 @@ function overview() {
     m = stats;
   const active = ready ? m.active : null;
   const title = blocked
-    ? 'Нет связи со службой'
-    : !s.running
-      ? 'Служба остановлена'
-      : !s.enabled
-        ? s.desired
-          ? 'Ошибка запуска'
-          : 'Выключено'
-        : !s.network
-          ? 'Ожидание сети'
-          : 'Обработка включена';
+    ? state.portable
+      ? 'Ошибка запуска'
+      : 'Нет связи со службой'
+    : state.portable && !s.running
+      ? 'Готово к запуску'
+      : !s.running
+        ? 'Служба остановлена'
+        : !s.enabled
+          ? s.desired
+            ? 'Ошибка запуска'
+            : 'Выключено'
+          : !s.network
+            ? 'Ожидание сети'
+            : 'Обработка включена';
   put('now-title', title);
   put(
     'now-lede',
     blocked
       ? help[state.connection] || help.unavailable
       : !s.running
-        ? 'Нажмите «Включить» для запуска службы.'
+        ? state.portable
+          ? 'При включении Windows запросит разрешение.'
+          : 'Нажмите «Включить» для запуска службы.'
         : !s.enabled
           ? s.desired
             ? 'Подробности в диагностике.'
@@ -969,6 +978,18 @@ function adapters() {
   ]);
 }
 function updates() {
+  if (state.portable) {
+    put('update-state', 'R2W Portable');
+    put('update-current', state.version);
+    put('update-check', 'Копировать ссылку');
+    $('update-check').onclick = () => copy('https://github.com/t0fox/r2w/releases/latest/download/R2W.exe');
+    rows('release-details', [
+      ['Файл', 'R2W.exe'],
+      ['Версия', state.version],
+      ['Канал', 'GitHub Releases'],
+    ]);
+    return;
+  }
   const status = state.update || 'Обновления ещё не проверялись';
   put('update-state', status);
   put('update-current', state.version);
@@ -979,7 +1000,7 @@ function updates() {
   $('update-lamp').dataset.tone = checking ? 'live' : status.includes('недоступно') ? 'warn' : 'idle';
   rows('release-details', [
     ['Панель', state.version],
-    ['Служба', service.version || '—'],
+    [state.portable ? 'Движок' : 'Служба', service.version || '—'],
     ['Подпись', 'Ed25519'],
     ['Источник', 't0fox.github.io/r2w'],
   ]);
@@ -1110,7 +1131,7 @@ function diagnostics() {
   $('export').disabled = !ready;
   put('result', service.probe || 'Собственная проба не засчитывается как успех клиента.');
   rows('stages', [
-    ['Служба Windows', document.querySelector('.mast-state-text').textContent],
+    [state.portable ? 'Движок' : 'Служба Windows', document.querySelector('.mast-state-text').textContent],
     ['WinDivert', ready ? (service.enabled ? 'Подключён' : 'Отключён') : '—'],
     ['TCP · SYN-ACK', num(m.connected)],
     ['TCP · подтверждение данных ACK', num(m.ack)],
@@ -1148,8 +1169,11 @@ function renderPage() {
     $('stop').disabled = !ready;
     rows('build', [
       ['Панель', state.version],
-      ['Служба', service.version || '—'],
-      ['Канал управления', ready ? 'Подключён' : 'Недоступен'],
+      [state.portable ? 'Движок' : 'Служба', service.version || '—'],
+      [
+        'Канал управления',
+        state.portable && !service.running ? 'Ожидание запуска' : ready ? 'Подключён' : 'Недоступен',
+      ],
     ]);
   } else adapters();
 }
@@ -1191,6 +1215,30 @@ function indexCatalog(data) {
     labels: [...ips].join(' · '),
   };
 }
+function portableLabels() {
+  const qs = (sel) => document.querySelector(sel);
+  put(qs('.brand-text small'), 'Portable');
+  put(qs('.discovery-cpu-details dt'), 'Движок');
+  put(qs('#memory-components .memory-component-name'), 'Движок');
+  components[0][1] = 'Движок';
+  put(qs('#process option[value="svc"]'), 'Движок');
+  put(qs('#kind option[value="system"]'), 'Движок');
+  put(qs('#logs .screen-head p'), 'События движка и результаты клиентских проверок.');
+  put(qs('#settings .screen-head p'), 'Параметры R2W Portable хранятся в папке R2W.data рядом с программой.');
+  $('autostart').closest('label').hidden = true;
+  put(
+    $('stop').previousElementSibling,
+    'В трее обработка продолжается. При выходе сетевой движок завершает работу.',
+  );
+  put('stop', 'Отключить и выйти…');
+  put(qs('#updates .screen-head p'), 'Для обновления выйдите из R2W и замените файл R2W.exe.');
+  put(
+    qs('#updates .release-card p'),
+    'Ссылка ведёт на последнюю переносную версию в GitHub Releases. Оставьте папку R2W.data на месте, чтобы сохранить каталог и настройки.',
+  );
+  qs('#updates .release-card details').hidden = true;
+  qs('#updates .auto-card').hidden = true;
+}
 function render(data) {
   const first = !state,
     prev = state?.update;
@@ -1199,10 +1247,12 @@ function render(data) {
   state = data;
   service = data.service;
   blocked = !['ready', 'stopped'].includes(data.connection);
-  ready = !blocked && service.running;
+  ready = !blocked && (service.running || data.portable);
+  if (first && data.portable) portableLabels();
+  if (data.portable) $('probe').disabled = !service.running;
   stats = ready ? service.stats : {};
   if (full || first || (!ready && revision !== undefined)) indexCatalog(data);
-  if (data.update && prev !== data.update && !data.update.startsWith('Проверка')) {
+  if (!data.portable && data.update && prev !== data.update && !data.update.startsWith('Проверка')) {
     const checks = read('checks', []);
     if (!first || checks[0]?.[1] !== data.update)
       saves('checks', [[new Date().toLocaleString('ru-RU'), data.update], ...checks.slice(0, 19)]);
@@ -1216,16 +1266,28 @@ function render(data) {
   put('nav-telegram', tgReady() ? 'ON' : '');
   put(
     document.querySelector('.mast-state-text'),
-    blocked ? 'Нет связи со службой' : ready ? 'Служба запущена' : 'Служба остановлена',
+    data.portable
+      ? blocked
+        ? 'Ошибка запуска'
+        : service.running
+          ? 'Движок запущен'
+          : 'Без установки'
+      : blocked
+        ? 'Нет связи со службой'
+        : ready
+          ? 'Служба запущена'
+          : 'Служба остановлена',
   );
   document.querySelector('#engine-state .lamp').dataset.tone = blocked ? 'bad' : ready ? 'ok' : 'idle';
   put($('toggle').lastElementChild, blocked ? 'Повторить' : service.desired ? 'Выключить' : 'Включить');
   $('toggle').dataset.variant = service.desired ? 'ghost' : 'primary';
-  const notice = blocked
-    ? [help[data.connection] || help.unavailable, service.error].join(' ')
-    : ready
-      ? service.error
-      : '';
+  const notice = data.portable
+    ? service.error || data.update || ''
+    : blocked
+      ? [help[data.connection] || help.unavailable, service.error].join(' ')
+      : ready
+        ? service.error
+        : '';
   $('notice').hidden = !notice;
   put('notice', notice);
   recordMemory();
@@ -1292,8 +1354,10 @@ async function request(op = 'status') {
 $('toggle').onclick = () => request(blocked ? 'status' : service.desired ? 'disable' : 'enable');
 $('stop').onclick = () =>
   ask(
-    'Остановить службу?',
-    'Обработка трафика и прокси Telegram будут отключены. Запустить службу можно кнопкой «Включить».',
+    state.portable ? 'Отключить и выйти?' : 'Остановить службу?',
+    state.portable
+      ? 'R2W сохранит каталог и завершит работу движка.'
+      : 'Обработка трафика и прокси Telegram будут отключены. Запустить службу можно кнопкой «Включить».',
     'Остановить',
     () => request('stop'),
   );

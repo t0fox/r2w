@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 mod catalog;
+#[cfg(feature = "portable")]
+mod portable;
+const PORTABLE: bool = cfg!(feature = "portable");
 mod resources;
 mod update;
 use engine::{
@@ -27,6 +30,10 @@ static UPDATING: AtomicBool = AtomicBool::new(false);
 static LOCK: Mutex<()> = Mutex::new(());
 static MESSAGE: Mutex<String> = Mutex::new(String::new());
 fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
+    #[cfg(feature = "portable")]
+    if PORTABLE {
+        return portable::preference(name, value);
+    }
     let hk = RegKey::predef(HKEY_CURRENT_USER);
     if name == "autostart" {
         let (key, _) = hk.create_subkey(RUN)?;
@@ -57,6 +64,10 @@ fn setting(name: &str, value: Option<bool>) -> io::Result<bool> {
     }
 }
 fn ipc(op: Command) -> io::Result<Snapshot> {
+    #[cfg(feature = "portable")]
+    if PORTABLE {
+        return portable::request(op);
+    }
     let _g = LOCK.lock().unwrap();
     match Local.request(op) {
         Err(e) if op == Command::Enable && e.kind() == io::ErrorKind::NotConnected => {
@@ -84,8 +95,19 @@ fn show(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("R2W Desktop")
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+    #[cfg(feature = "portable")]
+    let builder = if let Ok(data) = portable::data() {
+        builder.data_directory(data.join("WebView2"))
+    } else {
+        builder
+    };
+    match builder
+        .title(if PORTABLE {
+            "R2W Portable"
+        } else {
+            "R2W Desktop"
+        })
         .inner_size(1080., 720.)
         .min_inner_size(720., 520.)
         .center()
@@ -112,6 +134,9 @@ fn show(app: &AppHandle) {
     }
 }
 fn check_update(app: &AppHandle) {
+    if PORTABLE {
+        return;
+    }
     if UPDATING.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -156,7 +181,7 @@ async fn control(op: Command) -> Result<serde_json::Value, String> {
         let resources=RESOURCES.lock().unwrap().read(s.process_times);
         let catalog=if matches!(op,Command::Overview|Command::Monitor) {serde_json::Value::Null} else {catalog::view(&s.catalog)};
         let (cpu,mem)=METER.lock().unwrap().read();
-        Ok(serde_json::json!({"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
+        Ok(serde_json::json!({"portable":PORTABLE,"catalog":catalog,"resources":resources,"service":s,"connection":connection,"version":engine::VERSION,"cpu":cpu,"memory":mem,
             "minimize":setting("minimize",None).unwrap_or(true),
             "updates":setting("updates",None).unwrap_or_default(),"autostart":setting("autostart",None).unwrap_or_default(),
             "update":MESSAGE.lock().unwrap().clone()}))
@@ -198,6 +223,15 @@ async fn export(app: AppHandle) -> Result<String, String> {
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
+fn start_portable(args: impl Iterator<Item = String>) {
+    if PORTABLE && args.into_iter().any(|a| a == "--enable") {
+        thread::spawn(|| {
+            if let Err(e) = ipc(Command::Enable) {
+                *MESSAGE.lock().unwrap() = e.to_string()
+            }
+        });
+    }
+}
 fn main() {
     if std::env::args().any(|a| a == "--self-test") {
         let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
@@ -206,12 +240,19 @@ fn main() {
         }
         return;
     }
+    let mut context = tauri::generate_context!();
+    if PORTABLE {
+        context.config_mut().identifier.push_str(".portable");
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|a| a == "--shutdown-ui") {
                 app.exit(0)
-            } else if !args.iter().any(|a| a == "--tray") {
-                show(app)
+            } else {
+                if !args.iter().any(|a| a == "--tray") {
+                    show(app);
+                }
+                start_portable(args.into_iter());
             }
         }))
         .invoke_handler(tauri::generate_handler![
@@ -228,12 +269,27 @@ fn main() {
                 .text("on", "Включить")
                 .text("off", "Отключить обработку")
                 .separator()
-                .text("quit", "Выйти из интерфейса")
-                .text("stop", "Остановить службу и выйти")
-                .build()?;
+                .text(
+                    "stop",
+                    if PORTABLE {
+                        "Отключить и выйти"
+                    } else {
+                        "Остановить службу и выйти"
+                    },
+                );
+            let menu = if PORTABLE {
+                menu
+            } else {
+                menu.text("quit", "Выйти из интерфейса")
+            }
+            .build()?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("R2W Desktop")
+                .tooltip(if PORTABLE {
+                    "R2W Portable"
+                } else {
+                    "R2W Desktop"
+                })
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -271,6 +327,17 @@ fn main() {
             if !std::env::args().any(|a| a == "--tray") {
                 show(app.handle())
             }
+            #[cfg(feature = "portable")]
+            if PORTABLE {
+                start_portable(std::env::args());
+                thread::spawn(|| {
+                    loop {
+                        thread::sleep(Duration::from_secs(10));
+                        portable::checkpoint();
+                    }
+                });
+                return Ok(());
+            }
             let a = app.handle().clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_secs(20));
@@ -283,10 +350,14 @@ fn main() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("R2W Desktop");
     // Closing destroys the WebView, freeing its renderer. Tray owns the app lifetime.
     app.run(|app, event| {
+        #[cfg(feature = "portable")]
+        if matches!(&event, RunEvent::Exit) {
+            let _ = portable::request(Command::Stop);
+        }
         // The native minimize button should be as light as closing to tray.
         // Confirm Windows' state so a resize or focus change never closes the UI.
         if let RunEvent::WindowEvent {

@@ -1,0 +1,297 @@
+//! Standalone R2W. No SCM registration, no installer and no automatic elevation
+//! on launch. Only the worker gets UAC, and only the UI persists user data.
+use engine::{
+    Command, Config, Ipc, Snapshot, Storage, VERSION,
+    win::{Disk, Local, request_session},
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::WAIT_TIMEOUT,
+        Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE},
+        System::Threading::{GetProcessId, WaitForSingleObject},
+        UI::Shell::*,
+    },
+    core::w,
+};
+
+static FILES: &[(&str, &[u8])] = &[
+    (
+        "R2W-Engine.exe",
+        include_bytes!("../../build/r2w-engine.exe"),
+    ),
+    ("WinDivert.dll", include_bytes!("../../build/WinDivert.dll")),
+    (
+        "WinDivert64.sys",
+        include_bytes!("../../build/WinDivert64.sys"),
+    ),
+    (
+        "WinDivert-LICENSE.txt",
+        include_bytes!("../../build/WinDivert-LICENSE.txt"),
+    ),
+];
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+pub fn data() -> io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name("R2W.data"))
+}
+fn disk() -> io::Result<Disk> {
+    Ok(Disk(data()?.join("state.json")))
+}
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+fn persist(c: &Config) -> io::Result<()> {
+    fs::create_dir_all(data()?)?;
+    disk()?.store(c)
+}
+pub fn preference(name: &str, value: Option<bool>) -> io::Result<bool> {
+    if name != "minimize" {
+        return Ok(false);
+    }
+    let file = data()?.join("minimize");
+    if let Some(on) = value {
+        fs::create_dir_all(data()?)?;
+        fs::write(&file, if on { "1" } else { "0" })?;
+    }
+    Ok(fs::read_to_string(file).as_deref().unwrap_or("1") != "0")
+}
+
+struct Runtime {
+    path: PathBuf,
+    locks: Vec<File>,
+}
+impl Runtime {
+    fn unpack(c: &Config) -> io::Result<Self> {
+        // Use a fresh private directory per session. Never reuse an existing
+        // executable or load the driver from the user's working directory.
+        let token = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("R2W-{}-{token:x}", std::process::id()));
+        fs::create_dir(&path)?;
+        let mut rt = Self {
+            path,
+            locks: Vec::new(),
+        };
+        rt.locks.push(
+            OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&rt.path)?,
+        );
+        for &(name, bytes) in FILES {
+            rt.put(name, bytes)?;
+        }
+        rt.put("state.json", &serde_json::to_vec(c)?)?;
+        Ok(rt)
+    }
+    fn put(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.path.join(name);
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)?;
+        file.write_all(bytes)?;
+        drop(file);
+        // Keep verified images locked against replacement for the session.
+        let mut lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)?;
+        let mut block = [0; 16384];
+        for chunk in bytes.chunks(block.len()) {
+            lock.read_exact(&mut block[..chunk.len()])?;
+            if &block[..chunk.len()] != chunk {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        if lock.metadata()?.len() != bytes.len() as u64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.locks.push(lock);
+        Ok(())
+    }
+    fn forget_bootstrap(&mut self) {
+        if self.locks.len() == FILES.len() + 2 {
+            self.locks.pop();
+            let _ = fs::remove_file(self.path.join("state.json"));
+        }
+    }
+}
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.locks.clear();
+        for &(name, _) in FILES {
+            let _ = fs::remove_file(self.path.join(name));
+        }
+        let _ = fs::remove_file(self.path.join("state.json"));
+        // A mapped SYS may stay locked until Windows unloads the driver.
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+struct Session {
+    child: OwnedHandle,
+    pid: u32,
+    rt: Runtime,
+    revision: String,
+}
+impl Session {
+    fn start() -> io::Result<Self> {
+        if Local.request(Command::Status).is_ok_and(|s| s.enabled) {
+            return Err(io::Error::other(
+                "Сначала выключите обработку в установленной версии R2W.",
+            ));
+        }
+        let mut c = disk()?.load()?;
+        c.enabled = false;
+        persist(&c)?;
+        let rt = Runtime::unpack(&c)?;
+        let path = wide(&rt.path.join(FILES[0].0));
+        let folder = wide(&rt.path);
+        let args = wide(Path::new(&format!("--session {}", std::process::id())));
+        let mut launch = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"),
+            lpFile: path.as_ptr(),
+            lpParameters: args.as_ptr(),
+            lpDirectory: folder.as_ptr(),
+            nShow: 0,
+            ..Default::default()
+        };
+        if unsafe { ShellExecuteExW(&mut launch) } == 0 || launch.hProcess.is_null() {
+            let e = io::Error::last_os_error();
+            return Err(if e.raw_os_error() == Some(1223) {
+                io::Error::other("Включение отменено в окне Windows.")
+            } else {
+                e
+            });
+        }
+        let child = unsafe { OwnedHandle::from_raw_handle(launch.hProcess) };
+        let pid = unsafe { GetProcessId(child.as_raw_handle()) };
+        if pid == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            child,
+            pid,
+            rt,
+            revision: String::new(),
+        })
+    }
+    fn alive(&self) -> bool {
+        unsafe { WaitForSingleObject(self.child.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+    fn request(&mut self, op: Command) -> io::Result<Snapshot> {
+        let s = request_session(self.pid, op)?;
+        self.rt.forget_bootstrap();
+        if s.version != VERSION {
+            return Err(io::Error::other("Версия движка отличается от версии R2W."));
+        }
+        if !matches!(op, Command::Overview | Command::Monitor)
+            && (op != Command::Status || self.revision != s.catalog_revision)
+        {
+            let config = Config {
+                enabled: false,
+                dns: s.dns,
+                telegram: s.telegram,
+                use_warp: s.use_warp,
+                catalog: engine::Catalog {
+                    rows: s.catalog.clone(),
+                },
+            };
+            persist(&config)?;
+            self.revision.clone_from(&s.catalog_revision);
+        }
+        Ok(s)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.alive() {
+            let _ = request_session(self.pid, Command::Stop);
+        }
+        unsafe {
+            WaitForSingleObject(self.child.as_raw_handle(), 5000);
+        }
+    }
+}
+fn idle(op: Command) -> io::Result<Snapshot> {
+    let mut c = disk()?.load()?;
+    match op {
+        Command::DnsOn | Command::DnsOff => c.dns = op == Command::DnsOn,
+        Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
+        Command::WarpOn | Command::WarpOff => c.use_warp = op == Command::WarpOn,
+        Command::Clear => c.catalog.rows.clear(),
+        Command::Status
+        | Command::Overview
+        | Command::Monitor
+        | Command::Disable
+        | Command::Stop => (),
+        _ => return Err(io::Error::other("Сначала включите обработку.")),
+    }
+    if !matches!(
+        op,
+        Command::Status | Command::Overview | Command::Monitor | Command::Stop | Command::Disable
+    ) {
+        persist(&c)?;
+    }
+    Ok(Snapshot {
+        catalog_revision: "idle".into(),
+        version: VERSION.into(),
+        dns: c.dns,
+        telegram: c.telegram,
+        use_warp: c.use_warp,
+        catalog: if matches!(op, Command::Overview | Command::Monitor) {
+            Vec::new()
+        } else {
+            c.catalog.rows
+        },
+        ..Default::default()
+    })
+}
+pub fn request(op: Command) -> io::Result<Snapshot> {
+    let mut slot = SESSION.lock().unwrap();
+    if slot.as_ref().is_some_and(|s| !s.alive()) {
+        slot.take();
+    }
+    if slot.is_none() && op == Command::Enable {
+        *slot = Some(Session::start()?);
+    }
+    let Some(s) = slot.as_mut() else {
+        return idle(op);
+    };
+    let result = s.request(op);
+    if op == Command::Stop || !s.alive() {
+        slot.take();
+    }
+    result
+}
+pub fn checkpoint() {
+    let Ok(mut slot) = SESSION.try_lock() else {
+        return;
+    };
+    if let Some(s) = slot.as_mut() {
+        if !s.alive() {
+            slot.take();
+        } else if let Ok(brief) = request_session(s.pid, Command::Overview)
+            && brief.catalog_revision != s.revision
+        {
+            let _ = s.request(Command::Status);
+        }
+    }
+}

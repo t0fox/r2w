@@ -46,3 +46,16 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     }
     [IO.File]::WriteAllText((Join-Path $PWD 'dist/build-info.json'), ($metadata | ConvertTo-Json -Compress))
 }
+
+# Link the verified worker and its dependencies as read-only data, after the
+# installer has consumed the normal service-based binary.
+$release = 'target/x86_64-pc-windows-msvc/release'
+Copy-Item "$release/r2w-service.exe" build/r2w-engine.exe -Force
+cargo build --locked --release --target x86_64-pc-windows-msvc -p r2w-desktop --bin r2w-desktop --features portable
+if ($LASTEXITCODE) {throw 'Portable build failed'}
+New-Item -ItemType Directory -Force build/portable | Out-Null
+Copy-Item "$release/r2w-desktop.exe" build/portable/R2W.exe -Force
+# Keep subsequent NSIS rollback tests on the installed edition.
+cargo build --locked --release --target x86_64-pc-windows-msvc -p r2w-desktop --bin r2w-desktop
+if ($LASTEXITCODE) {throw 'Could not restore the installed desktop binary'}
+Get-FileHash build/portable/R2W.exe
