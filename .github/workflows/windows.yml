@@ -1,0 +1,45 @@
+name: Windows Desktop
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**.rs'
+      - '**.toml'
+      - Cargo.lock
+      - desktop/ui/**
+      - desktop/tauri.conf.json
+      - packaging/**
+      - tests/**
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Test engine and updater
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc -p r2w-engine -p r2o-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build installer
+        run: ./packaging/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R2O-Desktop-x64
+          path: dist/*
+          if-no-files-found: error
+      - name: Install, check IPC, update and remove
+        run: ./tests/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke
+          path: build/measurements.json
+          if-no-files-found: ignore
