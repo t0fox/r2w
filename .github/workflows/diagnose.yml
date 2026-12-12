@@ -1,4 +1,4 @@
-name: Check Windows crash recovery
+name: Check Windows browser controls
 on:
   push:
     paths: ['.github/workflows/diagnose.yml']
@@ -23,4 +23,22 @@ jobs:
         run: |
           $bin = "dist/R2O-Desktop-x64.exe"
           if ((Get-FileHash $bin).Hash -ne "653ab5b2e438ea905efc604176de991fa6ed334c6f9dee57bb903f30a5097943") {throw "Invalid installer hash"}
-          ./qa/recovery.ps1
+          python -m pip install --quiet playwright
+          if ($LASTEXITCODE) {throw 'playwright install'}
+          $setup = Start-Process $bin -ArgumentList /S -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode) {throw "Setup failed $($setup.ExitCode)"}
+          $root = "$env:ProgramFiles\R2O Desktop"
+          $svc = "$root\app\r2o-service.exe"
+          try {
+            python -X utf8 qa/compare.py
+            if ($LASTEXITCODE) {throw 'browser measurement'}
+          } finally {
+            & $svc --disable | Out-Null
+            Start-Process "$root\Uninstall.exe" -ArgumentList /S -Wait
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-controls
+          path: build/compare.json
+          if-no-files-found: warn
