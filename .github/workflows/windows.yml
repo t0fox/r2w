@@ -21,11 +21,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for attempt in {1..12}; do
-            gh api "repos/$GITHUB_REPOSITORY/languages?run=$GITHUB_RUN_ID&sample=$attempt" > languages.json
-            if jq -e 'has("Rust") and has("JavaScript") and has("CSS") and has("HTML") and (has("Python")|not)' languages.json >/dev/null; then break; fi
-            sleep 10
-          done
+          gh api "repos/$GITHUB_REPOSITORY/languages" > languages.json
           cat languages.json
           python3 - <<'PY'
           import json, os

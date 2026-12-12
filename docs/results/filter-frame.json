@@ -1,0 +1,69 @@
+{
+  "os": "10.0.26300.0",
+  "runs": [
+    {
+      "version": "previous",
+      "sha256": "5A8E0D411DD752B8836EA759EF00DA549B8255BA4BB8F44E90012B0397A3C368",
+      "window_ms": 126,
+      "overview_ms": 2931,
+      "blank_samples": 67,
+      "theme_ms": null
+    },
+    {
+      "version": "current",
+      "sha256": "1919BA61AD0139ADDDA26B7DD545FE92B880349F6F37029E9DD8964C455D360B",
+      "window_ms": 179,
+      "overview_ms": 260,
+      "blank_samples": 1,
+      "theme_ms": 164
+    },
+    {
+      "version": "current",
+      "sha256": "1919BA61AD0139ADDDA26B7DD545FE92B880349F6F37029E9DD8964C455D360B",
+      "window_ms": 182,
+      "overview_ms": 248,
+      "blank_samples": 1,
+      "theme_ms": 165
+    },
+    {
+      "version": "previous",
+      "sha256": "5A8E0D411DD752B8836EA759EF00DA549B8255BA4BB8F44E90012B0397A3C368",
+      "window_ms": 120,
+      "overview_ms": 2674,
+      "blank_samples": 62,
+      "theme_ms": null
+    },
+    {
+      "version": "current",
+      "sha256": "1919BA61AD0139ADDDA26B7DD545FE92B880349F6F37029E9DD8964C455D360B",
+      "window_ms": 181,
+      "overview_ms": 240,
+      "blank_samples": 1,
+      "theme_ms": 170
+    },
+    {
+      "version": "previous",
+      "sha256": "5A8E0D411DD752B8836EA759EF00DA549B8255BA4BB8F44E90012B0397A3C368",
+      "window_ms": 120,
+      "overview_ms": 2690,
+      "blank_samples": 79,
+      "theme_ms": null
+    },
+    {
+      "version": "previous",
+      "sha256": "5A8E0D411DD752B8836EA759EF00DA549B8255BA4BB8F44E90012B0397A3C368",
+      "window_ms": 120,
+      "overview_ms": 2720,
+      "blank_samples": 66,
+      "theme_ms": null
+    },
+    {
+      "version": "current",
+      "sha256": "1919BA61AD0139ADDDA26B7DD545FE92B880349F6F37029E9DD8964C455D360B",
+      "window_ms": 180,
+      "overview_ms": 226,
+      "blank_samples": 1,
+      "theme_ms": 167
+    }
+  ]
+}

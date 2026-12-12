@@ -1,0 +1,40 @@
+{
+  "sha256": "1919BA61AD0139ADDDA26B7DD545FE92B880349F6F37029E9DD8964C455D360B",
+  "logical_processors": 12,
+  "width": 1180,
+  "height": 780,
+  "runs": [
+    {
+      "motion": true,
+      "changed": true,
+      "seconds": 12.0073517,
+      "cpu_s": 0.84375,
+      "cpu_percent": 0.5855787500585996,
+      "working_set": 31514624
+    },
+    {
+      "motion": false,
+      "changed": false,
+      "seconds": 12.0043736,
+      "cpu_s": 0.0,
+      "cpu_percent": 0.0,
+      "working_set": 31641600
+    },
+    {
+      "motion": false,
+      "changed": false,
+      "seconds": 12.0041777,
+      "cpu_s": 0.0625,
+      "cpu_percent": 0.043387672721083875,
+      "working_set": 31596544
+    },
+    {
+      "motion": true,
+      "changed": true,
+      "seconds": 12.0047629,
+      "cpu_s": 0.640625,
+      "cpu_percent": 0.4447019663059457,
+      "working_set": 31645696
+    }
+  ]
+}
