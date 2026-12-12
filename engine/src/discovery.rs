@@ -12,24 +12,33 @@ use std::sync::OnceLock;
 
 const BACKEND: u16 = 1;
 pub(crate) const WEEK: u64 = 7 * 86400;
-pub(crate) const MAX: usize = 512;
+const DOMAIN_CACHE_SIZE: usize = 4096;
 
 // Список публичных суффиксов встроен в программу и неизменен за время сеанса.
 // Повторно используем только результат разбора имени. Профиль, состояние сети,
 // подтверждения и стоимость при каждом выборе проверяются заново.
 #[derive(Default)]
-pub(crate) struct Domains(std::collections::HashMap<String, Option<String>>);
+pub(crate) struct Domains {
+    names: std::collections::HashMap<String, Option<String>>,
+    extra: Option<String>,
+}
 
 impl Domains {
     fn base(&mut self, host: &str) -> Option<&str> {
-        if !self.0.contains_key(host) {
-            if self.0.len() >= MAX {
-                self.0.clear();
+        // Если список длиннее кеша, сброс при каждом переполнении заставил
+        // бы заново разбирать весь список при каждом новом подключении.
+        if self.names.len() == DOMAIN_CACHE_SIZE {
+            if let Some(base) = self.names.get(host) {
+                return base.as_deref();
             }
-            self.0
+            self.extra = crate::registrable_domain(host);
+            return self.extra.as_deref();
+        }
+        if !self.names.contains_key(host) {
+            self.names
                 .insert(host.to_owned(), crate::registrable_domain(host));
         }
-        self.0.get(host)?.as_deref()
+        self.names.get(host)?.as_deref()
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -450,7 +459,7 @@ pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec
 mod tests {
     use super::*;
     #[test]
-    fn domain_cache_matches_upstream_with_wildcards_exceptions_and_eviction() {
+    fn domain_cache_matches_upstream_with_wildcards_exceptions_and_overflow() {
         let mut domains = Domains::default();
         for _ in 0..2 {
             for name in [
@@ -469,11 +478,15 @@ mod tests {
                     );
                 }
             }
-            for i in 0..=MAX {
+            for i in 0..=DOMAIN_CACHE_SIZE {
                 let host = format!("www{i}.example.org");
                 assert_eq!(domains.base(&host), Some("example.org"));
-                assert!(domains.0.len() <= MAX);
+                assert!(domains.names.len() <= DOMAIN_CACHE_SIZE);
             }
+            assert_eq!(domains.names.len(), DOMAIN_CACHE_SIZE);
+            assert!(domains.names.contains_key("www0.example.org"));
+            assert_eq!(domains.base("outside.example.co.uk"), Some("example.co.uk"));
+            assert!(domains.names.contains_key("www0.example.org"));
         }
     }
 

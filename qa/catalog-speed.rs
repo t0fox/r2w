@@ -12,7 +12,7 @@ fn populated_catalog_dispatch() {
     e.process(&request, true, 1, &mut sink);
     e.process(&frame(false, false, 443, false, &server()), false, 1, &mut sink);
     let sample = e.config.catalog.rows[0].clone();
-    for (count, shared) in [(64, false), (64, true), (512, false), (512, true)] {
+    for (count, shared) in [(64, false), (64, true), (512, false), (512, true), (683, true), (2048, true)] {
         e.config.catalog.experience.clear();
         e.config.catalog.rows = (0..count).map(|i| {
             let mut row = sample.clone();
