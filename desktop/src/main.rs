@@ -141,6 +141,8 @@ fn export() -> io::Result<PathBuf> {
                 std::net::Ipv6Addr::UNSPECIFIED.into()
             });
     }
+    s.exclusions = None;
+    s.exclusion_error.clear();
     s.network.clear();
     s.network_epoch.clear();
     s.activity.clear();

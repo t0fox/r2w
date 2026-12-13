@@ -262,6 +262,10 @@ impl TryFrom<Persisted> for DomainState {
 }
 
 impl DomainState {
+    pub(crate) fn rebuild(&mut self) -> std::io::Result<()> {
+        groups::restore(self).map_err(|error| std::io::Error::other(error.0))
+    }
+
     pub fn empty(&self) -> bool {
         self.observations.is_empty() && !self.frozen && !self.disabled && self.disabled_at.is_none()
     }

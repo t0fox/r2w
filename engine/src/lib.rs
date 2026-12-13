@@ -4,6 +4,8 @@ mod discovery;
 mod domain;
 pub mod domain_state;
 pub use domain::registrable_domain;
+mod exclusions;
+pub use exclusions::{ExclusionEdit, Exclusions};
 mod learning;
 mod selection;
 pub use learning::Entry;
@@ -57,6 +59,7 @@ pub enum Command {
     Disable,
     Stop,
     Clear,
+    Exclusions(ExclusionEdit),
     Probe,
     MetaOn,
     MetaOff,
@@ -75,6 +78,7 @@ impl Default for Config {
         Self {
             enabled: false,
             catalog: Catalog::default(),
+            exclusions: Exclusions::default(),
             meta_enabled: false,
             telegram: false,
             telegram_cf: true,
@@ -89,6 +93,8 @@ impl Default for Config {
 pub struct Config {
     pub enabled: bool,
     pub catalog: Catalog,
+    #[serde(skip_serializing_if = "Exclusions::blank")]
+    pub exclusions: Exclusions,
     #[serde(default)]
     pub meta_enabled: bool,
     pub telegram: bool,
@@ -194,6 +200,10 @@ pub struct DcCheck {
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions: Option<Exclusions>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub exclusion_error: String,
     #[serde(default)]
     pub catalog_revision: String,
     #[serde(default)]

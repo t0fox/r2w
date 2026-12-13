@@ -1,0 +1,222 @@
+//! Исключения по адресу для локального режима Windows.
+//! Разбор и индекс диапазонов — исходный r2o-core. Правила правок и удаления
+//! привязок адаптированы из r2o-panel/exclusions.rs и r2o-controller/catalog.rs.
+use crate::{Binding, Config, Target, domain_state::GroupKey};
+use r2o_core::cidr::{Cidrs, endpoint_ip};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::{collections::HashSet, io, net::IpAddr, sync::Arc};
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(transparent)]
+pub struct Exclusions {
+    text: String,
+    #[serde(skip)]
+    ranges: Arc<Cidrs>,
+}
+
+impl<'de> Deserialize<'de> for Exclusions {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::parse(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExclusionEdit {
+    Add(IpAddr),
+    Replace { previous: String, list: String },
+}
+
+impl Exclusions {
+    pub fn parse(text: String) -> io::Result<Self> {
+        let ranges = Arc::new(Cidrs::user(&text)?);
+        Ok(Self { text, ranges })
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub(crate) fn blank(&self) -> bool {
+        self.text.is_empty()
+    }
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        !self.ranges.is_empty() && self.ranges.contains(ip)
+    }
+    fn matches(&self, t: &Target) -> bool {
+        self.contains(t.endpoint.ip()) || endpoint_ip(&t.host).is_some_and(|ip| self.contains(ip))
+    }
+    pub fn edited(&self, edit: &ExclusionEdit) -> io::Result<Self> {
+        let text = match edit {
+            ExclusionEdit::Add(ip) => {
+                if self.contains(*ip) {
+                    return Ok(self.clone());
+                }
+                let mut next = self.text.clone();
+                if !next.is_empty() && !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                next.push_str(&format!("{ip}\n"));
+                next
+            }
+            ExclusionEdit::Replace { previous, list } => {
+                if previous != &self.text {
+                    return Err(io::Error::other(
+                        "Список уже изменён. Скопируйте свои правки и перечитайте список.",
+                    ));
+                }
+                list.clone()
+            }
+        };
+        Self::parse(text)
+    }
+}
+
+// В R2W одна программа может иметь независимые подтверждения в разных
+// сетях и профилях. Совпадения одного имени для удаления опыта недостаточно.
+fn scope(b: &Binding) -> Option<(String, String, GroupKey)> {
+    Some((
+        b.target.host.clone(),
+        b.report.plan_id.clone(),
+        GroupKey::from_target(&b.target)?,
+    ))
+}
+
+impl Config {
+    pub fn remove_excluded(&mut self) -> io::Result<usize> {
+        let list = &self.exclusions;
+        if list.ranges.is_empty() {
+            return Ok(0);
+        }
+        let c = &mut self.catalog;
+        c.experience.retain(|entry| !list.matches(&entry.target));
+        let before = c.rows.len();
+        let mut removed = HashSet::new();
+        c.rows.retain(|b| {
+            if !list.matches(&b.target) {
+                return true;
+            }
+            if let Some(key) = scope(b) {
+                removed.insert(key);
+            }
+            false
+        });
+        if before == c.rows.len() {
+            return Ok(0);
+        }
+        if !removed.is_empty() && !c.domain_state.observations.is_empty() {
+            for b in &c.rows {
+                if let Some(key) = scope(b) {
+                    removed.remove(&key);
+                }
+            }
+            let state = &mut c.domain_state;
+            state
+                .observations
+                .retain(|o| !removed.contains(&(o.name.clone(), o.plan_id.clone(), o.key.clone())));
+            state.rebuild()?;
+        }
+        c.discard_empty_boxes(None);
+        Ok(before - c.rows.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Evidence, Recipe, now};
+
+    fn binding(host: &str, peer: &str, network: &str) -> Binding {
+        Binding {
+            target: Target {
+                network: network.into(),
+                interface: 1,
+                backend: 1,
+                endpoint: peer.parse().unwrap(),
+                host: host.into(),
+                transport: 6,
+                shape: r2o_core::control::SHAPE_MODERN,
+                profile: 1,
+                prefix: false,
+            },
+            recipe: Recipe::Middle,
+            evidence: Evidence::Protocol,
+            at: now(),
+            ms: 1,
+            report: Default::default(),
+        }
+    }
+
+    #[test]
+    fn list_preserves_comments_limits_and_previous_version() {
+        let text = "# Список\r\n192.0.2.7/25 # Общая сеть";
+        let a = Exclusions::parse(text.to_owned()).unwrap();
+        let add = |s: &str| ExclusionEdit::Add(s.parse().unwrap());
+        assert_eq!(a.edited(&add("192.0.2.127")).unwrap().text(), text);
+        let b = a.edited(&add("2001:db8::5")).unwrap();
+        assert_eq!(b.text(), format!("{text}\n2001:db8::5\n"));
+        let replace = ExclusionEdit::Replace {
+            previous: text.into(),
+            list: String::new(),
+        };
+        assert!(b.edited(&replace).is_err());
+        assert!(a.edited(&replace).unwrap().blank());
+        for invalid in [
+            "# тест\n192.0.2.7:443",
+            "bad",
+            "::/129",
+            "\0",
+            "10.0.0.9/33",
+        ] {
+            assert!(Exclusions::parse(invalid.into()).is_err());
+        }
+        let max = Exclusions::parse("#".repeat(r2o_core::cidr::MAX_BYTES)).unwrap();
+        assert!(max.edited(&add("192.0.2.127")).is_err());
+        let original: Config = serde_json::from_str("{}").unwrap();
+        assert!(original.exclusions.blank());
+        assert!(
+            !serde_json::to_string(&original)
+                .unwrap()
+                .contains("exclusions")
+        );
+        assert!(serde_json::from_str::<Config>(r#"{"exclusions":"invalid"}"#).is_err());
+    }
+
+    #[test]
+    fn removing_one_server_keeps_shared_group_and_unrelated_owners() {
+        let mut config = Config::default();
+        for (host, peer, network) in [
+            ("a.example.org", "192.0.2.1:443", "A"),
+            ("a.example.org", "192.0.2.254:443", "A"),
+            ("a.example.org", "192.0.2.7:8443", "A"),
+            ("b.example.org", "[2001:db8::5]:443", "A"),
+            ("b.example.org", "[2001:db8::6]:443", "B"),
+            ("c.example.org", "192.0.2.128:443", "B"),
+        ] {
+            let c = &mut config.catalog;
+            c.save(binding(host, peer, network), 1);
+            c.domain_state.confirmed(&c.rows[0]);
+        }
+        assert_eq!(config.catalog.rows.len(), 6);
+        assert_eq!(config.catalog.domain_state.observations.len(), 5);
+        config.exclusions = Exclusions::parse("192.0.2.0/25\n2001:db8::5".into()).unwrap();
+        assert_eq!(config.remove_excluded().unwrap(), 3);
+        assert_eq!(config.remove_excluded().unwrap(), 0);
+        let restored: Config =
+            serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        let c = &restored.catalog;
+        assert_eq!(c.experience.len(), 3);
+        assert_eq!(c.rows.len(), 3);
+        assert_eq!(c.domain_state.observations.len(), 3);
+        for b in &c.rows {
+            assert!(!restored.exclusions.contains(b.target.endpoint.ip()));
+            assert!(c.boxes.iter().any(|owner| owner.owns(b)));
+            assert!(
+                c.domain_state
+                    .observations
+                    .iter()
+                    .any(|o| o.name == b.target.host
+                        && o.plan_id == b.report.plan_id
+                        && o.key == GroupKey::from_target(&b.target).unwrap())
+            );
+        }
+    }
+}

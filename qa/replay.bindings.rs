@@ -247,7 +247,34 @@ fn parity_binding_history() {
             choices += 1;
             total += 1;
         }
+        // Продолжаем обе истории с одинаковыми списками адресов. Меняем
+        // порядок семейств и проверяем повторное применение после очистки.
+        let mut config = crate::Config {
+            catalog: c,
+            ..Default::default()
+        };
+        let mut lists = [
+            "198.51.100.0/24",
+            "192.0.2.1",
+            "2001:db8::/32",
+            "::/0\n0.0.0.0/0",
+        ];
+        if series % 2 == 1 {
+            lists.swap(1, 2);
+        }
+        for (index, list) in lists.into_iter().enumerate() {
+            config.exclusions = crate::Exclusions::parse(list.into()).unwrap();
+            let ranges = r2o_core::cidr::Cidrs::user(list).unwrap();
+            let expected = original.remove_excluded(&ranges).unwrap();
+            assert_eq!(config.remove_excluded().unwrap(), expected);
+            check_state(&config.catalog, &original, (series, 128 + index as u32));
+        }
+        assert!(config.catalog.rows.is_empty());
     }
+    println!(
+        "Исключения R2O и R2W после каждой серии, проверок {}",
+        64 * 4
+    );
     assert!(clears > 1000 && offered > 2000);
     println!("Очереди коробок R2O и R2W: {choices}, предложено планов {offered}");
     println!("Привязки R2O и R2W: {total} событий, прямых проверок {clears}, выборов {choices}");

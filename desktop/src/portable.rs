@@ -219,6 +219,10 @@ impl Session {
         {
             let config = Config {
                 enabled: false,
+                exclusions: s
+                    .exclusions
+                    .clone()
+                    .ok_or_else(|| io::Error::other("Движок не вернул список исключений"))?,
                 meta_enabled: s.meta_enabled,
                 telegram: s.telegram,
                 telegram_cf: s.telegram_cf,
@@ -277,6 +281,10 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         Command::TelegramNoTcp(disabled) => c.telegram_no_tcp = disabled,
         Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
         Command::Clear => c.catalog.clear(),
+        Command::Exclusions(ref edit) => {
+            c.exclusions = c.exclusions.edited(edit)?;
+            c.remove_excluded()?;
+        }
         Command::Status
         | Command::Overview
         | Command::Monitor
@@ -319,6 +327,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         .filter(|_| before == after)
         .map(|key| (key, snapshot.clone()));
     if !brief {
+        snapshot.exclusions = Some(c.exclusions);
         snapshot.experience = c.catalog.experience;
         snapshot.domain_state = c.catalog.domain_state;
         snapshot.catalog = c.catalog.rows;

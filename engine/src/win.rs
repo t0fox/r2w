@@ -226,7 +226,7 @@ impl Server {
                 PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
                 1,
                 PIPE_BUFFER as u32,
-                MAX_REQUEST as u32,
+                8192,
                 100,
                 &attrs,
             );
@@ -260,7 +260,7 @@ impl Server {
                 sleep(WAIT);
                 continue;
             }
-            let mut b = [0; 512];
+            let mut b = [0; 8192];
             match self.0.read(&mut b) {
                 Ok(0) => return Err(invalid()),
                 Ok(n) => {
@@ -345,8 +345,9 @@ impl Server {
         r
     }
 }
-// Восемь доменов по 253 байта, оболочка команды JSON и перевод строки.
-const MAX_REQUEST: usize = 2304;
+// Два списка по 64 КиБ. При передаче управляющего символа JSON
+// может записать один байт шестью символами. Буфер канала выделяется отдельно.
+const MAX_REQUEST: usize = 12 * r2o_core::cidr::MAX_BYTES + 1024;
 pub struct Disk(pub PathBuf);
 
 fn state_size(size: u64) -> io::Result<usize> {
@@ -375,6 +376,7 @@ impl Disk {
                 state_size(bytes.len() as u64)?;
                 let mut c: Config = serde_json::from_slice(&bytes)?;
                 drop(bytes);
+                c.remove_excluded()?;
                 c.catalog.prune(now());
                 let folded = c.catalog.fold_equivalent_plans();
                 Ok((c, folded))

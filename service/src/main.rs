@@ -215,8 +215,46 @@ impl Service {
             self.tg.take();
         }
     }
+    fn update_exclusions(&mut self, edit: &engine::ExclusionEdit) -> io::Result<()> {
+        let next = {
+            let e = self.engine.lock().unwrap();
+            let current = &e.config.exclusions;
+            let next = current.edited(edit)?;
+            if next.text() == current.text() {
+                return Ok(());
+            }
+            next
+        };
+        // Не держим блокировку движка при завершении его рабочих потоков.
+        // Переносной сеанс сохраняет только панель, как и для остальных настроек.
+        self.followup.cancel();
+        self.backend.take();
+        self.probe = Default::default();
+        let change = (|| {
+            let mut config = self.engine.lock().unwrap().config.clone();
+            config.exclusions = next;
+            let removed = config.remove_excluded()?;
+            if let Some(disk) = &self.disk {
+                disk.store(&config)?;
+                self.write_error.clear();
+            }
+            let mut e = self.engine.lock().unwrap();
+            e.apply_exclusions(config, removed);
+            e.dirty = false;
+            Ok(())
+        })();
+        // При ошибке записи возобновляем работу с предыдущими настройками.
+        self.reconcile(None);
+        change
+    }
+
     fn request(&mut self, cmd: Command) -> Snapshot {
-        if cmd == Command::TelegramCheck {
+        let mut exclusion_error = String::new();
+        if let Command::Exclusions(ref edit) = cmd {
+            if let Err(error) = self.update_exclusions(edit) {
+                exclusion_error = error.to_string();
+            }
+        } else if cmd == Command::TelegramCheck {
             if let Some(tg) = &self.tg {
                 tg.check(&self.engine);
             }
@@ -270,6 +308,8 @@ impl Service {
         let process_times = engine::win::process_times();
         let e = self.engine.lock().unwrap();
         Snapshot {
+            exclusions: (!brief && cmd != Command::Monitor).then(|| e.config.exclusions.clone()),
+            exclusion_error,
             process_times,
             network_epoch: format!("{}:{}", process_times.map_or(0, |t| t.0), e.network_epoch()),
             catalog_revision: format!(

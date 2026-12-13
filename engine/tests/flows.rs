@@ -2102,3 +2102,81 @@ fn parallel_replies_count_independent_sockets_once_even_in_reverse_order() {
         assert_eq!(restored.catalog.rows[0].report.confirmations, 24);
     }
 }
+
+#[test]
+fn excluded_peer_skips_both_directions_on_every_port_and_cannot_relearn() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let request = frame(v6, true, 443, false, HELLO);
+        let response = frame(v6, false, 443, false, &server());
+        e.process(&request, true, 1, &mut sink);
+        assert_eq!(e.activity().len(), 1);
+        let mut c = e.config.clone();
+        let text = if v6 { "::2/127" } else { "0.0.0.2/31" };
+        c.exclusions = Exclusions::parse(text.into()).unwrap();
+        let epoch = e.network_epoch();
+        e.apply_exclusions(c, 0);
+        assert_ne!(e.network_epoch(), epoch);
+        sink.0.clear();
+        let mut packets = vec![response.clone(), request.clone(), response.clone()];
+        for (port, udp) in [
+            (80, false),
+            (8443, false),
+            (443, true),
+            (53, true),
+            (50000, true),
+        ] {
+            packets.push(frame(v6, true, port, udp, HELLO));
+            packets.push(frame(v6, false, port, udp, &server()));
+        }
+        for (i, p) in packets.iter().enumerate() {
+            e.process(p, i % 2 == 1, 1, &mut sink);
+        }
+        assert_eq!(sink.0, packets);
+        assert_eq!(e.stats.applied, 0);
+        assert!(e.activity().is_empty() && e.outcomes.is_empty());
+        assert!(e.config.catalog.rows.is_empty() && e.config.catalog.experience.is_empty());
+        e.clear();
+        assert_eq!(e.config.exclusions.text(), text);
+        let mut c = e.config.clone();
+        c.exclusions = Default::default();
+        e.apply_exclusions(c, 0);
+        e.process(&request, true, 1, &mut sink);
+        e.process(&response, false, 1, &mut sink);
+        assert_eq!(e.config.catalog.rows.len(), 1);
+        assert_eq!(e.config.catalog.rows[0].report.confirmations, 1);
+    }
+}
+
+#[test]
+fn exclusion_change_retires_pending_running_and_late_checks() {
+    use std::time::Instant;
+    for v6 in [false, true] {
+        let mut e = init();
+        e.tick(Instant::now());
+        for n in 1..=3 {
+            fail_for_check(&mut e, n, v6);
+        }
+        let check = e.next_check(Instant::now()).unwrap();
+        assert_eq!(e.check_status(Instant::now()).len(), 3);
+        let mut config = e.config.clone();
+        let list = if v6 {
+            "2606:4700::/64"
+        } else {
+            "93.184.216.0/24"
+        };
+        config.exclusions = Exclusions::parse(list.into()).unwrap();
+        e.apply_exclusions(config, 0);
+        assert!(e.check_status(Instant::now()).is_empty());
+        assert!(!e.check_current(&check));
+        e.end_check(check, true);
+        fail_for_check(&mut e, 1, v6);
+        assert_eq!(e.stats.probe_ok, 0);
+        assert!(e.config.catalog.domain_state.empty());
+        assert!(e.config.catalog.rows.is_empty());
+        assert!(e.check_status(Instant::now()).is_empty());
+        fail_for_check(&mut e, 2, !v6);
+        assert_eq!(e.check_status(Instant::now()).len(), 1);
+    }
+}

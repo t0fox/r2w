@@ -214,3 +214,82 @@ fn named_pipe_transfers_large_catalog_then_a_small_status() {
         assert!(serde_json::to_vec(&result).unwrap() == bytes);
     }
 }
+
+// Изолированный стенд создаётся tests/smoke.ps1 перед установкой.
+// Выбираем адрес только из результатов уже выполненной проверки.
+#[test]
+#[ignore = "Только для одноразовой Windows CI после сетевого прогона"]
+fn installed_service_exclusions() {
+    use r2w_engine::{ExclusionEdit, Ipc, win::Local};
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    let file = std::path::PathBuf::from(std::env::var_os("R2W_TEST_STATE").unwrap());
+    let disk = Disk(file);
+    let status = Local.request(Command::Status).unwrap();
+    assert!(status.enabled && status.desired && status.error.is_empty());
+    assert_eq!(status.exclusions.as_ref().unwrap().text(), "");
+    let ip = status
+        .catalog
+        .first()
+        .expect("Нет контрольной привязки")
+        .target
+        .endpoint
+        .ip();
+    let removed = status
+        .catalog
+        .iter()
+        .filter(|b| b.target.endpoint.ip() == ip)
+        .count();
+    let other: Vec<_> = status
+        .catalog
+        .iter()
+        .filter(|b| b.target.endpoint.ip() != ip)
+        .collect();
+    let update = |edit| Local.request(Command::Exclusions(edit)).unwrap();
+    let replace = |previous: &str, list: &str| ExclusionEdit::Replace {
+        previous: previous.into(),
+        list: list.into(),
+    };
+    let rejected = update(replace("", "192.0.2.3/40"));
+    assert!(!rejected.exclusion_error.is_empty());
+    assert_eq!(rejected.network_epoch, status.network_epoch);
+    let applied = update(ExclusionEdit::Add(ip));
+    assert!(applied.enabled && applied.error.is_empty() && applied.exclusion_error.is_empty());
+    assert_ne!(applied.network_epoch, status.network_epoch);
+    assert!(applied.catalog.iter().all(|b| b.target.endpoint.ip() != ip));
+    assert!(
+        applied
+            .experience
+            .iter()
+            .all(|r| r.target.endpoint.ip() != ip)
+    );
+    for b in &other {
+        assert!(
+            applied
+                .catalog
+                .iter()
+                .any(|r| r.target == b.target && r.report.plan_id == b.report.plan_id)
+        );
+    }
+    let previous = applied.exclusions.as_ref().unwrap().text();
+    let stored = disk.load().unwrap();
+    assert!(stored.enabled && stored.exclusions.contains(ip));
+    assert!(
+        stored
+            .catalog
+            .rows
+            .iter()
+            .all(|b| b.target.endpoint.ip() != ip)
+    );
+    let stale = update(replace("", ""));
+    assert!(!stale.exclusion_error.is_empty());
+    assert_eq!(stale.network_epoch, applied.network_epoch);
+    let cleared = update(replace(previous, ""));
+    assert!(cleared.enabled && cleared.error.is_empty() && cleared.exclusion_error.is_empty());
+    assert_eq!(cleared.exclusions.unwrap().text(), "");
+    assert_eq!(disk.load().unwrap().exclusions.text(), "");
+    assert_ne!(applied.network_epoch, cleared.network_epoch);
+    println!(
+        "Исключения с драйвером, удалено {removed}, сохранено {}, отклонены две неверные правки",
+        other.len()
+    );
+}

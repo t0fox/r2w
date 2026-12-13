@@ -262,6 +262,9 @@ fn session<S: Read + Write>(
     let port = s.local_addr()?.as_socket().unwrap().port();
     {
         let mut e = engine.lock().unwrap();
+        if e.config.exclusions.contains(addr.ip()) {
+            return Err(io::Error::other("Адрес исключён из обработки"));
+        }
         if e.network != t.network
             || job.is_some_and(|(job, stop)| stop.stopped() || !e.check_current(job))
         {

@@ -132,6 +132,15 @@ public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
         Write-Host "Client results for panel $($after.outcomes.Count), saved bindings $($after.catalog.Count)"
         if ($after.stats.local_errors -or !$after.stats.packets) {throw 'Packet path failed'}
 
+        if ($env:GITHUB_ACTIONS -eq 'true') {
+            $env:R2W_TEST_STATE = Join-Path $base 'app\state.json'
+            try {
+                cargo test --release --locked --offline --target x86_64-pc-windows-msvc -p r2w-engine --test catalog_windows -- --ignored --exact installed_service_exclusions --nocapture
+                if ($LASTEXITCODE) {throw 'Ошибка проверки исключений с драйвером'}
+            } finally {
+                Remove-Item -LiteralPath Env:R2W_TEST_STATE
+            }
+        }
         & $svc --meta-on | Out-Null
         Start-Sleep 9
         $meta = Read-ServiceSnapshot

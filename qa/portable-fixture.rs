@@ -1,7 +1,16 @@
 // Этот модуль добавляется к portable.rs только во временной копии стенда.
 // Движок подключается к настоящему IPC, обработка трафика остаётся выключенной.
 pub fn fixture(mode: &str) -> io::Result<()> {
-    let rt = Runtime::unpack(&Config::default())?;
+    if mode == "stop" {
+        use engine::ExclusionEdit;
+        let ip = "192.0.2.7".parse().unwrap();
+        let reply = idle(Command::Exclusions(ExclusionEdit::Add(ip)))?;
+        assert!(reply.exclusions.unwrap().contains(ip));
+        assert!(disk()?.load()?.exclusions.contains(ip));
+        assert!(idle(Command::Overview)?.exclusions.is_none());
+        assert!(idle(Command::Clear)?.exclusions.unwrap().contains(ip));
+    }
+    let rt = Runtime::unpack(&disk()?.load()?)?;
     let child = std::process::Command::new(rt.path.join("R2W-Engine.exe"))
         .current_dir(&rt.path)
         .arg("--session")
@@ -20,6 +29,41 @@ pub fn fixture(mode: &str) -> io::Result<()> {
         session.request(Command::TelegramCf(false))?;
         assert!(!disk()?.load()?.telegram_cf);
         assert!(!snapshot.enabled);
+        if mode == "stop" {
+            use engine::ExclusionEdit;
+            let previous = snapshot.exclusions.unwrap().text().to_owned();
+            assert_eq!(previous, "192.0.2.7\n");
+            let replace = |previous: &str, list: &str| {
+                Command::Exclusions(ExclusionEdit::Replace {
+                    previous: previous.into(),
+                    list: list.into(),
+                })
+            };
+            let large = format!("2001:db8::1/64 #{}", "я".repeat(32_755));
+            let reply = session.request(replace(&previous, &large))?;
+            assert!(reply.exclusion_error.is_empty());
+            assert_eq!(disk()?.load()?.exclusions.text(), large);
+            assert!(session.request(Command::Monitor)?.exclusions.is_none());
+            assert!(
+                !session
+                    .request(replace(&previous, ""))?
+                    .exclusion_error
+                    .is_empty()
+            );
+            assert!(
+                !session
+                    .request(replace(&large, "bad"))?
+                    .exclusion_error
+                    .is_empty()
+            );
+            assert_eq!(disk()?.load()?.exclusions.text(), large);
+            let near_limit = format!("#{}", "\t".repeat(65535));
+            let reply = session.request(replace(&large, &near_limit))?;
+            assert!(reply.exclusion_error.is_empty());
+            let reply = session.request(replace(&near_limit, ""))?;
+            assert!(reply.exclusion_error.is_empty());
+            assert_eq!(disk()?.load()?.exclusions.text(), "");
+        }
         assert!(!session.rt.path.join("state.json").exists());
     }
     fs::write(

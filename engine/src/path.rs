@@ -227,6 +227,14 @@ impl Engine {
         self.stats = Stats::default();
         self.generation += 1;
     }
+    pub fn apply_exclusions(&mut self, config: Config, removed: usize) {
+        self.config = config;
+        self.domains = Default::default();
+        self.reset(self.network.clone());
+        self.catalog_revision += 1;
+        self.record(format!("Исключения применены · удалено привязок {removed}"));
+    }
+
     pub fn clear(&mut self) {
         self.domains = Default::default();
         self.reset(self.network.clone());
@@ -561,6 +569,11 @@ impl Engine {
         let src = SocketAddr::new(v.src.as_ip_addr(), sport);
         let dst = SocketAddr::new(v.dst.as_ip_addr(), dport);
         let (local, peer) = if out { (src, dst) } else { (dst, src) };
+        // Обе стороны соединения проверяем по адресу удалённого узла.
+        // Исключённый пакет возвращается без изменения и без обучения.
+        if self.config.exclusions.contains(peer.ip()) {
+            return None;
+        }
         let mut k = Key {
             local,
             peer,
