@@ -269,7 +269,7 @@ impl Service {
                     *result.lock().unwrap() = message;
                 });
             }
-        } else if !matches!(cmd, Command::Status | Command::Overview | Command::Monitor) {
+        } else if !cmd.query() {
             {
                 let mut e = self.engine.lock().unwrap();
                 match cmd {
@@ -304,11 +304,14 @@ impl Service {
                 self.engine.lock().unwrap().record("Обработка отключена")
             }
         }
-        let brief = cmd == Command::Overview;
+        let telegram = cmd == Command::TelegramMonitor;
+        let brief = telegram || cmd == Command::Overview;
+        // Выборка сеансов нужна только для вкладки Telegram и полного снимка.
+        let details = telegram || !cmd.partial();
         let process_times = engine::win::process_times();
         let e = self.engine.lock().unwrap();
         Snapshot {
-            exclusions: (!brief && cmd != Command::Monitor).then(|| e.config.exclusions.clone()),
+            exclusions: (!cmd.partial()).then(|| e.config.exclusions.clone()),
             exclusion_error,
             process_times,
             network_epoch: format!("{}:{}", process_times.map_or(0, |t| t.0), e.network_epoch()),
@@ -344,22 +347,22 @@ impl Service {
                 .take(if brief { 1 } else { 80 })
                 .cloned()
                 .collect(),
-            domain_state: if brief || cmd == Command::Monitor {
+            domain_state: if cmd.partial() {
                 Default::default()
             } else {
                 e.config.catalog.domain_state.clone()
             },
-            experience: if brief || cmd == Command::Monitor {
+            experience: if cmd.partial() {
                 Vec::new()
             } else {
                 e.config.catalog.experience.clone()
             },
-            boxes: if brief || cmd == Command::Monitor {
+            boxes: if cmd.partial() {
                 Vec::new()
             } else {
                 e.config.catalog.boxes.clone()
             },
-            catalog: if brief || cmd == Command::Monitor {
+            catalog: if cmd.partial() {
                 Vec::new()
             } else {
                 e.config.catalog.rows.clone()
@@ -379,9 +382,9 @@ impl Service {
             telegram_activity: self
                 .tg
                 .as_ref()
-                .map(|tg| tg.policy.activity.stats.lock().unwrap().clone())
+                .map(|tg| tg.policy.activity.snapshot(details))
                 .unwrap_or_default(),
-            dc_checks: if brief {
+            dc_checks: if brief && !telegram {
                 Vec::new()
             } else {
                 self.tg

@@ -92,6 +92,16 @@ async fn exchange(
     client.bind((Ipv4Addr::LOCALHOST, 0).into())?;
     // Отмечаем точный локальный сокет до начала соединения. Отмена снимает отметку.
     let _probe = activity.probe(client.local_addr()?, dc, media, via);
+    client_exchange(client, port, dst, dc, media).await
+}
+
+async fn client_exchange(
+    client: TcpSocket,
+    port: u16,
+    dst: Ipv4Addr,
+    dc: u8,
+    media: bool,
+) -> io::Result<bool> {
     let mut socket = client.connect((Ipv4Addr::LOCALHOST, port).into()).await?;
     socket.write_all(&[5, 1, 0]).await?;
     let mut method = [0; 2];
@@ -231,9 +241,17 @@ mod tests {
             ok += usize::from(matches!(chat, Ok(Ok(true))))
                 + usize::from(matches!(media, Ok(Ok(true))));
         }
-        let _ = done.send(());
-        service.await.unwrap().unwrap();
-        let stats = policy.activity.stats.lock().unwrap();
+        let stats = policy.activity.snapshot(true);
+        let runtime = stats.runtime.as_ref().unwrap();
+        assert_eq!(
+            (
+                runtime.accepted_connections,
+                runtime.mtproto_success,
+                runtime.client_response_latency_samples
+            ),
+            (0, 0, 0)
+        );
+        assert!(runtime.active_sessions.is_empty() && runtime.ttfb.is_empty());
         assert_eq!(
             (
                 stats.active,
@@ -244,6 +262,49 @@ mod tests {
             (0, 0, 0, 0)
         );
         assert_eq!(ok, 12, "Проверка всех ответов CFProxy");
+
+        // Обычные сокеты клиента вне списка проверок. Используем тот же
+        // обмен без авторизации, чтобы сверить счётчики и повторный вход.
+        for round in 1..=2 {
+            let client = async |media| {
+                let socket = TcpSocket::new_v4().unwrap();
+                socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+                let dst = dc_address(4, media).unwrap();
+                tokio::time::timeout(
+                    Duration::from_secs(13),
+                    client_exchange(socket, port, dst, 4, media),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            };
+            assert_eq!(tokio::join!(client(false), client(true)), (true, true));
+            let finished = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let stats = policy.activity.snapshot(true);
+                    if stats.active == 0 && stats.runtime.as_ref().unwrap().active_connections == 0
+                    {
+                        break stats;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let counters = finished.runtime.unwrap();
+            assert_eq!(counters.accepted_connections, 2 * round);
+            assert_eq!(counters.mtproto_success, 2 * round);
+            assert_eq!(counters.client_response_latency_samples as u64, 2 * round);
+            assert_eq!(counters.sessions_by_route.values().sum::<u64>(), 2 * round);
+            assert!(counters.active_sessions.is_empty() && finished.confirmed == 0);
+            assert!(counters.client_response_latency_p50_us > 0);
+            eprintln!(
+                "Клиент DC4, круг {round} · {}",
+                serde_json::to_string(&counters).unwrap()
+            );
+        }
+        let _ = done.send(());
+        service.await.unwrap().unwrap();
     }
     #[test]
     fn socks_and_worker_use_distinct_media_addresses() {

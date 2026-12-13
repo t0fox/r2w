@@ -138,15 +138,36 @@ async fn relay_media_local_roundtrip() {
         }
         blocks.sort_unstable();
         assert_eq!(blocks, vec![11, 12, 13]);
-        let stats = activity.stats.lock().unwrap().clone();
+        let stats = activity.snapshot(true);
         assert_eq!(
             (stats.active, stats.cf_h2, stats.confirmed, stats.media),
             (1, 1, 1, 1)
         );
         assert_eq!(stats.sent, 3 * MEDIA_BLOCK as u64);
         assert_eq!(stats.received, output.len() as u64);
+        let runtime = stats.runtime.as_ref().unwrap();
+        assert_eq!(
+            (
+                runtime.active_connections,
+                runtime.mtproto_success,
+                runtime.client_response_latency_samples
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(runtime.ttfb["dc4:cf-h2"].count, 1);
+        assert!(runtime.active_sessions[0].first_response_ms.is_some());
+        assert_eq!(
+            runtime.active_sessions[0].bytes_from_upstreams,
+            stats.received
+        );
         drop(session);
-        let closed = activity.stats.lock().unwrap().clone();
+        let closed = activity.snapshot(true);
+        let runtime = closed.runtime.as_ref().unwrap();
+        assert_eq!(
+            (runtime.active_connections, runtime.mtproto_success),
+            (0, 1)
+        );
+        assert!(runtime.active_sessions.is_empty());
         assert_eq!(
             (closed.active, closed.cf_h2, closed.confirmed, closed.media),
             (0, 0, 0, 0)

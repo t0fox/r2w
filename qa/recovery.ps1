@@ -63,6 +63,11 @@ try {
         if ($routes | Where-Object { $_.via -eq 'HTTP/2' -and (-not $media -or $_.dc -eq 203) }) {throw 'HTTP/2 выбран вне медиа DC1–DC5'}
         Write-Host "Telegram DC1-5,203 via=$($routes.via -join ',') media=$media states=$($routes.stage -join ',') ms=$($routes.ms -join ',')"
     }
+    $telemetry = (Read-State).telegram_activity.runtime
+    if (!$telemetry -or $telemetry.accepted_connections -ne 0 -or $telemetry.mtproto_success -ne 0 -or $telemetry.client_response_latency_samples -ne 0) {
+        throw 'Проверка DC попала в счётчики клиента'
+    }
+    Write-Host 'Проверки DC отдельно от клиентских сеансов и задержек'
     & $svc --telegram-off | Out-Null
     if ((Read-State).dc_checks.Count) {throw 'Stale DC results after stop'}
     & $svc --disable | Out-Null

@@ -164,6 +164,10 @@ public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
             if ($s.ReadByte() -ne 5 -or $s.ReadByte() -ne 0) { throw 'Telegram SOCKS negotiation failed' }
             Write-Host 'Telegram local SOCKS5 handshake passed'
         } finally { $tg.Dispose() }
+        $activity = (Read-ServiceSnapshot).telegram_activity
+        if (!$activity.supports_monitor -or !$activity.runtime -or $activity.runtime.accepted_connections -ne 0 -or $activity.runtime.mtproto_success -ne 0) {
+            throw 'Приветствие SOCKS5 не должно подтверждать сеанс MTProto'
+        }
         & $svc --telegram-off | Out-Null
         & $svc --disable | Out-Null
         if ((Read-ServiceSnapshot).enabled) {throw 'still enabled'}

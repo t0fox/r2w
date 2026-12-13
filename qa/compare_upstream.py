@@ -102,6 +102,15 @@ socks = source("vendor/tg-ws-proxy-rs/src/inbound/socks.rs").decode()
 for dc in range(1, 6):
     octets = socks.split(f"(-{dc}, v4(", 1)[1].split(")", 1)[0]
     check("service/src/tg_check.rs", f"{dc} => [{octets}],")
+# Проверяем обе формулы отдельно. У клиентской выборки и TTFB отличаются
+# единицы измерения и правило округления индекса.
+stats = "crates/r2o-telegram/src/stats.rs"
+telemetry = "service/src/telegram/policy/telemetry.rs"
+for name in ("MAX_COUNTER_KEYS", "MAX_TTFB_SAMPLES", "MAX_ACTIVE_ROUTE_SESSIONS", "CLIENT_LATENCY_SAMPLES"):
+    check(telemetry, fragment(stats, f"const {name}:", ";") + ";")
+check(telemetry, fragment(stats, "let percentile = |p: usize|", "let last_success_ms ="))
+check(telemetry, fragment(stats, "fn percentile_stats(", "\n}").replace(
+    "LatencyPercentiles", "TelegramPercentiles") + "\n}")
 h2 = "crates/r2o-telegram/src/cf_h2.rs"
 for begin, end in (("const MAX_PACKET:", "static CONNECTIONS:"),
                    ("fn reserve_media_window(", "pub(crate) async fn relay("),

@@ -640,6 +640,8 @@ impl MediaClient {
                             let observed = observer.observe(&header).and_then(|_| observer.observe(&reply.bytes));
                             if observed == Ok(true) {
                                 confirmed = true;
+                                let latency = first.expect("ответ следует за запросом").elapsed();
+                                telemetry.media_confirmed(latency);
                             }
                         }
                         encrypt.apply_keystream(&mut header);
@@ -650,7 +652,6 @@ impl MediaClient {
                         writer.write_all(&reply.bytes).await.map_err(|e| MediaError::new("client", e))?;
                         if confirmed {
                             route.confirmed();
-                            telemetry.media_confirmed();
                         }
                     }
                     _ = async {

@@ -1,5 +1,7 @@
 //! Адаптация RouterPolicy и WssFeedback из r2o-telegram/src/upstream.rs.
 //! Прозрачная маршрутизация Linux не участвует в локальном режиме SOCKS5.
+mod telemetry;
+
 use super::cf_h2;
 use super::response::MtprotoResponseObserver;
 use engine::TelegramActivity;
@@ -12,6 +14,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use telemetry::{Connection, Counters};
 use tg_ws_proxy_rs::{
     config::Config,
     crypto::{AesCtr256, ProtoTag},
@@ -43,7 +46,7 @@ struct Edge {
 
 #[derive(Default, Debug)]
 pub(crate) struct Activity {
-    pub stats: Mutex<TelegramActivity>,
+    stats: Mutex<Counters>,
     failed: Mutex<HashMap<Edge, Instant>>,
     preferred: Mutex<HashMap<(Transport, u32, bool), String>>,
     offsets: Mutex<HashMap<(u32, bool), usize>>,
@@ -88,7 +91,7 @@ impl Activity {
         }
     }
     fn dial_failure(&self, path: Transport, dc: u32, media: bool, reason: &str) {
-        let mut stats = self.stats.lock().unwrap();
+        let stats = &mut self.stats.lock().unwrap().current;
         stats.dial_failures += 1;
         let kind = if media {
             "медиа"
@@ -99,7 +102,9 @@ impl Activity {
     }
     fn failure(&self, edge: &Edge, reason: &str, stalled: bool) {
         self.pause(edge);
-        let mut stats = self.stats.lock().unwrap();
+        let mut counters = self.stats.lock().unwrap();
+        counters.failure(edge.path);
+        let stats = &mut counters.current;
         stats.failures += 1;
         stats.stalls += u64::from(stalled);
         let kind = if edge.media {
@@ -137,6 +142,8 @@ impl Drop for Probe<'_> {
 
 #[derive(Default)]
 struct Pending {
+    client: Option<Arc<Connection>>,
+    first_sent: Option<Instant>,
     observer: Option<MtprotoResponseObserver>,
     since: Option<Instant>,
     confirmed: bool,
@@ -144,6 +151,7 @@ struct Pending {
 }
 
 pub(super) struct Session {
+    id: u64,
     activity: Arc<Activity>,
     edge: Edge,
     diagnostic: bool,
@@ -151,33 +159,55 @@ pub(super) struct Session {
     request: Notify,
 }
 impl Session {
+    #[cfg(test)]
     fn new(activity: Arc<Activity>, edge: Edge, diagnostic: bool) -> Self {
+        let client = (!diagnostic).then(|| Connection::begin(&activity, edge.dc, edge.media));
+        Self::for_client(activity, edge, client.as_ref())
+    }
+
+    fn for_client(activity: Arc<Activity>, edge: Edge, client: Option<&Arc<Connection>>) -> Self {
         Self {
+            id: client.map_or(0, |c| c.id),
             activity,
             edge,
-            diagnostic,
-            pending: Mutex::default(),
+            diagnostic: client.is_none(),
+            pending: Mutex::new(Pending {
+                client: client.cloned(),
+                ..Default::default()
+            }),
             request: Notify::new(),
         }
     }
     fn activate(&self, observer: Option<MtprotoResponseObserver>) {
         let mut p = self.pending.lock().unwrap();
-        if self.diagnostic || p.active {
+        if p.client.is_none() || p.active {
             return;
         }
         p.active = true;
         p.observer = observer;
-        let mut stats = self.activity.stats.lock().unwrap();
+        let mut counters = self.activity.stats.lock().unwrap();
+        counters.connected(self.id, &self.edge);
+        let stats = &mut counters.current;
         stats.active += 1;
         stats.media += usize::from(self.edge.media);
-        *self.edge.path.count(&mut stats) += 1;
+        *self.edge.path.count(stats) += 1;
         stats.dc203 += usize::from(self.edge.dc == 203);
     }
-    pub(super) fn media_confirmed(&self) {
+    fn confirm(&self, p: &mut Pending, ttfb: Duration) {
+        if let Some(client) = &p.client {
+            p.confirmed = true;
+            let elapsed = client.started.elapsed();
+            self.activity
+                .stats
+                .lock()
+                .unwrap()
+                .response(self.id, &self.edge, ttfb, elapsed);
+        }
+    }
+    pub(super) fn media_confirmed(&self, ttfb: Duration) {
         let mut p = self.pending.lock().unwrap();
         if p.active && !p.confirmed {
-            p.confirmed = true;
-            self.activity.stats.lock().unwrap().confirmed += 1;
+            self.confirm(&mut p, ttfb);
         }
     }
     fn close(&self) {
@@ -186,10 +216,12 @@ impl Session {
             return;
         }
         p.active = false;
-        let mut stats = self.activity.stats.lock().unwrap();
+        // Последняя ссылка на сеанс освобождается после снятия блокировки счётчиков.
+        let _client = p.client.take();
+        let stats = &mut self.activity.stats.lock().unwrap().current;
         stats.active -= 1;
         stats.media -= usize::from(self.edge.media);
-        *self.edge.path.count(&mut stats) -= 1;
+        *self.edge.path.count(stats) -= 1;
         stats.dc203 -= usize::from(self.edge.dc == 203);
         stats.confirmed -= usize::from(p.confirmed);
     }
@@ -209,9 +241,15 @@ impl WsObserver for Session {
         if !p.active || bytes == 0 {
             return;
         }
-        self.activity.stats.lock().unwrap().sent += bytes as u64;
+        self.activity
+            .stats
+            .lock()
+            .unwrap()
+            .traffic(self.id, bytes, 0);
         if p.since.is_none() && (!p.confirmed || self.edge.media) {
-            p.since = Some(Instant::now());
+            let now = Instant::now();
+            p.first_sent.get_or_insert(now);
+            p.since = Some(now);
             self.request.notify_one();
         }
     }
@@ -220,7 +258,11 @@ impl WsObserver for Session {
         if !p.active || payload.is_empty() {
             return;
         }
-        self.activity.stats.lock().unwrap().received += payload.len() as u64;
+        self.activity
+            .stats
+            .lock()
+            .unwrap()
+            .traffic(self.id, 0, payload.len());
         let Some(observer) = &mut p.observer else {
             return;
         };
@@ -229,11 +271,9 @@ impl WsObserver for Session {
             return;
         };
         let partial = observer.packet_pending();
-        if p.since.is_none() && !p.confirmed {
-            return;
-        }
+        let Some(first) = p.first_sent else { return };
         if complete && !p.confirmed {
-            p.confirmed = true;
+            self.confirm(&mut p, first.elapsed());
             self.activity.failed.lock().unwrap().remove(&self.edge);
             if matches!(self.edge.path, Transport::Worker | Transport::Proxy) {
                 self.activity.preferred.lock().unwrap().insert(
@@ -241,7 +281,6 @@ impl WsObserver for Session {
                     self.edge.name.clone(),
                 );
             }
-            self.activity.stats.lock().unwrap().confirmed += 1;
             if !self.edge.media {
                 p.observer = None;
             }
@@ -262,6 +301,9 @@ impl WsObserver for Session {
             return;
         }
         let p = self.pending.lock().unwrap();
+        if !p.active {
+            return;
+        }
         let message = match reason {
             BridgeEnd::Stalled if p.confirmed => Some("остановилась передача медиа"),
             BridgeEnd::Stalled => Some("нет первого ответа MTProto"),
@@ -319,13 +361,21 @@ impl TcpObserver for Session {
     }
     fn upload(&self, bytes: usize) {
         if !self.diagnostic {
-            self.activity.stats.lock().unwrap().sent += bytes as u64;
+            self.activity
+                .stats
+                .lock()
+                .unwrap()
+                .traffic(self.id, bytes, 0);
         }
     }
     fn download(&self, bytes: usize) {
         // TCP сообщает только число байтов. Для подтверждения MTProto этого недостаточно.
         if !self.diagnostic {
-            self.activity.stats.lock().unwrap().received += bytes as u64;
+            self.activity
+                .stats
+                .lock()
+                .unwrap()
+                .traffic(self.id, 0, bytes);
         }
     }
 }
@@ -526,12 +576,16 @@ impl Policy {
             .collect()
     }
 
-    async fn attempt(&self, edge: Edge, diagnostic: bool) -> Result<RouterUpstream, bool> {
-        if !diagnostic && !self.activity.available(&edge) {
+    async fn attempt(
+        &self,
+        edge: Edge,
+        client: Option<&Arc<Connection>>,
+    ) -> Result<RouterUpstream, bool> {
+        if client.is_some() && !self.activity.available(&edge) {
             return Err(false);
         }
         let _slot = DIRECT_WS_DIALS.acquire().await.map_err(|_| true)?;
-        if !diagnostic && !self.activity.available(&edge) {
+        if client.is_some() && !self.activity.available(&edge) {
             return Err(false);
         }
         let limit = Duration::from_secs(2);
@@ -574,10 +628,10 @@ impl Policy {
             return Ok(RouterUpstream::Ws {
                 stream,
                 packet_framing: edge.path != Transport::Worker,
-                observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic)),
+                observer: Arc::new(Session::for_client(self.activity.clone(), edge, client)),
             });
         }
-        if !diagnostic {
+        if client.is_some() {
             let reason = match dial {
                 WsConnectResult::Redirect(_) => "перенаправление WSS",
                 WsConnectResult::TimedOut => "тайм-аут WSS",
@@ -597,7 +651,7 @@ impl Policy {
         dc: u32,
         media: bool,
         name: String,
-        diagnostic: bool,
+        client: Option<&Arc<Connection>>,
     ) -> Result<RouterUpstream, ()> {
         let mut candidates = Vec::new();
         if let Ok(Ok(addrs)) = timeout(
@@ -617,7 +671,7 @@ impl Policy {
             }
         }
         if candidates.is_empty() {
-            if !diagnostic {
+            if client.is_some() {
                 self.activity
                     .dial_failure(path, dc, media, "DNS не вернул публичный адрес");
             }
@@ -638,7 +692,7 @@ impl Policy {
                             name,
                             endpoint,
                         },
-                        diagnostic,
+                        client,
                     )
                     .await
                 }
@@ -655,18 +709,18 @@ impl Policy {
         dc: u32,
         media: bool,
         name: String,
-        diagnostic: bool,
+        client: Option<&Arc<Connection>>,
     ) -> Result<RouterUpstream, ()> {
         // Один домен с несколькими недоступными адресами не должен исчерпать
         // всё время CFProxy. Worker с одним заданным доменом получает свой срок целиком.
-        let dial = self.cloud_host(path, dc, media, name, diagnostic);
+        let dial = self.cloud_host(path, dc, media, name, client);
         if path != Transport::Proxy || self.domains.len() < 3 {
             return dial.await;
         }
         match timeout(Duration::from_millis(1500), dial).await {
             Ok(result) => result,
             Err(_) => {
-                if !diagnostic {
+                if client.is_some() {
                     self.activity
                         .dial_failure(path, dc, media, "домен не ответил вовремя");
                 }
@@ -741,18 +795,18 @@ impl Policy {
         dc: u32,
         media: bool,
         zone: String,
-        diagnostic: bool,
+        client: Option<&Arc<Connection>>,
     ) -> Result<RouterUpstream, ()> {
         let mut hosts = cf_ws_domains(dc, &[zone], media);
         if !media {
             return self
-                .try_host(Transport::Proxy, dc, media, hosts.remove(0), diagnostic)
+                .try_host(Transport::Proxy, dc, media, hosts.remove(0), client)
                 .await;
         }
         let (winner, _) = race_ws_candidates(
             hosts,
             CF_EDGE_HEDGE_DELAY,
-            |name| self.try_host(Transport::Proxy, dc, media, name, diagnostic),
+            |name| self.try_host(Transport::Proxy, dc, media, name, client),
             |_| false,
         )
         .await;
@@ -763,7 +817,7 @@ impl Policy {
         &self,
         path: Transport,
         req: &RouteRequest,
-        diagnostic: bool,
+        client: Option<&Arc<Connection>>,
     ) -> Option<RouterUpstream> {
         let dc = req.dc;
         let media = req.media;
@@ -773,11 +827,11 @@ impl Policy {
             let (winner, failures) = race_ws_candidates(
                 zones,
                 CF_EDGE_HEDGE_DELAY,
-                |zone| self.proxy_zone(dc, media, zone, diagnostic),
+                |zone| self.proxy_zone(dc, media, zone, client),
                 |_| false,
             )
             .await;
-            if !diagnostic && winner.is_none() {
+            if client.is_some() && winner.is_none() {
                 self.advance_proxy(dc, media, &first, failures.len());
             }
             return winner.map(|(_, route)| route);
@@ -797,7 +851,7 @@ impl Policy {
                             name,
                             endpoint,
                         },
-                        diagnostic,
+                        client,
                     )
                 },
                 |failures| failures.iter().any(|(_, tcp_timeout)| *tcp_timeout),
@@ -806,7 +860,7 @@ impl Policy {
             return winner.map(|(_, route)| route);
         }
         // Предпочтение получает адрес с ответом MTProto в этом DC и классе трафика.
-        if !diagnostic
+        if client.is_some()
             && let Some(host) = self
                 .activity
                 .preferred
@@ -820,14 +874,14 @@ impl Policy {
         let (winner, _) = race_ws_candidates(
             hosts,
             CF_EDGE_HEDGE_DELAY,
-            |name| self.try_host(path, dc, media, name, diagnostic),
+            |name| self.try_host(path, dc, media, name, client),
             |_| false,
         )
         .await;
         winner.map(|(_, route)| route)
     }
 
-    async fn cf_media(&self, dc: u32, diagnostic: bool) -> Option<RouterUpstream> {
+    async fn cf_media(&self, dc: u32, client: Option<&Arc<Connection>>) -> Option<RouterUpstream> {
         let preferred = self
             .activity
             .preferred
@@ -840,7 +894,7 @@ impl Policy {
             .and_then(|host| host.split_once('.'))
             .map(|(_, zone)| zone);
         let qualifies = |zone: &str| {
-            !self.activity.limited(zone) && (diagnostic || !self.media_pool.cooling(dc, zone))
+            !self.activity.limited(zone) && (client.is_none() || !self.media_pool.cooling(dc, zone))
         };
         let zone = sticky
             .filter(|z| self.domains.iter().any(|name| name == z) && qualifies(z))
@@ -851,7 +905,7 @@ impl Policy {
                     .map(String::as_str)
             })?;
         // Проверка из панели не расходует единственную попытку живого клиента.
-        let route = if diagnostic {
+        let route = if client.is_none() {
             cf_h2::LiveRoute::admit(&cf_h2::Pool::default(), dc)?
         } else {
             cf_h2::LiveRoute::admit(&self.media_pool, dc)?
@@ -869,15 +923,15 @@ impl Policy {
                     upstream,
                     zone: zone.into(),
                     route,
-                    session: Session::new(self.activity.clone(), edge, diagnostic),
+                    session: Session::for_client(self.activity.clone(), edge, client),
                 })))
             }
             #[cfg(test)]
-            Err(error) if diagnostic => {
+            Err(error) if client.is_none() => {
                 eprintln!("DC{dc} HTTP/2 · {} · {}", error.stage, error.reason);
                 None
             }
-            Err(error) if !diagnostic && error.is_upstream_failure() => {
+            Err(error) if client.is_some() && error.is_upstream_failure() => {
                 route.failed(zone);
                 if error.http_status == Some(429) {
                     self.activity.rate_limit(zone);
@@ -891,10 +945,16 @@ impl Policy {
     }
 
     async fn route(&self, req: &RouteRequest, diagnostic: bool) -> Option<RouterUpstream> {
+        // Все попытки выбора маршрута относятся к одному подключению клиента.
+        let guard = (!diagnostic).then(|| Connection::begin(&self.activity, req.dc, req.media));
+        let client = guard.as_ref();
         // Как в cf_tiers R2O, Worker получает до половины общего времени.
         let budget = Duration::from_secs(if self.routes.cf { 10 } else { 5 });
         let deadline = Instant::now() + budget;
         for path in self.order(req.dc, req.media) {
+            if let Some(connection) = client {
+                connection.connecting(path);
+            }
             if path == Transport::Tcp {
                 let edge = Edge {
                     path,
@@ -910,7 +970,7 @@ impl Policy {
                     self.activity.selected(req.peer, path);
                 }
                 return Some(RouterUpstream::Tcp {
-                    observer: Arc::new(Session::new(self.activity.clone(), edge, diagnostic)),
+                    observer: Arc::new(Session::for_client(self.activity.clone(), edge, client)),
                 });
             }
             let now = Instant::now();
@@ -923,9 +983,9 @@ impl Policy {
             };
             let connect = async {
                 if path == Transport::MediaH2 {
-                    self.cf_media(req.dc, diagnostic).await
+                    self.cf_media(req.dc, client).await
                 } else {
-                    self.websocket(path, req, diagnostic).await
+                    self.websocket(path, req, client).await
                 }
             };
             match tokio::time::timeout_at(end, connect).await {
@@ -948,7 +1008,7 @@ impl Policy {
             }
         }
         if !diagnostic {
-            let mut stats = self.activity.stats.lock().unwrap();
+            let stats = &mut self.activity.stats.lock().unwrap().current;
             stats.failures += 1;
             stats.last_error = format!("DC{} · нет доступного маршрута · TCP отключён", req.dc);
         }
@@ -1120,13 +1180,13 @@ mod tests {
             panic!("Нет разрешённого резерва")
         };
         observer.connected();
-        assert_eq!(policy.activity.stats.lock().unwrap().tcp, 1);
+        assert_eq!(policy.activity.snapshot(true).tcp, 1);
         drop(observer);
         policy.routes.no_tcp = true;
         assert!(policy.route(&req, true).await.is_none());
-        assert_eq!(policy.activity.stats.lock().unwrap().failures, 0);
+        assert_eq!(policy.activity.snapshot(true).failures, 0);
         assert!(policy.route(&req, false).await.is_none());
-        assert_eq!(policy.activity.stats.lock().unwrap().failures, 1);
+        assert_eq!(policy.activity.snapshot(true).failures, 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1144,21 +1204,21 @@ mod tests {
         };
         let diagnostic = create(true);
         diagnostic.activate(None);
-        diagnostic.media_confirmed();
+        diagnostic.media_confirmed(Duration::from_millis(12));
         TcpObserver::download(&diagnostic, 80);
         let live = create(false);
         live.activate(None);
         TcpObserver::upload(&live, 40);
-        let s = activity.stats.lock().unwrap().clone();
+        let s = activity.snapshot(true);
         assert_eq!(
             (s.cf_h2, s.media, s.confirmed, s.received, s.sent),
             (1, 1, 0, 0, 40)
         );
-        live.media_confirmed();
-        live.media_confirmed();
-        assert_eq!(activity.stats.lock().unwrap().confirmed, 1);
+        live.media_confirmed(Duration::from_millis(12));
+        live.media_confirmed(Duration::from_millis(12));
+        assert_eq!(activity.snapshot(true).confirmed, 1);
         drop(live);
-        let s = activity.stats.lock().unwrap().clone();
+        let s = activity.snapshot(true);
         assert_eq!((s.cf_h2, s.media, s.confirmed), (0, 0, 0));
         for seconds in [45, 90, 180, 300, 300] {
             activity.rate_limit("zone.example");
@@ -1208,7 +1268,7 @@ mod tests {
         for session in &sessions {
             session.start(ProtoTag::Intermediate, None);
         }
-        let s = activity.stats.lock().unwrap().clone();
+        let s = activity.snapshot(true);
         assert_eq!(
             (
                 s.active,
@@ -1223,7 +1283,7 @@ mod tests {
         assert_eq!((s.failures, s.dial_failures), (0, 1));
         assert!(s.last_dial_error.contains("CFProxy · DC203 · медиа"));
         drop(sessions);
-        let s = activity.stats.lock().unwrap().clone();
+        let s = activity.snapshot(true);
         assert_eq!(
             (
                 s.active,
@@ -1279,6 +1339,169 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn latency_keeps_the_first_upload_and_includes_route_selection_only_for_the_client() {
+        let activity = Arc::<Activity>::default();
+        let connection = Connection::begin(&activity, 4, true);
+        connection.connecting(Transport::Worker);
+        tokio::time::advance(Duration::from_millis(50)).await;
+        connection.connecting(Transport::Proxy);
+        let pending = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(
+            (pending.active_connections, pending.accepted_connections),
+            (1, 1)
+        );
+        assert_eq!(pending.active_sessions[0].transport, "CFProxy");
+        assert!(!pending.active_sessions[0].connected);
+        let session = Session::for_client(activity.clone(), edge(), Some(&connection));
+        drop(connection);
+        session.start(ProtoTag::Intermediate, None);
+        tokio::time::advance(Duration::from_millis(7)).await;
+        WsObserver::upload(&session, 40);
+        tokio::time::advance(Duration::from_millis(11)).await;
+        WsObserver::download(&session, &[0, 0, 0, 128]);
+        let mut frame = vec![40, 0, 0, 0];
+        frame.extend([1; 40]);
+        WsObserver::download(&session, &frame[..43]);
+        assert_eq!(activity.snapshot(true).runtime.unwrap().mtproto_success, 0);
+        tokio::time::advance(Duration::from_millis(3)).await;
+        session.client_write_resumed();
+        tokio::time::advance(Duration::from_micros(4500)).await;
+        WsObserver::download(&session, &frame[43..]);
+        WsObserver::upload(&session, 40);
+        WsObserver::download(&session, &frame);
+        let snapshot = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(
+            (
+                snapshot.mtproto_success,
+                snapshot.client_response_latency_samples
+            ),
+            (1, 1)
+        );
+        assert_eq!(snapshot.client_response_latency_last_us, 75500);
+        assert_eq!(snapshot.client_response_latency_p50_us, 75500);
+        assert_eq!(snapshot.ttfb["dc4:cf-proxy"].p95_ms, 18);
+        let s = &snapshot.active_sessions[0];
+        assert_eq!(
+            (
+                s.first_response_ms,
+                s.bytes_from_clients,
+                s.bytes_from_upstreams
+            ),
+            (Some(18), 80, 92)
+        );
+        assert!(s.connected && s.is_media);
+        assert_eq!(s.wire, "wss/443");
+        assert!(activity.snapshot(false).runtime.is_none());
+        session.finished(BridgeEnd::ClientClosed);
+        let done = activity.snapshot(true).runtime.unwrap();
+        assert_eq!((done.active_connections, done.mtproto_success), (0, 1));
+        assert!(done.active_sessions.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guards_cover_cancelled_selection_tcp_and_overflow_without_false_replies() {
+        let activity = Arc::<Activity>::default();
+        let mut connections: Vec<_> = (0..96)
+            .map(|_| Connection::begin(&activity, 4, true))
+            .collect();
+        let pending = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(
+            (
+                pending.accepted_connections,
+                pending.active_connections,
+                pending.active_sessions.len()
+            ),
+            (96, 96, 64)
+        );
+        let active = Session::for_client(activity.clone(), edge(), connections.last());
+        connections.clear();
+        active.activate(None);
+        active.media_confirmed(Duration::from_millis(33));
+        let limited = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(
+            (limited.active_connections, limited.mtproto_success),
+            (1, 1)
+        );
+        assert!(limited.active_sessions.is_empty());
+        drop(active);
+        let tcp = Session::new(
+            activity.clone(),
+            Edge {
+                path: Transport::Tcp,
+                ..edge()
+            },
+            false,
+        );
+        tcp.connected();
+        TcpObserver::upload(&tcp, 72);
+        TcpObserver::download(&tcp, 72);
+        drop(tcp);
+        let ws = Session::new(activity.clone(), edge(), false);
+        ws.start(ProtoTag::Intermediate, None);
+        WsObserver::upload(&ws, 40);
+        ws.finished(BridgeEnd::Stalled);
+        ws.finished(BridgeEnd::UpstreamClosed);
+        let done = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(
+            (
+                done.active_connections,
+                done.accepted_connections,
+                done.mtproto_success,
+                done.mtproto_failure
+            ),
+            (0, 98, 1, 1)
+        );
+        assert_eq!(done.client_response_latency_samples, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn percentiles_keep_separate_windows_and_round_like_the_controller() {
+        let activity = Arc::<Activity>::default();
+        for n in 1..=140 {
+            let session = Session::new(
+                activity.clone(),
+                Edge {
+                    path: Transport::MediaH2,
+                    ..edge()
+                },
+                false,
+            );
+            session.activate(None);
+            tokio::time::advance(Duration::from_millis(n)).await;
+            session.media_confirmed(Duration::from_millis(n));
+        }
+        let s = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(
+            (s.mtproto_success, s.client_response_latency_samples),
+            (140, 128)
+        );
+        assert_eq!(
+            (
+                s.client_response_latency_p50_us,
+                s.client_response_latency_p95_us,
+                s.client_response_latency_last_us
+            ),
+            (76000, 134000, 140000)
+        );
+        let r = &s.ttfb["dc4:cf-h2"];
+        assert_eq!((r.count, r.p50_ms, r.p95_ms, r.p99_ms), (128, 77, 134, 139));
+        let one = Session::new(
+            activity.clone(),
+            Edge {
+                path: Transport::Worker,
+                ..edge()
+            },
+            false,
+        );
+        one.activate(None);
+        one.media_confirmed(Duration::from_millis(29));
+        let s = activity.snapshot(true).runtime.unwrap();
+        assert_eq!(s.ttfb["dc4:cf-h2"].count, 128);
+        assert_eq!(s.ttfb["dc4:cf-worker"].count, 1);
+        assert_eq!(s.last_success_latency_ms, 29);
+    }
+
     #[test]
     fn only_a_live_session_with_a_full_reply_counts() {
         let activity = Arc::<Activity>::default();
@@ -1289,12 +1512,12 @@ mod tests {
         let mut frame = vec![40, 0, 0, 0];
         frame.extend([1; 40]);
         WsObserver::download(&session, &frame[..43]);
-        assert_eq!(activity.stats.lock().unwrap().confirmed, 0);
+        assert_eq!(activity.snapshot(true).confirmed, 0);
         WsObserver::download(&session, &frame[43..]);
-        assert_eq!(activity.stats.lock().unwrap().confirmed, 1);
+        assert_eq!(activity.snapshot(true).confirmed, 1);
         session.finished(BridgeEnd::ClientClosed);
         drop(session);
-        let stats = activity.stats.lock().unwrap().clone();
+        let stats = activity.snapshot(true);
         assert_eq!(
             (stats.active, stats.confirmed, stats.media, stats.failures),
             (0, 0, 0, 0)
@@ -1304,7 +1527,7 @@ mod tests {
         WsObserver::upload(&test, 40);
         WsObserver::download(&test, &frame);
         test.finished(BridgeEnd::Stalled);
-        let stats = activity.stats.lock().unwrap();
+        let stats = activity.snapshot(true);
         assert_eq!(
             (stats.active, stats.confirmed, stats.failures, stats.sent),
             (0, 0, 0, 40)
@@ -1349,6 +1572,6 @@ mod tests {
             .unwrap();
         s.finished(BridgeEnd::Stalled);
         assert!(!activity.available(&edge()));
-        assert_eq!(activity.stats.lock().unwrap().stalls, 1);
+        assert_eq!(activity.snapshot(true).stalls, 1);
     }
 }

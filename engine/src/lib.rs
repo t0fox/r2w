@@ -55,6 +55,7 @@ pub enum Command {
     Status,
     Overview,
     Monitor,
+    TelegramMonitor,
     Enable,
     Disable,
     Stop,
@@ -71,6 +72,15 @@ pub enum Command {
     TelegramNoTcp(bool),
     TelegramOn,
     TelegramOff,
+}
+
+impl Command {
+    pub fn partial(&self) -> bool {
+        matches!(self, Self::Monitor | Self::Overview | Self::TelegramMonitor)
+    }
+    pub fn query(&self) -> bool {
+        self.partial() || matches!(self, Self::Status)
+    }
 }
 
 impl Default for Config {
@@ -185,6 +195,55 @@ pub struct TelegramActivity {
     pub stalls: u64,
     pub failures: u64,
     pub last_error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<TelegramRuntime>,
+    pub supports_monitor: bool,
+}
+
+// Значения за время работы прокси. Список активных сеансов ограничен,
+// а общие счётчики учитывают и сеансы за пределами списка.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramRuntime {
+    pub active_connections: usize,
+    pub accepted_connections: u64,
+    pub mtproto_success: u64,
+    pub mtproto_failure: u64,
+    pub client_response_latency_samples: usize,
+    pub client_response_latency_last_us: u64,
+    pub client_response_latency_p50_us: u64,
+    pub client_response_latency_p95_us: u64,
+    pub last_success_dc: u32,
+    pub last_success_route: String,
+    pub last_success_latency_ms: u64,
+    pub active_sessions: Vec<TelegramSession>,
+    pub sessions_by_route: std::collections::BTreeMap<String, u64>,
+    pub ttfb: std::collections::BTreeMap<String, TelegramPercentiles>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramSession {
+    pub id: u64,
+    pub dc: u32,
+    pub is_media: bool,
+    pub transport: String,
+    pub connected: bool,
+    pub upstream_host: String,
+    pub edge_ip: Option<std::net::IpAddr>,
+    pub wire: String,
+    pub first_response_ms: Option<u64>,
+    pub bytes_from_clients: u64,
+    pub bytes_from_upstreams: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramPercentiles {
+    pub count: usize,
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+    pub p99_ms: u64,
 }
 
 pub const TELEGRAM_DCS: [u8; 6] = [1, 2, 3, 4, 5, 203];
