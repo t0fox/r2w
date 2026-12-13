@@ -142,20 +142,39 @@ export component Overview inherits ScrollView {
         width: root.visible-width; padding: 2px; spacing: 18px;
         Hero {}
         HorizontalLayout { spacing: 18px; CpuCard {horizontal-stretch: 1;} RamCard {horizontal-stretch: 1;} }
-        HorizontalLayout {
-            spacing: 18px;
-            Card {
-                horizontal-stretch: 3;
-                VerticalLayout {padding: 16px; spacing: 4px;
-                    Btn { glyph: @image-url("assets/probes.svg"); text: "Живые поиски"; flat: true; clicked => {D.navigate(1);} }
-                    for row in D.latest: Line {data: row; clicked => {D.action(row.id);} }
+        // Обе карточки сохраняют место при смене числа и длины строк.
+        // Ширина зависит только от окна, прокрутка не меняет размеры заголовков.
+        pair := Rectangle {
+            private property <bool> stacked: root.visible-width < 740px;
+            height: self.stacked ? 586px : 352px;
+            searches := Card {
+                x: 0px; y: 0px; height: 352px;
+                width: pair.stacked ? pair.width : round((pair.width - 18px) * 0.56 / 1px) * 1px;
+                clip: true;
+                Btn {
+                    x: 16px; y: 16px; width: parent.width - 32px; height: 36px;
+                    glyph: @image-url("assets/probes.svg"); text: "Живые поиски"; flat: true;
+                    clicked => { D.navigate(1); }
+                }
+                for row[i] in D.latest: Line {
+                    x: 16px; y: 56px + i * 71px; width: parent.width - 32px; height: 67px;
+                    data: row; clicked => { D.action(row.id); }
                 }
             }
             Card {
-                horizontal-stretch: 2;
-                VerticalLayout {padding: 16px; spacing: 4px;
-                    Btn {glyph: @image-url("assets/boxes.svg"); text: "Каталог обходов"; flat: true; clicked => {D.navigate(2);} }
-                    for row in D.services: Line {data: row; compact: true; clicked => {D.action(row.id);} }
+                x: pair.stacked ? 0px : searches.width + 18px;
+                y: pair.stacked ? 370px : 0px;
+                width: pair.width - self.x; height: pair.stacked ? 216px : 352px;
+                clip: true;
+                Btn {
+                    x: 16px; y: 16px; width: parent.width - 32px; height: 36px;
+                    glyph: @image-url("assets/boxes.svg"); text: "Каталог обходов"; flat: true;
+                    clicked => { D.navigate(2); }
+                }
+                for row[i] in D.services: Line {
+                    x: 16px; y: 56px + i * (self.height + 4px); width: parent.width - 32px;
+                    height: (parent.height - 80px) / 3;
+                    data: row; compact: true; clicked => { D.action(row.id); }
                 }
             }
         }
