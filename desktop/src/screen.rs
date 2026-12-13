@@ -1170,12 +1170,37 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             ("Тайм-ауты  /  повторы", m.timeouts, m.retries),
             ("Ранжирование  /  резерв", m.ranked, m.fallbacks),
             ("Семейства  /  штрафы", m.family_trials, m.strikes),
+            (
+                "Группы доменов  /  наблюдения",
+                m.domain_groups as u64,
+                m.domain_observations as u64,
+            ),
+            (
+                "Планы групп  /  ответы сервера",
+                m.group_trials,
+                m.group_replies,
+            ),
             ("Сборка  /  ранние ответы", m.reassembled, m.early),
             ("Запущено  /  в очереди", m.started, m.pending_checks as u64),
             ("Успешные  /  отклонённые пробы", m.probe_ok, m.probe_fail),
             ("Неопределённые  /  опыт", m.probe_unknown, m.learned as u64),
         ] {
             rows.push(row(label, format!("{a}  /  {b}"), "", 1))
+        }
+        if m.groups_disabled {
+            rows.push(row(
+                "Группы доменов",
+                "Отключены",
+                "Каталог не смог сохранить новое исключение для имени",
+                4,
+            ));
+        } else if m.groups_frozen {
+            rows.push(row(
+                "Группы доменов",
+                "Достигнут предел",
+                "Новые имена временно не участвуют в обучении групп",
+                5,
+            ));
         }
         rows.push(head("TLS клиента", t.last.as_deref().unwrap_or("—")));
         for (label, v) in [
