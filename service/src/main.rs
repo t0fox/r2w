@@ -477,9 +477,12 @@ fn run(
         }
     }
     status(ServiceState::StopPending);
-    app.followup.shutdown(&app.engine);
+    // При потере панели прекращаем приём и возвращаем задержанные пакеты,
+    // пока отменяются контрольные соединения. После этого дожидаемся потоков.
+    app.followup.cancel();
     app.backend.take();
     app.tg.take();
+    app.followup.shutdown(&app.engine);
     app.save();
     Ok(())
 }

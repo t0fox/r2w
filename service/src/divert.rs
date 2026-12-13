@@ -228,14 +228,19 @@ impl Worker {
         );
         Ok(worker)
     }
+    fn stop_receiving(&self) {
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            // WINDIVERT_SHUTDOWN_RECV запрещает новый приём. Остаток очереди
+            // можно прочитать и вернуть до закрытия дескриптора этим потоком.
+            unsafe {
+                WinDivertShutdown(self.handle as HANDLE, 1);
+            }
+        }
+    }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        // Останавливаем приём, возвращаем остаток очереди и пробуждаем поток чтения.
-        unsafe {
-            WinDivertShutdown(self.handle as HANDLE, 1);
-        }
+        self.stop_receiving();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -251,20 +256,29 @@ impl Backend {
             return Err(io::Error::other("WinDivert отклонил фильтр"));
         }
         let enabled = state.lock().unwrap().config.meta_enabled;
-        let mut jobs = vec![
-            Worker::spawn(&WATCH, state.clone())?,
-            Worker::spawn(&ACTIVE, state.clone())?,
-            Worker::spawn(VOICE, state.clone())?,
-        ];
-        if enabled {
-            jobs.push(Worker::spawn(META, state)?);
+        let mut backend = Self(Vec::with_capacity(4), enabled);
+        for filter in [WATCH.as_c_str(), ACTIVE.as_c_str(), VOICE] {
+            backend.0.push(Worker::spawn(filter, state.clone())?);
         }
-        Ok(Self(jobs, enabled))
+        if enabled {
+            backend.0.push(Worker::spawn(META, state)?);
+        }
+        Ok(backend)
     }
     pub fn failed(&self) -> bool {
         self.0
             .iter()
             .any(|w| w.join.as_ref().is_none_or(JoinHandle::is_finished))
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // Сначала будим все приёмники, в том числе при неполном запуске.
+        // Затем Drop каждого Worker дождётся возврата пакетов и закроет свой дескриптор.
+        for worker in &self.0 {
+            worker.stop_receiving();
+        }
     }
 }
 
