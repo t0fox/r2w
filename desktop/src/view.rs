@@ -813,6 +813,7 @@ impl View {
                     self.frozen = Some(Snapshot {
                         stats: s.stats.clone(),
                         activity: s.activity.clone(),
+                        path_checks: s.path_checks.clone(),
                         outcomes: s.outcomes.clone(),
                         ..Default::default()
                     });

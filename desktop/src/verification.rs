@@ -446,6 +446,40 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
     v.action("select");
     assert_eq!(v.ui.global::<D>().get_page(), 0);
     v.navigate(1);
+    if let Some(first) = data.path_checks.first() {
+        let ui = v.ui.clone_strong();
+        let d = ui.global::<D>();
+        let checks = || {
+            d.get_rows()
+                .iter()
+                .filter(|r| r.id.starts_with("matches:"))
+                .collect::<Vec<_>>()
+        };
+        let current = checks();
+        assert_eq!(current.len(), data.path_checks.len());
+        assert_eq!(current[0].label.as_str(), first.target.host);
+        snapshot(&v, &dir, "direct-checks")?;
+        v.action("freeze");
+        assert_eq!(checks().len(), current.len());
+        d.set_protocol("QUIC".into());
+        v.render();
+        assert!(checks().is_empty());
+        d.set_protocol("TLS".into());
+        d.set_query(first.target.host.clone().into());
+        v.render();
+        assert_eq!(checks().len(), 1);
+        d.set_protocol(screen::PROTOCOLS[0].into());
+        d.set_query("".into());
+        v.action("freeze");
+        v.action(current[0].id.as_str());
+        assert_eq!(d.get_page(), 2);
+        assert_eq!(d.get_filter(), 6);
+        assert_eq!(
+            d.get_query().as_str(),
+            format!("{} {}", first.target.host, first.target.endpoint)
+        );
+        v.navigate(1);
+    }
     let flow =
         v.ui.global::<D>()
             .get_rows()

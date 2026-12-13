@@ -381,7 +381,12 @@ pub fn counts(d: &D, s: &Snapshot) {
     let items = [
         ("Поиски", m.active as u64, 1, "page:1"),
         ("Замеры", m.applied, 2, "page:1"),
-        ("В очереди", m.pending_checks as u64, 5, "page:1"),
+        (
+            "В очереди",
+            m.pending_checks.saturating_sub(m.running_checks) as u64,
+            5,
+            "page:1",
+        ),
         ("Подтверждения", m.protocol, 1, "page:2"),
         ("Зонды", m.started, 5, "page:7"),
         ("План не подошёл", m.strikes, 2, "page:7"),
@@ -499,6 +504,53 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
             m.ranked, m.fallbacks, m.started, m.probe_ok
         ),
     )];
+    if d.get_filter() == 0
+        && (protocol == PROTOCOLS[0] || protocol == "TLS")
+        && !s.path_checks.is_empty()
+    {
+        let start = rows.len();
+        for c in &s.path_checks {
+            let t = &c.target;
+            let (state, tone) = match (c.cancelled, c.elapsed_ms, c.promoted) {
+                (true, _, _) => ("Отмена".to_owned(), 4),
+                (_, Some(elapsed), _) => (format!("Выполняется · {elapsed} мс"), 1),
+                (_, None, true) => (format!("Повтор · {} мс", c.wait_ms), 3),
+                (_, None, false) => (format!("Ожидает · {} мс", c.wait_ms), 2),
+            };
+            let mut note = format!(
+                "{} · интерфейс {} · профиль {}",
+                t.endpoint, t.interface, t.profile
+            );
+            if c.elapsed_ms.is_some() {
+                note.push_str(&format!(" · ожидание {} мс", c.wait_ms));
+            }
+            if !q.is_empty()
+                && !format!("{} {} {state} {note} TLS", t.host, t.network)
+                    .to_lowercase()
+                    .contains(&q)
+            {
+                continue;
+            }
+            rows.push(link(
+                row(&t.host, state, note, tone),
+                format!("matches:{} {}", t.host, t.endpoint),
+            ));
+        }
+        if rows.len() > start {
+            rows.insert(
+                start,
+                head(
+                    "Проверка прямого TLS",
+                    format!(
+                        "В работе {} из {} · в очереди {}",
+                        m.running_checks,
+                        m.check_limit,
+                        m.pending_checks.saturating_sub(m.running_checks)
+                    ),
+                ),
+            );
+        }
+    }
     for (title, set) in [
         ("Активные поиски", &s.activity),
         ("Последние результаты", &s.outcomes),
@@ -1277,12 +1329,27 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 m.group_replies,
             ),
             ("Сборка  /  ранние ответы", m.reassembled, m.early),
-            ("Запущено  /  в очереди", m.started, m.pending_checks as u64),
+            (
+                "Запущено  /  в очереди",
+                m.started,
+                m.pending_checks.saturating_sub(m.running_checks) as u64,
+            ),
+            (
+                "В работе  /  лимит проверок",
+                m.running_checks as u64,
+                m.check_limit as u64,
+            ),
+            ("Истекло  /  отменено", m.expired_checks, m.cancelled_checks),
+            (
+                "Переполнение  /  без результата",
+                m.dropped_checks,
+                m.probe_unknown,
+            ),
             ("Успешные  /  отклонённые пробы", m.probe_ok, m.probe_fail),
-            ("Неопределённые  /  опыт", m.probe_unknown, m.learned as u64),
         ] {
             rows.push(row(label, format!("{a}  /  {b}"), "", 1))
         }
+        rows.push(row("Записи опыта", m.learned, "", 1));
         if m.groups_disabled {
             rows.push(row(
                 "Группы доменов",

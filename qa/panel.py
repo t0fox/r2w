@@ -137,10 +137,15 @@ first_box = dict(id="box-00000001", network="ethernet", interface=7, backend=1,
 prior_box = dict(first_box, id="box-00000002", updated=now-110, plans=[retained_plan("c", "Reverse", 5)],
                  fingerprint=dict(method=2, signals=[dict(kind="rst", ttl=59, seen=1)]))
 saved = base / "retained.json"
-saved.write_text(json.dumps(dict(snapshot, catalog=[bound], boxes=[first_box, prior_box], experience=[])), encoding="utf-8")
+pending = [dict(target=binding(i)["target"], wait_ms=250*i, elapsed_ms=120 if i == 1 else None,
+                promoted=i == 2, cancelled=False) for i in [1, 2, 5]]
+saved.write_text(json.dumps(dict(snapshot, catalog=[bound], boxes=[first_box, prior_box], experience=[],
+                                path_checks=pending, stats=dict(snapshot["stats"], pending_checks=3, running_checks=1,
+                                                              check_limit=2))), encoding="utf-8")
 shots = base / "retained"
 subprocess.run([exe, "--ui-test", shots, saved, "default"], cwd=base, timeout=60, check=True)
 saved_report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
+assert (shots / "direct-checks.png").stat().st_size > 5000
 assert saved_report[2]["summary"] == ["0", "2", "3", "1"], saved_report[2]
 assert json.loads((shots / "catalog.json").read_text(encoding="utf-8"))["wins"] == "25"
 assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distribution"] == [
