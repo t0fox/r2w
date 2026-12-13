@@ -5,6 +5,7 @@ mod domain;
 pub mod domain_state;
 pub use domain::registrable_domain;
 mod learning;
+mod selection;
 pub use learning::Entry;
 mod path;
 mod protector;
@@ -121,6 +122,8 @@ pub struct Stats {
     pub family_trials: u64,
     pub group_trials: u64,
     pub group_replies: u64,
+    pub own_trials: u64,
+    pub own_replies: u64,
     pub domain_groups: usize,
     pub domain_observations: usize,
     pub groups_frozen: bool,
@@ -242,9 +245,53 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSource {
+    Exact,
+    Group,
+    Sibling,
+    Saved,
+    DirectCheck,
+    Standard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRef {
+    pub box_id: String,
+    pub plan_id: String,
+}
+impl PlanRef {
+    fn from_binding(row: &Binding) -> Option<Self> {
+        let r = &row.report;
+        (!r.box_id.is_empty() && !r.plan_id.is_empty()).then(|| Self {
+            box_id: r.box_id.clone(),
+            plan_id: r.plan_id.clone(),
+        })
+    }
+}
+
+// При подборе коробка, предложившая программу, и владелец подтверждения
+// могут отличаться. Храним обе ссылки в событии до следующего обновления.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Execution {
+    pub network: String,
+    pub interface: u32,
+    pub backend: u16,
+    pub profile: u8,
+    pub prefix: bool,
+    pub source: PlanSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<PlanRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<PlanRef>,
+}
+
 /// Ограниченный локальный снимок Discovery. В Config не сохраняется.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
     pub id: u64,
     pub attempt: usize,
     pub acked: bool,

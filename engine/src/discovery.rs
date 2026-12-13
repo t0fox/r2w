@@ -269,7 +269,7 @@ impl BindingReport {
         matches!(self.level, 1 | 2)
     }
 
-    fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         !self.provisional() && self.recheck_since.unwrap_or_default() == 0
     }
 
@@ -325,25 +325,98 @@ impl Catalog {
             && !self.paused(t, b.recipe, now)
             && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
     }
+    // В Windows метки подтверждения имеют секундную точность. При совпадении
+    // времени find_bound_plan в R2O оставляет первую коробку в порядке каталога.
+    // Список целей переставляется при подтверждении и для этого не подходит.
+    fn best_row(&self, t: &Target, accept: impl Fn(&Binding) -> bool) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        let mut order = None;
+        for (i, b) in self.rows.iter().enumerate() {
+            if &b.target != t || !accept(b) {
+                continue;
+            }
+            if self.boxes.len() == 1 {
+                // На одну точную цель в коробке приходится одна строка.
+                return Some(i);
+            }
+            if let Some(j) = best {
+                let current = &self.rows[j];
+                let rank = |row: &Binding| (row.report.ready(), row.at);
+                match rank(b).cmp(&rank(current)) {
+                    std::cmp::Ordering::Less => continue,
+                    std::cmp::Ordering::Equal => {
+                        let positions = order.get_or_insert_with(|| {
+                            self.boxes
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, owner)| owner.in_scope(t))
+                                .map(|(n, owner)| (owner.id.as_str(), n))
+                                .collect::<std::collections::HashMap<_, _>>()
+                        });
+                        let position = |row: &Binding| {
+                            positions
+                                .get(row.report.box_id.as_str())
+                                .copied()
+                                .unwrap_or(usize::MAX)
+                        };
+                        if position(b) >= position(current) {
+                            continue;
+                        }
+                    }
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            best = Some(i);
+        }
+        best
+    }
+    pub(crate) fn count_parallel(
+        &mut self,
+        owner: &crate::PlanRef,
+        t: &Target,
+        recipe: Recipe,
+        at: u64,
+        ms: u64,
+        attempt: usize,
+    ) -> bool {
+        let Some(i) = self.best_row(t, |b| self.usable(b, t, at)) else {
+            return false;
+        };
+        let row = &mut self.rows[i];
+        if row.recipe != recipe
+            || row.report.box_id != owner.box_id
+            || row.report.plan_id != owner.plan_id
+        {
+            return false;
+        }
+        let Some(record) = self.boxes.iter_mut().find(|r| r.owns(row)) else {
+            return false;
+        };
+        let Some(plan) = record
+            .plans
+            .iter_mut()
+            .find(|p| p.id == owner.plan_id && p.recipe == recipe)
+        else {
+            return false;
+        };
+        plan.successes = plan.successes.saturating_add(1);
+        row.report.confirmations = row.report.confirmations.max(1).saturating_add(1);
+        // Сохраняем дату, задержку и владельца более нового соединения.
+        // Для расчёта стоимости используем фактическое время позднего ответа.
+        self.learn_cost(t, recipe, ms, at, attempt);
+        true
+    }
+
     pub(crate) fn exact_binding(&self, t: &Target, now: u64) -> Option<&Binding> {
-        self.rows.iter().find(|b| self.usable(b, t, now))
+        self.best_row(t, |b| self.usable(b, t, now))
+            .map(|i| &self.rows[i])
     }
     pub fn exact(&self, t: &Target, now: u64) -> Option<Recipe> {
         self.exact_binding(t, now).map(|b| b.recipe)
     }
 
     pub(crate) fn program_owner(&self, t: &Target, recipe: Recipe) -> Option<usize> {
-        let mut fallback = None;
-        for (i, b) in self.rows.iter().enumerate() {
-            if b.recipe != recipe || &b.target != t {
-                continue;
-            }
-            if b.report.ready() {
-                return Some(i);
-            }
-            fallback.get_or_insert(i);
-        }
-        fallback
+        self.best_row(t, |b| b.recipe == recipe)
     }
     // Отбор по select_sibling_recovery_candidates из r2o-controller.
     // Соседняя привязка изменяет только очередь. Её подтверждение не переносим.
@@ -352,7 +425,7 @@ impl Catalog {
         t: &Target,
         at: u64,
         domains: &mut Domains,
-    ) -> Option<Recipe> {
+    ) -> Option<&Binding> {
         if t.transport != 6
             || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY | SHAPE_ECH_TCP)
             || self.rows.is_empty()
@@ -426,10 +499,10 @@ impl Catalog {
                 row.at,
             );
             if best.is_none_or(|(previous, _)| rank > previous) {
-                best = Some((rank, row.recipe));
+                best = Some((rank, row));
             }
         }
-        best.map(|(_, recipe)| recipe)
+        best.map(|(_, row)| row)
     }
     pub(crate) fn save(&mut self, row: Binding, attempt: usize) {
         self.save_observed(row, attempt, &Default::default());

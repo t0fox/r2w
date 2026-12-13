@@ -34,7 +34,13 @@ fn domain_selection_timings() {
                 row
             })
             .collect();
-        for case in ["empty", "match", "other"] {
+        for case in ["empty", "match", "other", "unrelated"] {
+            let other_request = frame(false, true, 443, false, &hello_named("app.another.org"));
+            let input_frame = if case == "unrelated" {
+                &other_request
+            } else {
+                &request
+            };
             let mut input = serde_json::to_value(&original).unwrap();
             if case != "empty" {
                 let name = if case == "match" {
@@ -62,14 +68,14 @@ fn domain_selection_timings() {
                 e.reset("A".into());
                 sink.0.clear();
                 let start = Instant::now();
-                e.process(&request, true, 1, &mut sink);
+                e.process(input_frame, true, 1, &mut sink);
                 let elapsed = start.elapsed().as_nanos();
                 assert_eq!(e.stats.cached, 0);
                 assert_eq!(e.latest()[0].recipe, sample.recipe);
                 assert_eq!(e.config.catalog.rows.len(), count);
                 assert_eq!(
                     e.stats.family_trials,
-                    u64::from(case != "match" || !supports_groups)
+                    u64::from(case != "unrelated" && (case != "match" || !supports_groups))
                 );
                 if index >= 100 {
                     samples.push(elapsed);
@@ -78,6 +84,9 @@ fn domain_selection_timings() {
             let stats = serde_json::to_value(e.live_stats()).unwrap();
             let groups = stats["group_trials"].as_u64().unwrap_or_default();
             assert_eq!(groups, u64::from(case == "match" && supports_groups));
+            if let Some(trials) = stats["own_trials"].as_u64() {
+                assert_eq!(trials, u64::from(case == "unrelated"));
+            }
             samples.sort_unstable();
             println!(
                 "rows={count} case={case} groups={groups} p50_ns={} p95_ns={}",

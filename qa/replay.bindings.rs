@@ -50,20 +50,82 @@ fn check_state(c: &Catalog, original: &reference::Catalog, pos: (u32, u32)) {
     }
 }
 
+// Подаём двум планировщикам одинаковые оценки, текущую привязку и
+// множество уже проверенных рецептов. Сверяем владельца и порядок всей очереди.
+fn check_queue(
+    c: &Catalog,
+    original: &reference::Catalog,
+    t: &Target,
+    target: &reference::DiscoveryTarget,
+    at: u64,
+    state: u32,
+    bound: Option<&str>,
+) -> usize {
+    let scores = c.scores(t, at);
+    let mut entries = Vec::new();
+    let mut tried = Vec::new();
+    let mask = ((state >> 11) & 14) as u16;
+    for (owner, record) in c.boxes.iter().zip(&original.boxes) {
+        for (plan, saved) in owner.plans.iter().zip(&record.plans) {
+            if mask & plan.recipe.bit() != 0 {
+                tried.push(reference::r2o_fallback::tried_key(&saved.text));
+            }
+            let score = scores[plan.recipe as usize];
+            if score != 0 {
+                entries.push((
+                    reference::outcomes::plan_key(&saved.id),
+                    reference::outcomes::program_key(&saved.text),
+                    score,
+                ));
+            }
+        }
+    }
+    let experience = reference::outcomes::ranking(entries);
+    let mut batches = reference::OwnFirstBatches::with_experience(
+        original,
+        target,
+        false,
+        bound,
+        &tried,
+        &[],
+        Some(&experience),
+    );
+    let mut expected = Vec::new();
+    loop {
+        let batch = batches.next_batch();
+        if batch.is_empty() {
+            break;
+        }
+        expected.extend(batch.into_iter().map(|b| (b.box_id, b.plan.id.as_str())));
+    }
+    let actual = c
+        .own_plans(t, at, bound, mask)
+        .into_iter()
+        .map(|r| (r.owner.id.as_str(), r.plan.id.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual, expected,
+        "цель {t:?}, время {at}, пропуск {mask}, привязка {bound:?}"
+    );
+    expected.len()
+}
+
 #[test]
 fn parity_binding_history() {
     let start = Instant::now();
     let mut total = 0;
     let mut clears = 0;
     let mut choices = 0;
-    for series in 0..32_u32 {
+    let mut offered = 0;
+    for series in 0..64_u32 {
         let mut state = series.wrapping_add(1);
         let mut original = reference::Catalog::default();
         let mut c = Catalog::default();
         for step in 0..128 {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
             let host = format!("node{}.example.org", state >> 30);
-            let at = 100 + u64::from(step);
+            // Во второй половине несколько подключений подтверждаются в одну секунду.
+            let at = 100 + u64::from(if series < 32 { step } else { step / 8 });
             let mono = start + Duration::from_secs(u64::from(step) * 15);
             let recipe =
                 [Recipe::Middle, Recipe::Reverse, Recipe::Header][((state >> 16) % 3) as usize];
@@ -176,10 +238,17 @@ fn parity_binding_history() {
             let exact = reference::own_first_bound_plan_id(&original, &target, t.shape);
             let actual = c.exact_binding(&t, at).map(|row| &row.report.plan_id);
             assert_eq!(actual, exact.as_ref(), "{series}:{step}");
+            let bound = if state & 8 == 0 {
+                exact.as_deref()
+            } else {
+                None
+            };
+            offered += check_queue(&c, &original, &t, &target, at, state, bound);
             choices += 1;
             total += 1;
         }
     }
-    assert!(clears > 400);
+    assert!(clears > 1000 && offered > 2000);
+    println!("Очереди коробок R2O и R2W: {choices}, предложено планов {offered}");
     println!("Привязки R2O и R2W: {total} событий, прямых проверок {clears}, выборов {choices}");
 }

@@ -1,0 +1,171 @@
+//! Порядок сохранённых программ из r2o-controller/src/discovery.rs
+//! (collect_own_plans и RankedOwnPlan, 8c91218, AGPL-3.0-only).
+//! В Windows доступны только исполнимые программы текущей версии обработчика.
+use crate::{
+    Catalog, Recipe, Target, WEEK,
+    boxes::{BoxRecord, SavedPlan},
+    learning::REPEATED_EVIDENCE_RANK,
+};
+use r2o_core::control::{SHAPE_ECH_TCP, SHAPE_LEGACY, SHAPE_MODERN, r2o_link_shape_tcp_base};
+use std::collections::HashMap;
+
+pub(crate) struct RankedOwnPlan<'a> {
+    pub owner: &'a BoxRecord,
+    pub plan: &'a SavedPlan,
+    plan_successes: u32,
+    lead: bool,
+    tier: u8,
+    experience: u32,
+    compatible_successes: u32,
+    confirmed: u64,
+}
+
+impl RankedOwnPlan<'_> {
+    fn base_rank(&self) -> impl Ord + use<> {
+        use std::cmp::Reverse;
+        (
+            Reverse(self.lead),
+            self.tier,
+            Reverse(self.compatible_successes),
+            Reverse(self.plan_successes),
+            Reverse(self.confirmed),
+        )
+    }
+
+    fn rank(&self) -> impl Ord + use<> {
+        use std::cmp::Reverse;
+        let repeated = if self.experience >= REPEATED_EVIDENCE_RANK {
+            self.experience
+        } else {
+            0
+        };
+        (
+            Reverse(self.lead),
+            self.tier,
+            Reverse(repeated),
+            self.base_rank(),
+            Reverse(self.experience),
+        )
+    }
+}
+
+impl Catalog {
+    // Здесь сравниваем порядок программ, а не переносим результат на соседнюю цель.
+    // Для QUIC R2O требует собственную пробу. Ответ клиенту её не заменяет.
+    pub(crate) fn own_plans(
+        &self,
+        t: &Target,
+        at: u64,
+        bound: Option<&str>,
+        tried: u16,
+    ) -> Vec<RankedOwnPlan<'_>> {
+        let mut ranked = Vec::<RankedOwnPlan>::new();
+        if self.boxes.is_empty() || t.transport != 6 || t.prefix || !matches!(t.profile, 1 | 2) {
+            return ranked;
+        }
+        let (want, other) = match t.shape {
+            SHAPE_LEGACY => (SHAPE_LEGACY, SHAPE_MODERN),
+            SHAPE_MODERN => (SHAPE_MODERN, SHAPE_LEGACY),
+            SHAPE_ECH_TCP => (SHAPE_MODERN, SHAPE_ECH_TCP),
+            _ => return ranked,
+        };
+        let excluded = tried | self.sibling_exclusions(t);
+        if excluded == u16::MAX {
+            return ranked;
+        }
+        let scores = self.scores(t, at);
+        // Проверяем штрафы один раз за подбор, даже если в каталоге тысячи целей.
+        let suspended = self
+            .experience
+            .iter()
+            .filter(|e| e.suspended(at))
+            .map(|e| (&e.target, e.recipe as u8))
+            .collect::<std::collections::HashSet<_>>();
+        // В R2O строки лежат в коробках. Одним проходом по плоскому каталогу
+        // строим тот же агрегат по паре из владельца и идентификатора программы.
+        let mut by_plan = HashMap::<_, (u8, u32, u64)>::new();
+        for row in &self.rows {
+            let b = &row.target;
+            let shape = r2o_link_shape_tcp_base(b.shape);
+            if (shape != want && shape != other)
+                || row.report.level < 3
+                || !row.report.ready()
+                || excluded & row.recipe.bit() != 0
+                || !matches!(
+                    row.recipe,
+                    Recipe::Middle | Recipe::Reverse | Recipe::Header
+                )
+                || b.transport != 6
+                || b.profile != t.profile
+                || b.prefix
+                || b.backend != t.backend
+                || b.interface != t.interface
+                || b.network != t.network
+                || b.endpoint.is_ipv6() != t.endpoint.is_ipv6()
+                || b.endpoint.port() != t.endpoint.port()
+                || !at.checked_sub(row.at).is_some_and(|age| age <= WEEK)
+                || !row.recipe.compatible(b)
+                || suspended.contains(&(b, row.recipe as u8))
+            {
+                continue;
+            }
+            let key = (
+                row.report.box_id.as_str(),
+                row.report.plan_id.as_str(),
+                row.recipe as u8,
+            );
+            let tier = u8::from(shape != want);
+            let best = by_plan.entry(key).or_insert((tier, 0, row.at));
+            if tier < best.0 {
+                *best = (tier, 0, row.at);
+            }
+            if tier == best.0 {
+                best.1 = best.1.saturating_add(row.report.confirmations.max(1));
+                best.2 = best.2.max(row.at);
+            }
+        }
+        if by_plan.is_empty() {
+            return ranked;
+        }
+        let mut positions = HashMap::<_, usize>::new();
+        for owner in self.boxes.iter().filter(|b| b.in_scope(t)) {
+            for plan in &owner.plans {
+                let key = (owner.id.as_str(), plan.id.as_str(), plan.recipe as u8);
+                let Some(&(tier, compatible_successes, confirmed)) = by_plan.get(&key) else {
+                    continue;
+                };
+                if plan.transport() != 6
+                    || !plan.recipe.compatible(t)
+                    || suspended.contains(&(t, plan.recipe as u8))
+                {
+                    continue;
+                }
+                let candidate = RankedOwnPlan {
+                    owner,
+                    plan,
+                    lead: bound == Some(plan.id.as_str()),
+                    tier,
+                    compatible_successes,
+                    confirmed,
+                    plan_successes: plan.successes,
+                    experience: scores[plan.recipe as usize],
+                };
+                // В скомпилированный план R2O входит идентификатор. Сохраняем
+                // разные ссылки до ранжирования. Одинаковый рецепт в одном
+                // подключении обработчик Windows всё равно исполняет один раз.
+                let program = (plan.recipe as u8, plan.id.as_str());
+                if let Some(&i) = positions.get(&program) {
+                    let old = &mut ranked[i];
+                    if candidate.rank() < old.rank() {
+                        *old = candidate;
+                    }
+                } else {
+                    positions.insert(program, ranked.len());
+                    ranked.push(candidate);
+                }
+            }
+        }
+        ranked.sort_by_key(RankedOwnPlan::rank);
+        ranked
+    }
+}

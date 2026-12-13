@@ -866,6 +866,29 @@ mod tests {
     }
 
     #[test]
+    fn equal_confirmations_follow_box_order_even_after_a_reload() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("files.example", 100);
+        c.save_observed(row.clone(), 1, &rst(60));
+        let first = c.rows[0].report.box_id.clone();
+        row.recipe = Recipe::Header;
+        c.save_observed(row.clone(), 1, &rst(75));
+        assert_eq!(c.rows.len(), 2);
+        assert_ne!(c.rows[0].report.box_id, first);
+        assert_eq!(c.exact(&row.target, 100), Some(Recipe::Middle));
+        let mut c: crate::Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        c.prune(100);
+        assert_eq!(c.exact(&row.target, 100), Some(Recipe::Middle));
+        c.rows[0].at = 101;
+        c.rows.reverse();
+        assert_eq!(c.exact(&row.target, 101), Some(Recipe::Header));
+        assert_eq!(c.exact(&row.target, 100), Some(Recipe::Middle));
+        c.rows[1].report.recheck_since = Some(101);
+        assert_eq!(c.exact(&row.target, 101), Some(Recipe::Middle));
+    }
+
+    #[test]
     fn independent_plans_keep_their_own_binding_until_a_transfer() {
         let mut c = crate::Catalog::default();
         let mut row = binding("files.example", 100);

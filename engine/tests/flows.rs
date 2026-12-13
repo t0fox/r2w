@@ -182,6 +182,7 @@ fn late_positive_cannot_overwrite_a_newer_success_or_cancel_its_failure() {
         }
         e.process(&late, false, 1, &mut sink);
         assert_eq!(e.outcomes[0].stage, "protocol");
+        assert!(e.outcomes[0].execution.as_ref().unwrap().saved.is_none());
         assert_eq!(e.config.catalog.rows.len(), usize::from(recovered));
         if recovered {
             assert_ne!(e.config.catalog.rows[0].recipe, Recipe::Middle);
@@ -1370,6 +1371,41 @@ fn early_candidate_must_match_the_actual_hello_and_survive_watch_delay() {
 }
 
 #[test]
+fn early_choice_uses_box_order_even_when_the_second_owner_is_first_in_memory() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut cap = Capture::default();
+        let request = frame(v6, true, 443, false, HELLO);
+        e.process(&request, true, 1, &mut cap);
+        e.process(&frame(v6, false, 443, false, &server()), false, 1, &mut cap);
+        let c = &mut e.config.catalog;
+        let first = c.rows[0].clone();
+        let mut other = first.clone();
+        let mut owner = c.boxes[0].clone();
+        owner.id = "box-00000002".into();
+        owner.plans[0].id = "c".repeat(32);
+        owner.plans[0].recipe = Recipe::Header;
+        other.report.box_id = owner.id.clone();
+        other.report.plan_id = owner.plans[0].id.clone();
+        other.recipe = Recipe::Header;
+        c.boxes.push(owner);
+        c.rows.insert(0, other);
+        let mut syn = frame(v6, true, 443, false, &[]);
+        let offset = if v6 { 40 } else { 20 };
+        syn[offset + 13] = 2;
+        syn[offset + 4..offset + 8].copy_from_slice(&(u32::MAX - 31).to_be_bytes());
+        e.process(&syn, true, 1, &mut cap);
+        e.process(&request, true, 1, &mut cap);
+        assert_eq!(e.stats.early, 1);
+        let active = e.latest();
+        let x = active[0].execution.as_ref().unwrap();
+        assert_eq!(x.source, PlanSource::Exact);
+        assert_eq!(x.picked.as_ref().unwrap().box_id, first.report.box_id);
+        assert_eq!(active[0].recipe, first.recipe);
+    }
+}
+
+#[test]
 fn diagnostic_route_cannot_populate_client_history() {
     let mut e = init();
     let mut cap = Capture::default();
@@ -1850,4 +1886,105 @@ fn successful_direct_recheck_retires_a_reset_before_a_late_planned_response() {
     assert!(state.groups.is_empty());
     assert_eq!(state.observations.len(), 1);
     assert!(state.observations[0].plan_id.is_empty());
+}
+
+#[test]
+fn own_saved_plan_is_a_trial_for_an_unrelated_name_in_the_same_scope() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let req = frame(v6, true, 443, false, &hello_named("one.example.org"));
+        let reply = frame(v6, false, 443, false, &server());
+        let next = frame(v6, true, 443, false, &hello_named("two.another.net"));
+        let mut rst = frame(v6, false, 443, false, &[]);
+        rst[if v6 { 53 } else { 33 }] = 4;
+        // Сначала срабатывает второй вариант для одной цели.
+        e.process(&req, true, 1, &mut sink);
+        e.process(&rst, false, 1, &mut sink);
+        e.process(&req, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe, Recipe::Reverse);
+        e.process(&reply, false, 1, &mut sink);
+        let owner = e.config.catalog.rows[0].clone();
+        assert_eq!(owner.report.confirmations, 1);
+        for (network, iface) in [("A", 2), ("B", 1)] {
+            e.reset(network.into());
+            e.process(&next, true, iface, &mut sink);
+            assert_eq!(e.latest()[0].recipe, Recipe::Middle);
+        }
+        e.reset("A".into());
+        e.process(&next, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe, Recipe::Reverse);
+        assert_eq!(e.stats.cached, 0);
+        assert_eq!(e.stats.family_trials, 0);
+        assert_eq!(e.stats.own_trials, 1);
+        let x = e.latest()[0].execution.clone().unwrap();
+        assert_eq!(x.source, PlanSource::Saved);
+        assert_eq!(x.picked.as_ref().unwrap().box_id, owner.report.box_id);
+        assert_eq!(x.picked.as_ref().unwrap().plan_id, owner.report.plan_id);
+        assert!(x.saved.is_none());
+        assert_eq!(e.config.catalog.rows.len(), 1);
+        e.process(&next, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe, Recipe::Reverse);
+        e.process(&rst, false, 1, &mut sink);
+        e.process(&next, true, 1, &mut sink);
+        assert_ne!(e.latest()[0].recipe, Recipe::Reverse);
+        e.process(&reply, false, 1, &mut sink);
+        assert_eq!(e.config.catalog.rows.len(), 2);
+        assert_eq!(e.config.catalog.rows[1].report, owner.report);
+        assert_eq!(e.config.catalog.rows[0].report.confirmations, 1);
+    }
+}
+
+#[test]
+fn parallel_replies_count_independent_sockets_once_even_in_reverse_order() {
+    for v6 in [false, true] {
+        let offset = if v6 { 40 } else { 20 };
+        let mut e = init();
+        let mut sink = Capture::default();
+        for round in 0..3 {
+            for i in 0..8u16 {
+                let mut req = frame(v6, true, 443, false, HELLO);
+                req[offset..offset + 2].copy_from_slice(&(32100 + i).to_be_bytes());
+                e.process(&req, true, 1, &mut sink);
+                e.process(&req, true, 1, &mut sink);
+            }
+            assert_eq!(e.activity().len(), 8);
+            for i in (0..8u16).rev() {
+                let mut reply = frame(v6, false, 443, false, &server());
+                reply[offset + 2..offset + 4].copy_from_slice(&(32100 + i).to_be_bytes());
+                e.process(&reply, false, 1, &mut sink);
+                e.process(&reply, false, 1, &mut sink);
+            }
+            let count = (round + 1) * 8;
+            assert_eq!(e.stats.protocol, u64::from(count));
+            assert_eq!(e.config.catalog.rows.len(), 1);
+            let b = &e.config.catalog.rows[0];
+            assert_eq!(b.report.confirmations, count);
+            assert_eq!(e.config.catalog.boxes[0].plans[0].successes, count);
+            assert_eq!(u32::from(e.config.catalog.experience[0].successes), count);
+            for r in e.outcomes.iter().take(8) {
+                let x = r.execution.as_ref().unwrap();
+                assert_eq!(x.network, "A");
+                assert_eq!(x.interface, 1);
+                assert_eq!(x.profile, b.target.profile);
+                assert_eq!(
+                    x.source,
+                    if round == 0 {
+                        PlanSource::Standard
+                    } else {
+                        PlanSource::Exact
+                    }
+                );
+                let saved = x.saved.as_ref().unwrap();
+                assert_eq!(saved.plan_id, b.report.plan_id);
+                assert_eq!(saved.box_id, b.report.box_id);
+                if round > 0 {
+                    assert_eq!(x.picked.as_ref(), Some(saved));
+                }
+            }
+        }
+        let restored: Config =
+            serde_json::from_slice(&serde_json::to_vec(&e.config).unwrap()).unwrap();
+        assert_eq!(restored.catalog.rows[0].report.confirmations, 24);
+    }
 }

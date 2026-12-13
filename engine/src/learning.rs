@@ -7,7 +7,7 @@ const DAY: u64 = 86400;
 const MAX_AGE: u64 = 7 * DAY;
 const STRIKE_CAPACITY: usize = 16;
 const STRIKE_TTL: u64 = 10 * 60;
-const REPEATED_EVIDENCE_RANK: u32 = 1 << 17;
+pub(crate) const REPEATED_EVIDENCE_RANK: u32 = 1 << 17;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
@@ -43,7 +43,7 @@ impl Entry {
     fn valid(&self, now: u64) -> bool {
         self.recipe.compatible(&self.target) && self.successes > 0 && fresh(self.success_at, now)
     }
-    fn score(&self, now: u64) -> u32 {
+    pub(crate) fn score(&self, now: u64) -> u32 {
         if self.successes == 0 || !fresh(self.success_at, now) || self.suspended(now) {
             0
         } else {
@@ -167,15 +167,26 @@ impl Catalog {
         &mut entries[0]
     }
     pub(crate) fn learn(&mut self, b: &Binding, attempt: usize) {
-        let record = self.touch(&b.target, b.recipe);
-        record.record_cost(
-            b.ms.min(u16::MAX as u64) as u16,
-            attempt.clamp(1, 255) as u8,
-            b.at,
-        );
-        record.success_at = b.at;
+        let record = self.learn_cost(&b.target, b.recipe, b.ms, b.at, attempt);
         record.application = b.evidence == Evidence::Application;
         record.clear_rejection();
+    }
+    pub(crate) fn learn_cost(
+        &mut self,
+        t: &Target,
+        recipe: Recipe,
+        ms: u64,
+        at: u64,
+        attempt: usize,
+    ) -> &mut Entry {
+        let record = self.touch(t, recipe);
+        record.record_cost(
+            ms.min(u16::MAX as u64) as u16,
+            attempt.clamp(1, 255) as u8,
+            at,
+        );
+        record.success_at = at;
+        record
     }
     pub(crate) fn strike(&mut self, t: &Target, recipe: Recipe, at: u64, id: u64) -> bool {
         let Some(index) = self.experience.iter().position(|e| {
@@ -219,6 +230,14 @@ impl Catalog {
             .iter()
             .any(|e| e.recipe == recipe && &e.target == t && e.suspended(at))
     }
+    pub(crate) fn scores(&self, t: &Target, at: u64) -> [u32; 16] {
+        let mut scores = [0; 16];
+        for entry in self.experience.iter().filter(|v| &v.target == t) {
+            scores[entry.recipe as usize] = entry.score(at);
+        }
+        scores
+    }
+
     // Сортируем весь совместимый список вместе с проверенными альтернативами.
     // Стабильная сортировка сохраняет исходный порядок при равных оценках.
     pub(crate) fn rank(
@@ -229,10 +248,7 @@ impl Catalog {
         tried: u16,
         cache: Option<Recipe>,
     ) {
-        let mut scores = [0; 16];
-        for entry in self.experience.iter().filter(|v| &v.target == t) {
-            scores[entry.recipe as usize] = entry.score(at);
-        }
+        let scores = self.scores(t, at);
         plans.sort_by_key(|r| {
             (
                 tried & r.bit() != 0,

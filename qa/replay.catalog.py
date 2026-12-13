@@ -80,10 +80,20 @@ save = section(discovery[discovery.index("    let compatible_boxes: Vec<usize>")
                "    let box_index = if let Some(index) = catalog", "    if learn_group &&")
 signature = section(discovery, "fn add_measured_binding_with_fingerprint_in_box_learn(", "    if excluded_endpoint(&target.endpoint)")
 signature = signature.replace("fn add_measured_binding_with_fingerprint_in_box_learn(", "pub fn save(")
+outcomes = source("discovery/outcomes")
 binding_reference = [
     "#[allow(dead_code)] mod reference {",
-    "use std::net::IpAddr;",
+    "use std::{net::IpAddr, num::NonZeroU64, collections::{HashMap, HashSet, VecDeque}};",
     "use r2o_core::control::*;",
+    "pub mod r2o_fallback {",
+    section(source("r2o_fallback"), "pub fn tried_key(", "const FIXED_SEQOVL_LENGTHS:"),
+    "}",
+    "pub mod outcomes {",
+    section(outcomes, "pub(super) const REPEATED_EVIDENCE_RANK:", ";") + ";",
+    section(outcomes, "pub struct Ranking(", "pub fn target_key("),
+    # На вход подаются уже рассчитанные оценки. Формула отдельно проверена в qa/learning.rs.
+    "pub fn ranking(mut entries:Vec<(u64,u64,u32)>)-> Ranking {entries.sort_unstable();Ranking(entries)}",
+    "}",
     "mod catalog {",
     "pub use crate::boxes::Fingerprint;",
     section(catalog, "pub(crate) const VOLUME_SLACK:", ";") + ";",
@@ -100,7 +110,11 @@ binding_reference = [
     section(discovery, "impl DiscoveryTarget {", "    /// Временный TCP-опыт"),
     section(discovery, "    pub const fn tcp_profile(&self)", "\n    }") + "\n    }\n}",
     section(discovery, "fn volume_bucket(", "impl RankedOwnPlan {"),
-    section(discovery, "pub fn own_first_bound_plan_id(", "struct RankedOwnPlan {"),
+    section(discovery, "pub fn own_first_bound_plan_id(", "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum OwnFirstResultAction"),
+    section(discovery, "const OWN_PLAN_BATCH:", "/// Select one batch"),
+    section(discovery, "fn collect_own_plans(", "fn previously_offered_programs"),
+    section(discovery, "impl RankedOwnPlan {", "/// C `EPHEMERAL_FROM`"),
+    section(discovery, "pub fn binding_matches_tcp_profile(", "\n}") + "\n}",
     section(discovery, "pub(crate) fn r2o_clear_binding_matches(", "/// Сохранить измеренный план и соответствующую точную привязку имени."),
     section(discovery, "pub const R2O_INPUT_CLIENT:", "fn add_measured_binding_with_fingerprint_in_box_learn("),
     section(discovery, "const ZERO_ID_DIRECTIVE:", "const HEX_DIGITS:"),
@@ -117,6 +131,8 @@ binding_reference = [
 ]
 module = "\n".join(binding_reference).replace("crate::catalog::", "catalog::")
 module = module.replace("crate::tcp_order::", "tcp_order::")
+module = module.replace("crate::r2o_fallback::", "crate::bindings_replay::reference::r2o_fallback::")
+module = module.replace("crate::plan_text::", "r2o_core::plan_text::")
 with (tests.parent / "src/bindings_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
     out.write((root / "qa/replay.bindings.rs").read_text(encoding="utf-8"))
     out.write(module)

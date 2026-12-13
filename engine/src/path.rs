@@ -47,7 +47,8 @@ struct Trial {
     last_flow: u64,
 }
 struct Flow {
-    group_plan: Option<String>,
+    source: PlanSource,
+    picked: Option<PlanRef>,
     resource: Option<u64>,
     reference_ttl: Option<u8>,
     repeated: bool,
@@ -57,6 +58,7 @@ struct Flow {
     catalog_revision: u64,
     level: Option<ClientTlsLevel>,
     superseded: bool,
+    parallel: Option<std::sync::Arc<PlanRef>>,
     address_only: bool,
     attempt: usize,
     target: Target,
@@ -74,6 +76,16 @@ struct Flow {
 impl Flow {
     fn observation(&self, at: Instant, stage: &str) -> Observation {
         Observation {
+            execution: Some(Execution {
+                network: self.target.network.clone(),
+                interface: self.target.interface,
+                backend: self.target.backend,
+                profile: self.target.profile,
+                prefix: self.target.prefix,
+                source: self.source,
+                picked: self.picked.clone(),
+                saved: None,
+            }),
             id: self.id,
             attempt: self.attempt,
             acked: self.acked,
@@ -265,12 +277,13 @@ impl Engine {
         {
             if f.recipe == Recipe::Direct {
                 entry.direct_reset = Some(at);
-            } else if let Some(id) = &f.group_plan
+            } else if f.source == PlanSource::Group
+                && let Some(picked) = &f.picked
                 && self
                     .config
                     .catalog
                     .domain_state
-                    .failed(&f.target, id, now())
+                    .failed(&f.target, &picked.plan_id, now())
             {
                 self.catalog_revision += 1;
                 self.dirty = true;
@@ -384,8 +397,10 @@ impl Engine {
             },
         );
         self.stats.protocol += 1;
-        if f.group_plan.is_some() {
-            self.stats.group_replies += 1;
+        match f.source {
+            PlanSource::Group => self.stats.group_replies += 1,
+            PlanSource::Saved => self.stats.own_replies += 1,
+            _ => {}
         }
         if f.target.is_rtc() {
             self.stats.rtc_reply += 1;
@@ -401,9 +416,8 @@ impl Engine {
             self.stats.cold_ms = Some(ms)
         }
         // Для цели без имени ServerHello не доказывает получение Finished.
-        // Поздний ответ остаётся виден в истории и сохраняет более новое решение.
+        // Более новый отказ не отменяем поздним ответом соседнего сокета.
         if f.address_only
-            || f.superseded
             || self
                 .failed
                 .get(&f.target)
@@ -411,10 +425,28 @@ impl Engine {
         {
             return;
         }
-        for other in self.flows.values_mut() {
-            if other.id < f.id && other.target == f.target {
-                other.superseded = true;
+        if f.superseded {
+            // Отдельное соединение с тем же результатом добавляет только
+            // измерение. Переносить программу и снимать перепроверку нельзя.
+            if let Some(owner) = f.parallel
+                && self.config.catalog.count_parallel(
+                    &owner,
+                    &f.target,
+                    f.recipe,
+                    now(),
+                    ms,
+                    f.attempt,
+                )
+            {
+                if let Some(execution) =
+                    self.outcomes.front_mut().and_then(|o| o.execution.as_mut())
+                {
+                    execution.saved = Some((*owner).clone());
+                }
+                self.pending_counters.get_or_insert(at);
+                self.dirty = true;
             }
+            return;
         }
         let trial = self.failed.remove(&f.target);
         let signal = trial.as_ref().and_then(|trial| trial.signal);
@@ -474,6 +506,29 @@ impl Engine {
                 let catalog = &mut self.config.catalog;
                 catalog.domain_state.confirmed(&catalog.rows[0]);
             }
+        }
+        let row = &self.config.catalog.rows[0];
+        let saved = PlanRef::from_binding(row);
+        let mut shared = None;
+        for other in self.flows.values_mut() {
+            if other.id >= f.id || other.target != row.target {
+                continue;
+            }
+            let same = other.recipe == row.recipe && (!other.warm || other.picked == saved);
+            if !other.superseded
+                && same
+                && row.report.ready()
+                && let Some(owner) = &saved
+            {
+                let owner = shared.get_or_insert_with(|| std::sync::Arc::new(owner.clone()));
+                other.parallel = Some(owner.clone());
+            } else if !same || other.parallel.as_deref() != saved.as_ref() {
+                other.parallel = None;
+            }
+            other.superseded = true;
+        }
+        if let Some(execution) = self.outcomes.front_mut().and_then(|o| o.execution.as_mut()) {
+            execution.saved = saved;
         }
         self.dirty = true;
     }
@@ -716,6 +771,14 @@ impl Engine {
                                 && row.target.interface == interface
                                 && row.target.transport == 6
                         })
+                        .and_then(|row| {
+                            let catalog = &self.config.catalog;
+                            if catalog.boxes.len() <= 1 {
+                                Some(row)
+                            } else {
+                                catalog.exact_binding(&row.target, now())
+                            }
+                        })
                         .map(|row| (row.clone(), self.catalog_revision));
                     self.syn.insert(
                         k,
@@ -914,43 +977,42 @@ impl Engine {
             .get(&k)
             .filter(|s| s.ack == input.seq)
             .and_then(|s| s.reference_ttl);
-        let cached = if address_only {
-            self.syn.remove(&k);
+        let catalog = &self.config.catalog;
+        let opening = self.syn.remove(&k);
+        let fresh = !address_only && prior.is_none();
+        let bound = if !fresh {
             None
-        } else if let Some(opening) = self.syn.remove(&k)
+        } else if let Some(opening) = &opening
             && opening.ack == input.seq
-            && let Some((row, revision)) = opening.hint
-            && revision == self.catalog_revision
-            && self.config.catalog.usable(&row, &target, timestamp)
+            && let Some((row, revision)) = &opening.hint
+            && *revision == self.catalog_revision
+            && catalog.usable(row, &target, timestamp)
         {
             self.stats.early += 1;
-            Some(row.recipe)
+            Some(row)
         } else {
-            self.config.catalog.exact(&target, timestamp)
+            catalog.exact_binding(&target, timestamp)
         };
-        let group = if address_only || cached.is_some() || prior.is_some() {
+        let cached = bound.map(|row| row.recipe);
+        let group = if fresh && cached.is_none() {
+            catalog.group_candidate(&target, timestamp)
+        } else {
             None
-        } else {
-            self.config
-                .catalog
-                .group_candidate(&target, timestamp)
-                .map(|(r, id)| (r, id.to_owned()))
         };
-        let candidate = if address_only || prior.is_some() {
+        let sibling = if fresh && cached.is_none() && group.is_none() {
+            catalog.family_candidate(&target, timestamp, &mut self.domains)
+        } else {
             None
-        } else {
-            cached
-                .or_else(|| group.as_ref().map(|(r, _)| *r))
-                .or_else(|| {
-                    self.config
-                        .catalog
-                        .family_candidate(&target, timestamp, &mut self.domains)
-                })
         };
+        let candidate = cached
+            .or_else(|| group.map(|(recipe, _)| recipe))
+            .or_else(|| sibling.map(|b| b.recipe));
         let step = self.failed.get(&target).map_or(0, |f| f.attempt);
+        let mut saved = Vec::new();
+        let mut direct_check = false;
         let choices = choices.unwrap_or_else(|| {
             let mut list = candidates(&target, candidate, 0);
-            list.retain(|r| !self.config.catalog.paused(&target, *r, timestamp));
+            list.retain(|r| !catalog.paused(&target, *r, timestamp));
             let tried = if let Some(state) = self.failed.get_mut(&target) {
                 if list.iter().all(|r| r.bit() & state.tried != 0) {
                     state.tried = 0;
@@ -960,18 +1022,29 @@ impl Engine {
                 0
             };
             let before = list.first().copied();
-            self.config
-                .catalog
-                .rank(&target, timestamp, &mut list, tried, cached);
-            if self.checks.prefer_direct(&target, at)
+            direct_check = self.checks.prefer_direct(&target, at)
                 && tried & Recipe::Direct.bit() == 0
-                && !self
-                    .config
-                    .catalog
-                    .paused(&target, Recipe::Direct, timestamp)
-                && let Some(i) = list.iter().position(|v| *v == Recipe::Direct)
-            {
-                list[..=i].rotate_right(1);
+                && list.contains(&Recipe::Direct);
+            // Точный ответ и подсказки для конкретного имени имеют приоритет.
+            // Когда их нет или попытка уже была, перебираем совместимые планы
+            // коробок в порядке R2O, затем оставшиеся штатные варианты Windows.
+            if direct_check {
+                if let Some(i) = list.iter().position(|v| *v == Recipe::Direct) {
+                    list[..=i].rotate_right(1);
+                }
+            } else if candidate.is_none_or(|r| tried & r.bit() != 0 || !list.contains(&r)) {
+                saved = catalog.own_plans(
+                    &target,
+                    timestamp,
+                    bound.map(|b| b.report.plan_id.as_str()),
+                    tried,
+                );
+                catalog.rank(&target, timestamp, &mut list, tried, cached);
+                for entry in saved.iter().rev() {
+                    if let Some(i) = list.iter().position(|r| *r == entry.plan.recipe) {
+                        list[..=i].rotate_right(1);
+                    }
+                }
             }
             if tried != 0 {
                 self.stats.fallbacks += 1;
@@ -1011,16 +1084,43 @@ impl Engine {
             self.stats.local_errors += 1;
             return Some(true);
         }
-        let warm = cached == Some(chosen);
-        if warm {
-            self.stats.cached += 1
-        }
-        let group_plan = group.and_then(|(r, id)| (r == chosen).then_some(id));
-        if group_plan.is_some() {
+        let (source, picked) = if direct_check && chosen == Recipe::Direct {
+            (PlanSource::DirectCheck, None)
+        } else if let Some(b) = bound.filter(|b| b.recipe == chosen) {
+            self.stats.cached += 1;
+            (PlanSource::Exact, PlanRef::from_binding(b))
+        } else if let Some((_, id)) = group.filter(|(r, _)| *r == chosen) {
             self.stats.group_trials += 1;
-        } else if !warm && Some(chosen) == candidate {
+            // У группового плана может быть несколько владельцев. Не приписываем
+            // выбор одной из коробок, если одинаковая программа есть в нескольких.
+            let mut owners = catalog.boxes.iter().filter(|owner| {
+                owner.in_scope(&target)
+                    && owner.plans.iter().any(|p| p.id == id && p.recipe == chosen)
+            });
+            let owner = owners.next().filter(|_| owners.next().is_none());
+            (
+                PlanSource::Group,
+                Some(PlanRef {
+                    box_id: owner.map(|b| b.id.clone()).unwrap_or_default(),
+                    plan_id: id.into(),
+                }),
+            )
+        } else if let Some(row) = sibling.filter(|b| b.recipe == chosen) {
             self.stats.family_trials += 1;
-        }
+            (PlanSource::Sibling, PlanRef::from_binding(row))
+        } else if let Some(entry) = saved.iter().find(|r| r.plan.recipe == chosen) {
+            self.stats.own_trials += 1;
+            (
+                PlanSource::Saved,
+                Some(PlanRef {
+                    box_id: entry.owner.id.clone(),
+                    plan_id: entry.plan.id.clone(),
+                }),
+            )
+        } else {
+            (PlanSource::Standard, None)
+        };
+        let warm = source == PlanSource::Exact;
         self.next_id = self.next_id.wrapping_add(1);
         if target.is_rtc() {
             self.latest_rtc = self.next_id;
@@ -1034,7 +1134,8 @@ impl Engine {
             }
         }
         let mut f = Flow {
-            group_plan,
+            source,
+            picked,
             resource: if http.is_some() {
                 self.samples.resource(data)
             } else {
@@ -1048,6 +1149,7 @@ impl Engine {
             catalog_revision: self.catalog_revision,
             level: None,
             superseded: false,
+            parallel: None,
             address_only,
             attempt: step.saturating_add(1),
             target,
