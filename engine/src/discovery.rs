@@ -467,8 +467,9 @@ impl Catalog {
             {
                 continue;
             }
-            // До разбора PSL пропускаем имена без общего ярлыка.
-            let shared_label = brand.is_some_and(|b| other.host.split('.').any(|s| s == b));
+            // Быстрый отсев до разбора PSL. Совпадение части имени само по себе
+            // ничего не разрешает, ниже целиком сравниваем домен и его ярлык.
+            let shared_label = brand.is_some_and(|b| other.host.contains(b));
             if !same_name && !rtc && !shared_label {
                 continue;
             }

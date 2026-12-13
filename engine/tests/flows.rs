@@ -1176,6 +1176,7 @@ fn sibling_ranking_respects_public_suffix_and_client_scope() {
     for (name, v6, expected) in [
         ("other.co.uk", false, false),
         ("example.other.co.uk", false, false),
+        ("media.ample.co.uk", false, false),
         ("media.example.co.uk", false, true),
         ("media.example.net", false, true),
         ("media.example.co.uk", true, false),

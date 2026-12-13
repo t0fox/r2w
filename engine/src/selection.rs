@@ -83,6 +83,10 @@ impl Catalog {
             .collect::<std::collections::HashSet<_>>();
         // В R2O строки лежат в коробках. Одним проходом по плоскому каталогу
         // строим тот же агрегат по паре из владельца и идентификатора программы.
+        // В большой общей коробке одни и те же планы встречаются сотни раз.
+        // По одному частому ключу на рецепт держим без хеширования. Если
+        // различаются владелец или код программы, считаем их в общей таблице.
+        let mut first = [None; 16];
         let mut by_plan = HashMap::<_, (u8, u32, u64)>::new();
         for row in &self.rows {
             let b = &row.target;
@@ -115,7 +119,13 @@ impl Catalog {
                 row.recipe as u8,
             );
             let tier = u8::from(shape != want);
-            let best = by_plan.entry(key).or_insert((tier, 0, row.at));
+            let init = (tier, 0u32, row.at);
+            let (primary, totals) = first[row.recipe as usize].get_or_insert((key, init));
+            let best = if *primary == key {
+                totals
+            } else {
+                by_plan.entry(key).or_insert(init)
+            };
             if tier < best.0 {
                 *best = (tier, 0, row.at);
             }
@@ -124,6 +134,7 @@ impl Catalog {
                 best.2 = best.2.max(row.at);
             }
         }
+        by_plan.extend(first.into_iter().flatten());
         if by_plan.is_empty() {
             return ranked;
         }
