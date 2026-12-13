@@ -142,6 +142,42 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 assert_eq!(d.get_counts().row_count(), 6);
             }
             let shot = v.ui.window().take_snapshot()?;
+            if page == 2 && data.exclusions.is_some() {
+                let d = v.ui.global::<D>();
+                assert!(d.get_exclusions_available());
+                v.action("exclusions");
+                let d = v.ui.global::<D>();
+                assert!(d.get_exclusions_open());
+                let original = d.get_exclusions_text();
+                d.set_exclusions_text("192.0.2.7 # Рабочий адрес\n2001:db8:1::/48".into());
+                d.set_exclusions_dirty(true);
+                snapshot(&v, &dir, &format!("exclusions-{mode}"))?;
+                v.action("exclusions-save");
+                assert_eq!(v.ui.global::<D>().get_confirm().as_str(), "Применить");
+                v.dismiss();
+                v.action("exclusions-reload");
+                assert_eq!(v.ui.global::<D>().get_confirm().as_str(), "Перечитать");
+                v.dismiss();
+                let d = v.ui.global::<D>();
+                d.set_exclusions_text("# тест\n192.0.2.7/40".into());
+                v.action("exclusions-save");
+                let d = v.ui.global::<D>();
+                assert!(d.get_dialog().is_empty() && d.get_exclusions_invalid());
+                assert!(d.get_exclusions_message().contains("2"));
+                v.action("exclude:192.0.2.1");
+                assert!(
+                    v.ui.global::<D>()
+                        .get_exclusions_message()
+                        .contains("Сначала")
+                );
+                let d = v.ui.global::<D>();
+                d.set_exclusions_text(original);
+                d.set_exclusions_dirty(false);
+                d.set_exclusions_message("".into());
+                d.set_exclusions_invalid(false);
+                v.action("exclusions");
+            }
+            let d = v.ui.global::<D>();
             if page == 3 {
                 assert_eq!(d.get_routes().row_count(), 5);
                 assert_eq!(d.get_dc().row_count(), engine::TELEGRAM_DCS.len());
@@ -265,6 +301,25 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         snapshot(&v, &dir, "plans")?;
         d.set_light(false);
         snapshot(&v, &dir, "box-dark")?;
+        if data.exclusions.is_some() {
+            assert_eq!(
+                first.ip.as_str(),
+                data.catalog[first.index as usize]
+                    .target
+                    .endpoint
+                    .ip()
+                    .to_string()
+            );
+            v.action(&format!("exclude:{}", first.ip));
+            assert!(
+                v.ui.global::<D>()
+                    .get_dialog_note()
+                    .contains(first.ip.as_str())
+            );
+            snapshot(&v, &dir, "exclude-ip")?;
+            v.dismiss();
+        }
+        let d = v.ui.global::<D>();
         d.set_proof_key(first.id.clone());
         snapshot(&v, &dir, "target-dark")?;
         d.set_box_query(first.host.clone());

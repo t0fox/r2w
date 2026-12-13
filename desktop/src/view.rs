@@ -63,6 +63,8 @@ pub struct View {
     pub resources: Resources,
     open: BTreeSet<String>,
     dialog: String,
+    exclusion_base: Option<String>,
+    exclusion_edit: Option<engine::ExclusionEdit>,
     last: Instant,
     clock: Instant,
     toast_at: Instant,
@@ -101,6 +103,8 @@ impl View {
             resources: Resources::default(),
             open: Default::default(),
             dialog: String::new(),
+            exclusion_base: None,
+            exclusion_edit: None,
             pending: 0,
             worker_request: None,
             ready: false,
@@ -186,6 +190,7 @@ impl View {
         }
     }
     pub fn failure(&mut self, e: io::Error, query: bool) {
+        self.ui.global::<D>().set_exclusions_loading(false);
         if !query {
             self.pending = 0;
             self.toast(e.to_string());
@@ -226,6 +231,7 @@ impl View {
             } else if changed {
                 self.index.history.clear();
             }
+            snapshot.exclusions = prev.exclusions.take();
             snapshot.catalog = std::mem::take(&mut prev.catalog);
             snapshot.boxes = std::mem::take(&mut prev.boxes);
             snapshot.experience = std::mem::take(&mut prev.experience);
@@ -237,6 +243,9 @@ impl View {
         let workers_saved = matches!(op, Command::TelegramWorkers(_));
         self.snapshot = snapshot;
         self.ready = true;
+        if full {
+            self.receive_exclusions(&op);
+        }
         if workers_saved {
             self.ui.global::<D>().set_worker_edit(false);
             self.toast("Домены CFWorker сохранены");
@@ -273,6 +282,7 @@ impl View {
         self.close_box();
         self.worker_request = None;
         d.set_worker_edit(false);
+        d.set_exclusions_open(false);
         d.set_program_scope("".into());
         d.set_page(page);
         // Если ответ предыдущей страницы ещё в пути, запрашиваем отчёт
@@ -474,12 +484,19 @@ impl View {
         d.set_palette(false);
         d.set_dialog("".into());
         d.set_commands(Default::default());
+        self.exclusion_edit = None;
         self.dialog.clear()
     }
     pub fn apply(&mut self) {
         match self.dialog.as_str() {
             "stop" => self.request(Command::Stop),
             "clear" => self.request(Command::Clear),
+            "exclusions-reload" => self.reload_exclusions(),
+            "exclusions-save" => {
+                if let Some(edit) = self.exclusion_edit.take() {
+                    self.request(Command::Exclusions(edit));
+                }
+            }
             "purge" => {
                 self.resources.history.clear();
                 self.save("history.json", &self.resources.history);
@@ -533,6 +550,7 @@ impl View {
             KeyCode::Slash
                 if !d.get_palette()
                     && d.get_dialog().is_empty()
+                    && !(d.get_page() == 2 && d.get_exclusions_open())
                     && matches!(d.get_page(), 1 | 2 | 8) =>
             {
                 d.set_focus_query(!d.get_focus_query())
@@ -560,6 +578,158 @@ impl View {
         }
     }
 
+    fn exclusion_message(&self, message: &str, error: bool) {
+        let d = self.ui.global::<D>();
+        d.set_exclusions_message(message.into());
+        d.set_exclusions_invalid(error);
+    }
+
+    fn receive_exclusions(&mut self, op: &Command) {
+        let d = self.ui.global::<D>();
+        let list = self.snapshot.exclusions.as_ref();
+        d.set_exclusions_available(list.is_some());
+        if d.get_exclusions_loading() {
+            d.set_exclusions_loading(false);
+            d.set_exclusions_dirty(false);
+            self.exclusion_base = None;
+        }
+        let Some(list) = list else { return };
+        let saved = matches!(op, Command::Exclusions(_));
+        if saved && !self.snapshot.exclusion_error.is_empty() {
+            let error = self.snapshot.exclusion_error.clone();
+            self.exclusion_message(&error, true);
+            self.toast(error);
+            return;
+        }
+        if !saved && d.get_exclusions_dirty() {
+            if self.exclusion_base.as_deref() != Some(list.text()) {
+                self.exclusion_message(
+                    "Список уже изменён. Скопируйте свои правки и перечитайте список.",
+                    true,
+                );
+            }
+            return;
+        }
+        if saved
+            || (d.get_exclusions_open() || self.exclusion_base.is_some())
+                && self.exclusion_base.as_deref() != Some(list.text())
+        {
+            self.exclusion_base = Some(list.text().to_owned());
+            d.set_exclusions_text(list.text().replace("\r\n", "\n").into());
+            d.set_exclusions_dirty(false);
+            self.exclusion_message("", false);
+        }
+        if saved {
+            if matches!(op, Command::Exclusions(engine::ExclusionEdit::Add(_))) {
+                self.close_box();
+            }
+            if self.snapshot.error.is_empty() {
+                self.exclusion_message("Исключения применены", false);
+                self.toast("Исключения применены");
+            } else {
+                self.exclusion_message(&self.snapshot.error, true);
+            }
+        }
+    }
+
+    fn reload_exclusions(&mut self) {
+        let d = self.ui.global::<D>();
+        if self.pending != 0 || self.waiting {
+            self.toast("Дождитесь обновления каталога");
+            return;
+        }
+        d.set_exclusions_loading(true);
+        self.exclusion_message("Перечитываем список…", false);
+        self.request(Command::Status);
+    }
+
+    fn edit_exclusions(&mut self, cmd: &str, arg: &str) {
+        let d = self.ui.global::<D>();
+        if !self.ready
+            || self.pending != 0
+            || d.get_exclusions_loading()
+            || self.snapshot.exclusions.is_none()
+        {
+            return;
+        }
+        let note_ip;
+        let (title, note, button) = match cmd {
+            "exclusions" => {
+                d.set_exclusions_open(!d.get_exclusions_open());
+                self.receive_exclusions(&Command::Status);
+                return;
+            }
+            "exclusions-reload" if d.get_exclusions_dirty() => (
+                "Перечитать список?".to_owned(),
+                "Несохранённые правки будут потеряны.",
+                "Перечитать",
+            ),
+            "exclusions-reload" => {
+                self.reload_exclusions();
+                return;
+            }
+            "exclusions-save" => {
+                let Some(previous) = self.exclusion_base.clone() else {
+                    return;
+                };
+                let list = d.get_exclusions_text().to_string();
+                if let Err(e) = engine::Exclusions::parse(list.clone()) {
+                    self.exclusion_message(&e.to_string(), true);
+                    return;
+                }
+                self.exclusion_edit = Some(engine::ExclusionEdit::Replace { previous, list });
+                (
+                    "Применить исключения?".to_owned(),
+                    "R2W удалит привязки и опыт для адресов из списка. Активная обработка перезапустится. Если убрать адрес, подбор для него начнётся заново.",
+                    "Применить",
+                )
+            }
+            "exclude" => {
+                if d.get_exclusions_dirty() {
+                    self.close_box();
+                    let d = self.ui.global::<D>();
+                    d.set_exclusions_open(true);
+                    self.exclusion_message(
+                        "Сначала сохраните правки или перечитайте список.",
+                        true,
+                    );
+                    return;
+                }
+                let Ok(ip) = arg.parse::<std::net::IpAddr>() else {
+                    return;
+                };
+                if !self
+                    .snapshot
+                    .catalog
+                    .iter()
+                    .any(|b| b.target.endpoint.ip() == ip)
+                {
+                    self.toast("Привязка изменилась. Обновите каталог.");
+                    return;
+                }
+                self.exclusion_edit = Some(engine::ExclusionEdit::Add(ip));
+                note_ip = format!(
+                    "Адрес {ip}\n\nR2W пропустит соединения с этим IP на любых портах и удалит его привязки и опыт для всех доменов. Активная обработка перезапустится."
+                );
+                (
+                    "Не трогать этот IP?".to_owned(),
+                    note_ip.as_str(),
+                    "Не трогать",
+                )
+            }
+            _ => return,
+        };
+        self.dialog = if cmd == "exclusions-reload" {
+            cmd
+        } else {
+            "exclusions-save"
+        }
+        .to_owned();
+        d.set_dialog(title.into());
+        d.set_dialog_note(note.into());
+        d.set_confirm(button.into());
+    }
+
     pub fn action(&mut self, id: &str) {
         let d = self.ui.global::<D>();
         let s = &self.snapshot;
@@ -579,6 +749,9 @@ impl View {
                     self.ui.global::<D>().set_filter(tab);
                     self.render()
                 }
+            }
+            "exclusions" | "exclusions-save" | "exclusions-reload" | "exclude" => {
+                self.edit_exclusions(cmd, arg)
             }
             "back" => self.close_box(),
             "origin" => {

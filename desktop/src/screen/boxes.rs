@@ -342,6 +342,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                 rechecking: b.report.recheck_since.is_some(),
                 address: t.host.parse::<std::net::IpAddr>().is_ok(),
                 id: format!("binding:{}", x.identity).into(),
+                ip: t.endpoint.ip().to_string().into(),
                 plan: x.plan_id.as_str().into(),
                 host: if t.host == "@discord-voice" {
                     "Голос Discord"

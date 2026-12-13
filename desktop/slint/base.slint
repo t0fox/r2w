@@ -16,7 +16,7 @@ export struct PlanInfo {
 }
 export struct Proof {
     index: int, rechecking: bool, address: bool,
-    id: string, plan: string, host: string, protocol: string, evidence: string,
+    id: string, plan: string, host: string, ip: string, protocol: string, evidence: string,
     tone: int, wins: string, when: string, note: string, details: string,
 }
 export struct Item {
@@ -70,6 +70,13 @@ export global D {
     in-out property <bool> collecting;
     in-out property <bool> telegram;
     in-out property <bool> cf;
+    in-out property <bool> exclusions-available;
+    in-out property <bool> exclusions-open;
+    in-out property <bool> exclusions-dirty;
+    in-out property <bool> exclusions-loading;
+    in-out property <string> exclusions-text;
+    in-out property <string> exclusions-message;
+    in-out property <bool> exclusions-invalid;
     in-out property <bool> worker-edit;
     in-out property <bool> worker-ready;
     in-out property <bool> worker-focus;

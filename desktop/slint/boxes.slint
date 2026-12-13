@@ -180,7 +180,8 @@ component TargetLine inherits Rectangle {
     private property <bool> narrow: self.width < 545px;
     private property <bool> tiny: self.width < 468px;
     private property <bool> active: !header && data.id != "" && D.proof-key == data.id;
-    private property <length> top: header ? 30px : narrow ? 69px : data.rechecking ? 56px : 46px;
+    private property <bool> exclusion: !header && D.exclusions-available && data.ip != "";
+    private property <length> top: header ? 30px : exclusion ? (narrow ? 106px : 82px) : narrow ? 69px : data.rechecking ? 56px : 46px;
     private property <length> level: narrow ? self.width * 0.39 : self.width * 0.53;
     private property <length> wins: self.width - (tiny ? 111px : 142px);
     private property <length> when: self.width - (tiny ? 72px : 93px);
@@ -192,18 +193,22 @@ component TargetLine inherits Rectangle {
     Rectangle {
         y: 0px; height: root.top;
         Label { x: 6px; width: (root.narrow ? root.level : parent.width * 0.31) - 13px;
-            y: root.header ? 0px : 2px; height: root.header ? parent.height : root.narrow ? 32px : parent.height - (root.data.address ? 17px : 4px);
+            y: root.header ? 0px : 2px; height: root.header ? parent.height : root.narrow || root.exclusion ? 32px : parent.height - (root.data.address ? 17px : 4px);
             font-size: root.header ? 11px : 12px; font-weight: 700;
             color: root.header ? D.sub : D.ink; wrap: word-wrap;
             text: root.header ? (root.narrow ? "Цель и протокол" : "Цель") : root.data.host; }
-        if !root.header && !root.narrow && root.data.address: Label {
+        if root.exclusion: Mono {
+            x: 6px; y: 33px; height: 17px; width: (root.narrow ? root.level : parent.width * 0.31) - 12px;
+            text: root.data.address ? "адрес" : root.data.ip; font-size: 10px;
+        }
+        if !root.exclusion && !root.header && !root.narrow && root.data.address: Label {
             x: 6px; y: parent.height - 17px; height: 14px; text: "адрес"; color: D.dim; font-size: 10px;
         }
         if !root.narrow && root.header: Label {x: parent.width * 0.31; text: "Протокол"; color: D.sub; font-size: 11px; font-weight: 700;}
         if !root.header: Mono {
             x: root.narrow ? 6px : parent.width * 0.31; width: root.level - self.x - 6px;
-            y: root.narrow ? 33px : 0px; height: root.narrow ? 35px : parent.height;
-            text: (root.narrow && root.data.address ? "адрес · " : "") + root.data.protocol;
+            y: root.narrow ? (root.exclusion ? 74px : 33px) : 0px; height: root.narrow ? 32px : parent.height;
+            text: (root.narrow && !root.exclusion && root.data.address ? "адрес · " : "") + root.data.protocol;
             color: D.sub; wrap: word-wrap; font-size: root.narrow ? 9px : 10px;
         }
         if root.header: Label {x: root.level; width: root.wins - self.x; text: root.tiny ? "Итог" : "Доказательство"; color: D.sub; font-size: 11px; font-weight: 700;}
@@ -228,6 +233,12 @@ component TargetLine inherits Rectangle {
         hit := TouchArea {enabled: !root.header; mouse-cursor: pointer; clicked => {
             D.proof-key = root.active ? "" : root.data.id;
         }}
+        if root.exclusion: Btn {
+            x: 6px; y: 52px; width: 95px; height: 23px;
+            text: "Не трогать"; accessible-label: "Не трогать " + root.data.ip;
+            size: 11px; enabled: D.ready && !D.busy;
+            clicked => {D.action("exclude:" + root.data.ip);}
+        }
     }
     tail := VerticalLayout {
         visible: root.active; y: root.top; x: 6px; width: parent.width - 12px; height: self.preferred-height;

@@ -117,6 +117,54 @@ component Archive inherits Card {
     Plot {archive: true; x: 18px; width: parent.width - 36px; y: 101px; left-label: D.graph-range == 0 ? "−2 ч" : "−24 ч"; center-label: D.graph-range == 0 ? "−1 ч" : "−12 ч";}
     Label {x: 18px; y: 276px; width: parent.width - 36px; text: D.graph-stats; color: D.sub; font-size: 13px;}
 }
+component Exclusions inherits Card {
+    height: D.exclusions-open ? 259px : 45px;
+    clip: true;
+    animate height {duration: D.fast; easing: ease-out;}
+    Label {x: 16px; y: 0px; height: 45px; text: "Исключения по IP и подсетям"; font-weight: 700;}
+    Label {x: 264px; y: 0px; height: 45px; text: D.exclusions-dirty ? "Есть несохранённые правки" : ""; font-size: 12px; color: D.amber;}
+    Mono {x: parent.width - 35px; y: 0px; height: 45px; text: D.exclusions-open ? "−" : "+"; color: D.acc; font-size: 17px;}
+    TouchArea {height: 45px; mouse-cursor: pointer; clicked => {D.action("exclusions");}}
+    if D.exclusions-open: Rectangle {
+        y: 44px; height: 211px; x: 16px; width: parent.width - 32px;
+        Label {x: 0px; width: parent.width; y: 0px; height: 23px; font-size: 13px; color: D.sub; text: "IPv4, IPv6 или CIDR по одному на строку. После # можно добавить комментарий.";}
+        Rectangle {
+            y: 30px; height: 91px;
+            border-width: 1px; border-radius: 8px; background: D.deep;
+            border-color: D.exclusions-invalid ? D.bad : input.has-focus ? D.acc : D.line;
+            if D.exclusions-text == "": Mono {x: 10px; y: 7px; height: 39px; text: "192.0.2.7 # Мой VPN\n2001:db8:1::/48";}
+            scroll := ScrollView {
+                x: 10px; y: 6px; height: parent.height - 12px; width: parent.width - 17px;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, input.preferred-height + 5px);
+                input := TextInput {
+                    width: scroll.visible-width; height: scroll.content-height;
+                    font-family: "R2W Mono"; font-size: 13px; color: D.ink;
+                    text <=> D.exclusions-text; vertical-alignment: top; wrap: word-wrap;
+                    selection-foreground-color: D.bg; selection-background-color: D.acc;
+                    read-only: D.busy || !D.ready || D.dialog != "" || D.exclusions-loading;
+                    single-line: false;
+                    edited => {D.exclusions-dirty = true; D.exclusions-message = ""; D.exclusions-invalid = false;}
+                    cursor-position-changed(pos) => {
+                        if pos.y + scroll.content-y < 0px {
+                            scroll.content-y = -pos.y;
+                        } else if pos.y + scroll.content-y > scroll.visible-height - 21px {
+                            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - pos.y - 21px));
+                        }
+                    }
+                }
+            }
+        }
+        Label {x: 0px; width: parent.width; y: 127px; height: 28px; color: D.sub; font-size: 12px; wrap: word-wrap;
+            text: "Все сети и порты. Чтобы убрать исключение, удалите строку и сохраните список.";}
+        HorizontalLayout { y: 163px; height: 35px; spacing: 9px;
+            Btn {width: 122px; text: "Сохранить"; primary: true; enabled: D.ready && !D.busy && D.exclusions-dirty && !D.exclusions-loading; clicked => {D.action("exclusions-save");}}
+            Btn {width: 122px; text: "Перечитать"; enabled: D.ready && !D.busy && !D.exclusions-loading; clicked => {D.action("exclusions-reload");}}
+            Label {horizontal-stretch: 1; wrap: word-wrap; font-size: 12px; color: D.exclusions-invalid ? D.bad : D.ok; text: D.exclusions-message;}
+        }
+    }
+}
+
 component Toolbar inherits Card {
     height: 103px;
     HorizontalLayout { x: 10px; y: 9px; height: 38px; width: parent.width - 20px; spacing: 7px;
@@ -149,7 +197,8 @@ export component Pages inherits Rectangle {
             Mono {x: parent.width - self.width - 19px; y: 20px; text: D.details;}
             Strip {y: 36px; data: D.page == 2 ? D.summary : D.counts; compact: true;}
         }
-        if D.page == 1 || D.page == 2 || D.page == 8: Toolbar {}
+        if D.page == 2 && D.exclusions-available: Exclusions {}
+        if D.page == 1 || (D.page == 2 && !(D.exclusions-available && D.exclusions-open)) || D.page == 8: Toolbar {}
         if D.page >= 3 && D.page <= 5: Services {}
         if D.page == 7: HorizontalLayout {height: 37px; spacing: 7px;
             Btn {text: "Проверить сеть"; enabled: D.enabled && !D.busy; clicked => {D.action("probe");}}
