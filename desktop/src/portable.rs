@@ -221,6 +221,7 @@ impl Session {
                     rows: s.catalog.clone(),
                     boxes: s.boxes.clone(),
                     experience: s.experience.clone(),
+                    domain_state: s.domain_state.clone(),
                 },
             };
             persist(&config)?;
@@ -302,11 +303,16 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         meta_disabled: c.meta_disabled,
         ..Default::default()
     };
+    snapshot.stats.domain_groups = c.catalog.domain_state.groups.len();
+    snapshot.stats.domain_observations = c.catalog.domain_state.observations.len();
+    snapshot.stats.groups_disabled = c.catalog.domain_state.disabled;
+    snapshot.stats.groups_frozen = c.catalog.domain_state.frozen;
     *LAST.lock().unwrap() = after
         .filter(|_| before == after)
         .map(|key| (key, snapshot.clone()));
     if !brief {
         snapshot.experience = c.catalog.experience;
+        snapshot.domain_state = c.catalog.domain_state;
         snapshot.catalog = c.catalog.rows;
         snapshot.boxes = c.catalog.boxes;
     }

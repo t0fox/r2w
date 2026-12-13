@@ -14,7 +14,7 @@ for fixture in quic_v2_initial.bin quic_v1_initial_no_sni.bin; do
     git -C "$upstream" show "$rev:crates/r2o-core/tests/fixtures/$fixture" > "$work/engine/tests/fixtures/$fixture"
 done
 python3 qa/replay.catalog.py "$upstream" "$work"
-cargo test --locked --manifest-path "$work/Cargo.toml" -p r2w-engine --test replay --test catalog_replay -- parity_ --nocapture --test-threads=1
+cargo test --locked --manifest-path "$work/Cargo.toml" -p r2w-engine --test replay --test catalog_replay --test groups_replay -- parity_ --nocapture --test-threads=1
 # Компилируем только проверенные функции стоимости из той же ревизии.
 # Не выполняем код из рабочей копии или изменяемой ветки R2O.
 git -C "$upstream" show "$rev:crates/r2o-controller/src/discovery/outcomes.rs" > "$work/outcomes.rs"

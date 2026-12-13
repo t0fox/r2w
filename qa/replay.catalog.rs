@@ -125,7 +125,26 @@ fn compare(bits: u16, order: usize) {
         }
     }
     catalog.boxes.push(owner);
-    reference.fold_plan_aliases(&HashSet::new());
+    let id = format!("{:032x}", 2);
+    let mut referenced = HashSet::new();
+    if flag(10) {
+        referenced.insert(id.as_str());
+        let target = &catalog.rows[0].target;
+        let key = win::domain_state::GroupKey::from_target(target).unwrap();
+        catalog
+            .domain_state
+            .learn(win::domain_state::DomainObservation {
+                name: "history.example.org".into(),
+                plan_id: id.clone(),
+                key,
+                evidence: 1,
+                at: 101,
+                source: 3,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    reference.fold_plan_aliases(&referenced);
     let removed = catalog.fold_equivalent_plans();
     let plans = &catalog.boxes[0].plans;
     assert_eq!(removed, 4 - reference.plans.len(), "{bits} {order}");
@@ -144,10 +163,10 @@ fn compare(bits: u16, order: usize) {
 
 #[test]
 fn parity_catalog_aliases() {
-    for bits in 0..1024 {
+    for bits in 0..2048 {
         for order in 0..4 {
             compare(bits, order);
         }
     }
-    println!("Объединение планов по эталону R2O: 4096");
+    println!("Объединение планов по эталону R2O: 8192");
 }

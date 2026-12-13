@@ -10,11 +10,12 @@ impl crate::Catalog {
             return 0;
         }
         let (grouped, _) = self.rows_by_owner();
+        let referenced = self.domain_state.referenced();
         let mut removed = 0;
         for (owner, members) in self.boxes.iter_mut().zip(grouped) {
             if owner.plans.len() > 1 {
                 let before = owner.plans.len();
-                owner.fold_plan_aliases(&mut self.rows, &members);
+                owner.fold_plan_aliases(&mut self.rows, &members, &referenced);
                 removed += before - owner.plans.len();
             }
         }
@@ -38,7 +39,12 @@ fn binding_merge_key(row: &Binding, plan: usize) -> (&str, usize, u8, bool, u8, 
 }
 
 impl BoxRecord {
-    fn fold_plan_aliases(&mut self, rows: &mut [Binding], members: &[usize]) {
+    fn fold_plan_aliases(
+        &mut self,
+        rows: &mut [Binding],
+        members: &[usize],
+        referenced: &HashSet<crate::domain_state::PlanKey<'_>>,
+    ) {
         let mut ids = HashMap::new();
         let mut excluded = HashSet::new();
         for (index, plan) in self.plans.iter().enumerate() {
@@ -70,7 +76,7 @@ impl BoxRecord {
                 continue;
             };
             let representative = *representatives.entry(text).or_insert(index);
-            if representative != index {
+            if representative != index && !referenced.contains(&self.plan_key(&plan.id)) {
                 aliases.push((index, representative));
             }
         }

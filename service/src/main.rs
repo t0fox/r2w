@@ -297,6 +297,11 @@ impl Service {
                 .take(if brief { 1 } else { 80 })
                 .cloned()
                 .collect(),
+            domain_state: if brief || cmd == Command::Monitor {
+                Default::default()
+            } else {
+                e.config.catalog.domain_state.clone()
+            },
             experience: if brief || cmd == Command::Monitor {
                 Vec::new()
             } else {

@@ -317,6 +317,10 @@ fn owner_key(row: &Binding) -> OwnerKey<'_> {
 }
 
 impl BoxRecord {
+    fn plan_key<'a>(&'a self, id: &'a str) -> crate::domain_state::PlanKey<'a> {
+        (&self.network, self.interface, self.backend, id)
+    }
+
     fn key(&self) -> OwnerKey<'_> {
         (&self.network, self.interface, self.backend, &self.id)
     }
@@ -561,6 +565,7 @@ impl crate::Catalog {
         // Измеренная коробка без текущих целей остаётся до истечения срока.
         // Индекс нужен только на время очистки, служебные поля в JSON не попадают.
         let members: std::collections::HashSet<_> = self.rows.iter().map(owner_key).collect();
+        let referenced = self.domain_state.referenced();
         self.boxes.retain(|b| {
             let recent = now.is_none_or(|now| {
                 b.updated == 0
@@ -568,7 +573,12 @@ impl crate::Catalog {
                         .checked_sub(b.updated)
                         .is_some_and(|age| age <= crate::discovery::WEEK)
             });
-            (!b.fingerprint.signals.is_empty() && recent) || members.contains(&b.key())
+            (!b.fingerprint.signals.is_empty() && recent)
+                || members.contains(&b.key())
+                || (!referenced.is_empty()
+                    && b.plans
+                        .iter()
+                        .any(|plan| referenced.contains(&b.plan_key(&plan.id))))
         });
     }
 

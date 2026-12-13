@@ -38,6 +38,7 @@ fn client_cid(data: &[u8], outbound: bool) -> Option<[u8; 21]> {
     Some(id)
 }
 struct Trial {
+    direct_reset: Option<Instant>,
     fingerprint: boxes::Fingerprint,
     signal: Option<BoxSignal>,
     attempt: usize,
@@ -46,6 +47,7 @@ struct Trial {
     last_flow: u64,
 }
 struct Flow {
+    group_plan: Option<String>,
     resource: Option<u64>,
     reference_ttl: Option<u8>,
     repeated: bool,
@@ -147,6 +149,10 @@ impl Engine {
             active: self.flows.len(),
             voice_recent: self.recent_media(Instant::now()),
             learned: self.config.catalog.experience.len(),
+            domain_groups: self.config.catalog.domain_state.groups.len(),
+            domain_observations: self.config.catalog.domain_state.observations.len(),
+            groups_frozen: self.config.catalog.domain_state.frozen,
+            groups_disabled: self.config.catalog.domain_state.disabled,
             pending_checks: self.checks.pending(),
             ..self.stats.clone()
         }
@@ -238,6 +244,7 @@ impl Engine {
             }
         }
         let entry = self.failed.entry(f.target.clone()).or_insert(Trial {
+            direct_reset: None,
             fingerprint: Default::default(),
             signal: None,
             attempt: 0,
@@ -249,6 +256,26 @@ impl Engine {
             return;
         }
         self.checks.schedule(f, at);
+        // Для переноса опыта нужен разрыв прямой попытки после отправки
+        // запроса и последующий ответ на новом соединении той же цели.
+        // Тайм-аут, локальная отмена и RST после ответа такого сравнения не дают.
+        if matches!(f.signal, Some(BoxSignal::Rst { .. }))
+            && !f.received_payload
+            && (f.acked || f.reference_ttl.is_some())
+        {
+            if f.recipe == Recipe::Direct {
+                entry.direct_reset = Some(at);
+            } else if let Some(id) = &f.group_plan
+                && self
+                    .config
+                    .catalog
+                    .domain_state
+                    .failed(&f.target, id, now())
+            {
+                self.catalog_revision += 1;
+                self.dirty = true;
+            }
+        }
         if let Some(signal) = f.signal {
             entry.fingerprint.observe(signal, f.reference_ttl);
             if f.repeated && !f.received_payload {
@@ -294,9 +321,17 @@ impl Engine {
             self.last_prune = Some(at);
             self.samples.prune(at);
             let catalog = &mut self.config.catalog;
-            let count = catalog.rows.len() + catalog.experience.len() + catalog.boxes.len();
+            let count = catalog.rows.len()
+                + catalog.experience.len()
+                + catalog.boxes.len()
+                + catalog.domain_state.observations.len();
             catalog.prune(now());
-            if count != catalog.rows.len() + catalog.experience.len() + catalog.boxes.len() {
+            if count
+                != catalog.rows.len()
+                    + catalog.experience.len()
+                    + catalog.boxes.len()
+                    + catalog.domain_state.observations.len()
+            {
                 self.domains = Default::default();
                 self.catalog_revision += 1;
                 self.dirty = true;
@@ -353,6 +388,9 @@ impl Engine {
             },
         );
         self.stats.protocol += 1;
+        if f.group_plan.is_some() {
+            self.stats.group_replies += 1;
+        }
         if f.target.is_rtc() {
             self.stats.rtc_reply += 1;
         }
@@ -384,6 +422,13 @@ impl Engine {
         }
         let trial = self.failed.remove(&f.target);
         let signal = trial.as_ref().and_then(|trial| trial.signal);
+        let measured_pair = f.recipe != Recipe::Direct
+            && !f.target.prefix
+            && trial
+                .as_ref()
+                .and_then(|s| s.direct_reset)
+                .and_then(|reset| f.start.checked_duration_since(reset))
+                .is_some_and(|age| age < Duration::from_secs(30));
         let mut fingerprint = trial.map(|trial| trial.fingerprint).unwrap_or_default();
         if f.resource.is_some()
             && let Some(measured) = self.samples.confirmed(&f, at)
@@ -432,6 +477,10 @@ impl Engine {
             self.config
                 .catalog
                 .save_observed(row, f.attempt, &fingerprint);
+            if measured_pair {
+                let catalog = &mut self.config.catalog;
+                catalog.domain_state.confirmed(&catalog.rows[0]);
+            }
         }
         self.dirty = true;
     }
@@ -886,14 +935,24 @@ impl Engine {
         } else {
             self.config.catalog.exact(&target, timestamp)
         };
+        let group = if address_only || cached.is_some() || prior.is_some() {
+            None
+        } else {
+            self.config
+                .catalog
+                .group_candidate(&target, timestamp)
+                .map(|(r, id)| (r, id.to_owned()))
+        };
         let candidate = if address_only || prior.is_some() {
             None
         } else {
-            cached.or_else(|| {
-                self.config
-                    .catalog
-                    .family_candidate(&target, timestamp, &mut self.domains)
-            })
+            cached
+                .or_else(|| group.as_ref().map(|(r, _)| *r))
+                .or_else(|| {
+                    self.config
+                        .catalog
+                        .family_candidate(&target, timestamp, &mut self.domains)
+                })
         };
         let step = self.failed.get(&target).map_or(0, |f| f.attempt);
         let choices = choices.unwrap_or_else(|| {
@@ -963,7 +1022,10 @@ impl Engine {
         if warm {
             self.stats.cached += 1
         }
-        if !warm && Some(chosen) == candidate {
+        let group_plan = group.and_then(|(r, id)| (r == chosen).then_some(id));
+        if group_plan.is_some() {
+            self.stats.group_trials += 1;
+        } else if !warm && Some(chosen) == candidate {
             self.stats.family_trials += 1;
         }
         self.next_id = self.next_id.wrapping_add(1);
@@ -979,6 +1041,7 @@ impl Engine {
             }
         }
         let mut f = Flow {
+            group_plan,
             resource: if http.is_some() {
                 self.samples.resource(data)
             } else {

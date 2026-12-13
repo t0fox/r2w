@@ -242,6 +242,7 @@ impl Catalog {
         self.rows.clear();
         self.boxes.clear();
         self.experience.clear();
+        self.domain_state = Default::default();
     }
 }
 impl Recipe {

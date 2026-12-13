@@ -145,6 +145,22 @@ impl Engine {
         match result {
             Some(true) => {
                 self.stats.probe_ok += 1;
+                // Верифицированный прямой ответ отменяет предшествующий
+                // разрыв. Более поздний ответ по плану уже не даёт пары.
+                if let Some(trial) = self.failed.get_mut(&c.target) {
+                    trial.direct_reset = None;
+                }
+                // Выполнено прямое рукопожатие TLS на том же интерфейсе.
+                // Для группы это исключение, точная привязка здесь не создаётся.
+                if self
+                    .config
+                    .catalog
+                    .domain_state
+                    .direct_clear(&c.target, now())
+                {
+                    self.catalog_revision += 1;
+                    self.dirty = true;
+                }
                 self.checks.direct.insert(c.target, Instant::now());
             }
             Some(false) => self.stats.probe_fail += 1,

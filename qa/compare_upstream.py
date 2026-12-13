@@ -138,6 +138,19 @@ check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn stable_plan_id("
 check("engine/src/boxes.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))
 
 catalog = "crates/r2o-controller/src/catalog.rs"
+# Пропускаем только различия отступов, комментариев и видимости констант.
+def group_source(code):
+    lines = (s for s in code.splitlines() if not s.lstrip().startswith("//"))
+    return "".join("\n".join(lines).replace("pub(super) const ", "const ").split())
+
+
+groups = source("crates/r2o-controller/src/groups.rs").decode()
+groups = groups.replace("use crate::catalog::", "use super::")
+groups = groups.replace("youtube.com", "example.org").replace("R2O_GROUPS_DIFF_OUTPUT", "R2W_GROUPS_DIFF_OUTPUT")
+local = (root / "engine/src/domain_state/groups.rs").read_text(encoding="utf-8")
+require(group_source(local) == group_source(groups), "R2O domain groups or tests differ")
+print(f"engine/src/domain_state/groups.rs matches {rev[:7]}")
+check("engine/src/domain_state.rs", fragment(catalog, "pub fn cluster_id_for_endpoint(", "#[derive"))
 check("engine/src/win.rs", fragment(catalog, "const MAX_CATALOG_BYTES: u64", ";")
       .replace("MAX_CATALOG_BYTES: u64", "STATE_LIMIT: usize") + ";")
 check("engine/src/boxes.rs", fragment(catalog, "pub struct Fingerprint", "pub struct Plan {").rsplit("#[derive", 1)[0].strip())

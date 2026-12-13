@@ -1741,3 +1741,108 @@ fn volume_requires_two_matching_cuts_then_complete_control_for_same_resource() {
         }
     }
 }
+
+#[test]
+fn client_group_requires_a_direct_comparison_and_never_promotes_a_neighbour() {
+    for confirmed in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let request = frame(false, true, 443, false, &hello_named("video.example.org"));
+        let mut reset = frame(false, false, 443, false, &[]);
+        reset[33] = 4;
+        let ack = frame(false, false, 443, false, &[]);
+        let response = frame(false, false, 443, false, &server());
+        let mut direct = false;
+        for _ in 0..5 {
+            e.process(&request, true, 1, &mut sink);
+            if e.latest()[0].recipe == Recipe::Direct {
+                direct = true;
+                if confirmed {
+                    e.process(&ack, false, 1, &mut sink);
+                }
+            }
+            e.process(&reset, false, 1, &mut sink);
+            assert!(e.config.catalog.domain_state.empty());
+        }
+        assert!(direct);
+        e.process(&request, true, 1, &mut sink);
+        let chosen = e.latest()[0].recipe;
+        assert_eq!(chosen, Recipe::Reverse);
+        e.process(&response, false, 1, &mut sink);
+        let state = &e.config.catalog.domain_state;
+        assert_eq!(state.groups.len(), usize::from(confirmed));
+        if !confirmed {
+            continue;
+        }
+        assert_eq!(state.groups[0].suffix, "example.org");
+        assert_eq!(state.groups[0].evidence_count, 3);
+        let bytes = serde_json::to_vec(&e.config).unwrap();
+        e.config = serde_json::from_slice(&bytes).unwrap();
+        let other = frame(false, true, 443, false, &hello_named("files.example.org"));
+        e.process(&other, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe, chosen);
+        assert_eq!(e.stats.group_trials, 1);
+        assert_eq!(e.stats.group_replies, 0);
+        assert_eq!(e.live_stats().domain_groups, 1);
+        assert_eq!(e.live_stats().domain_observations, 1);
+        assert_eq!(e.stats.cached, 0);
+        assert_eq!(e.config.catalog.rows.len(), 1);
+        assert_eq!(e.config.catalog.domain_state.observations.len(), 1);
+        e.process(&ack, false, 1, &mut sink);
+        e.process(&reset, false, 1, &mut sink);
+        let state = &e.config.catalog.domain_state;
+        assert_eq!(state.observations.len(), 2);
+        let key = &state.groups[0].key;
+        assert!(state.match_domain("files.example.org", key).is_none());
+        assert!(state.match_domain("images.example.org", key).is_some());
+        e.reset("A".into());
+        e.process(&other, true, 1, &mut sink);
+        assert_ne!(
+            e.latest()[0].recipe,
+            chosen,
+            "исключённый план снова предложен по соседу"
+        );
+        e.reset("B".into());
+        e.process(&other, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe, Recipe::Middle);
+        e.clear();
+        assert!(e.config.catalog.domain_state.empty());
+    }
+}
+
+#[test]
+fn successful_direct_recheck_retires_a_reset_before_a_late_planned_response() {
+    let mut e = init();
+    let mut sink = Capture::default();
+    let addr = [93, 184, 216, 34];
+    let mut request = frame(false, true, 443, false, &hello_named("video.example.org"));
+    request[16..20].copy_from_slice(&addr);
+    let mut reset = frame(false, false, 443, false, &[]);
+    reset[12..16].copy_from_slice(&addr);
+    let ack = reset.clone();
+    reset[33] = 4;
+    let mut reply = frame(false, false, 443, false, &server());
+    reply[12..16].copy_from_slice(&addr);
+    e.process(&request, true, 1, &mut sink);
+    e.process(&reply, false, 1, &mut sink);
+    // В исходном каталоге для данного адреса выбран прямой путь.
+    e.config.catalog.rows[0].recipe = Recipe::Direct;
+    for direct in [true, false] {
+        e.process(&request, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].recipe == Recipe::Direct, direct);
+        e.process(&ack, false, 1, &mut sink);
+        e.process(&reset, false, 1, &mut sink);
+    }
+    let job = e.next_check(std::time::Instant::now()).unwrap();
+    // План успел уйти до получения результата самостоятельной проверки.
+    e.process(&request, true, 1, &mut sink);
+    assert_ne!(e.latest()[0].recipe, Recipe::Direct);
+    e.end_check(job, true);
+    e.process(&reply, false, 1, &mut sink);
+    assert_eq!(e.stats.probe_ok, 1);
+    assert_eq!(e.config.catalog.rows.len(), 1);
+    let state = &e.config.catalog.domain_state;
+    assert!(state.groups.is_empty());
+    assert_eq!(state.observations.len(), 1);
+    assert!(state.observations[0].plan_id.is_empty());
+}

@@ -9,7 +9,9 @@ are in engine/src, service/src and desktop/slint and desktop/src. The full upstr
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
 - Box assignment, fingerprints and volume verification reuse r2o-controller/src/
-  {catalog,discovery,r2o_volume}. Media HTTP/2, buffer accounting, recovery
+  {catalog,discovery,r2o_volume}. Domain observations, voting, exclusions and
+  tests in engine/src/domain_state come from r2o-controller/src/{groups,catalog}
+  at 8c91218308303ba90f3b69a96021c8da7df44b93 (AGPL-3.0-only). Media HTTP/2, buffer accounting, recovery
   and tests are adapted from r2o-telegram/src/{cf_h2,bridge,memory_budget,
   routing,upstream} under AGPL-3.0-only. Windows retains the system resolver.
 - The registrable domain classifier is adapted from r2o-controller/src/domain.rs.

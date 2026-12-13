@@ -274,10 +274,16 @@ pub struct Catalog {
     pub boxes: Vec<crate::boxes::BoxRecord>,
     #[serde(default)]
     pub experience: Vec<crate::Entry>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::domain_state::DomainState::empty"
+    )]
+    pub domain_state: crate::domain_state::DomainState,
 }
 impl Catalog {
     pub fn prune(&mut self, now: u64) {
         self.prune_history(now);
+        self.domain_state.expire(now);
         self.rows.retain(|b| {
             b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
         });
@@ -310,6 +316,10 @@ impl Catalog {
         {
             return None;
         }
+        let excluded = self.sibling_exclusions(t);
+        if excluded == u16::MAX {
+            return None;
+        }
         let rtc = t.is_rtc();
         let domain = crate::registrable_domain(&t.host);
         let brand = domain.as_deref().and_then(|d| d.split('.').next());
@@ -317,6 +327,7 @@ impl Catalog {
         for row in &self.rows {
             let other = &row.target;
             if row.recipe == Recipe::Direct
+                || excluded & row.recipe.bit() != 0
                 || other.transport != t.transport
                 || other.network != t.network
                 || other.backend != t.backend

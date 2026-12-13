@@ -2,6 +2,7 @@
 pub mod boxes;
 mod discovery;
 mod domain;
+pub mod domain_state;
 pub use domain::registrable_domain;
 mod learning;
 pub use learning::Entry;
@@ -118,6 +119,12 @@ pub struct Stats {
     pub tls_alerts: u64,
     pub client_tls: ClientDiagnostics,
     pub family_trials: u64,
+    pub group_trials: u64,
+    pub group_replies: u64,
+    pub domain_groups: usize,
+    pub domain_observations: usize,
+    pub groups_frozen: bool,
+    pub groups_disabled: bool,
     pub ranked: u64,
     pub strikes: u64,
     pub fallbacks: u64,
@@ -200,6 +207,8 @@ pub struct Snapshot {
     pub boxes: Vec<boxes::BoxRecord>,
     #[serde(default)]
     pub experience: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "domain_state::DomainState::empty")]
+    pub domain_state: domain_state::DomainState,
     pub log: Vec<String>,
     #[serde(default)]
     pub activity: Vec<Observation>,

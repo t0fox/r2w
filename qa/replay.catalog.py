@@ -42,3 +42,23 @@ reference = [
 with (tests / "catalog_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
     out.write((root / "qa/replay.catalog.rs").read_text(encoding="utf-8"))
     out.write("\n".join(reference))
+
+# Обе реализации получают одинаковые последовательности событий. Время в
+# эталоне оставляем в секундах, чтобы исключить разницу представления дат.
+records = section(catalog, "#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]\n#[serde(default)]\npub struct GroupKey {", "pub struct NetworkWhitelist {")
+records = records.rsplit("#[derive", 1)[0].replace('    #[serde(with = "timestamp")]\n', '')
+errors = section(catalog, "#[derive(Debug)]\npub struct CatalogError", "impl fmt::Display")
+original = [
+    '#[path = "../src/domain.rs"] mod domain;',
+    "mod catalog {",
+    "use serde::{Deserialize, Serialize};",
+    "fn is_zero<T: Default + PartialEq>(v: &T) -> bool { *v == T::default() }",
+    records, errors,
+    "}",
+    "mod groups {",
+    source("groups").split("#[cfg(test)]\nmod tests {", 1)[0],
+    "}",
+]
+with (tests / "groups_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
+    out.write((root / "qa/replay.groups.rs").read_text(encoding="utf-8"))
+    out.write("\n".join(original))

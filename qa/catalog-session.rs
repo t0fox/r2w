@@ -1,6 +1,7 @@
 // Проверка отдельной переносной сессии без запуска обработки трафика.
 use r2w_engine::{
     Command, Config, Storage,
+    domain_state::{DomainObservation, GroupKey},
     win::{Disk, request_session},
 };
 use std::{env, fs, os::windows::process::CommandExt, process};
@@ -12,6 +13,30 @@ fn transfer_and_restart() {
     let mut baseline: Config = serde_json::from_slice(&original).unwrap();
     assert_eq!(baseline.catalog.boxes.len(), 1);
     assert_eq!(baseline.catalog.boxes[0].plans.len(), 14);
+    // Источником групп служит история наблюдений. Упрощённые снимки
+    // содержат только счётчики, полное состояние сохраняет панель.
+    let first = &baseline.catalog.rows[0];
+    let key = GroupKey::from_target(&first.target).unwrap();
+    let plan = first.report.plan_id.clone();
+    assert!(
+        baseline
+            .catalog
+            .domain_state
+            .learn(DomainObservation {
+                name: first.target.host.clone(),
+                key: key.clone(),
+                plan_id: plan.clone(),
+                evidence: 1,
+                source: 3,
+                verified_by: 2,
+                at: first.at as i64,
+                last_success: first.at as i64,
+                ..Default::default()
+            })
+            .unwrap()
+    );
+    file.store(&baseline).unwrap();
+    let original = fs::read(&file.0).unwrap();
     let expected: u64 = baseline.catalog.boxes[0]
         .plans
         .iter()
@@ -27,6 +52,8 @@ fn transfer_and_restart() {
             .unwrap();
         let status = request_session(p.id(), Command::Status);
         let elapsed = start.elapsed().as_micros();
+        let overview = request_session(p.id(), Command::Overview);
+        let monitor = request_session(p.id(), Command::Monitor);
         let closing = request_session(p.id(), Command::Stop);
         for _ in 0..100 {
             if p.try_wait().unwrap().is_some() {
@@ -45,6 +72,21 @@ fn transfer_and_restart() {
         assert!(p.wait().unwrap().success());
         assert!(status.running && !status.desired && !status.enabled && !closing.running);
         assert!(status.error.is_empty(), "{}", status.error);
+        for brief in [overview.unwrap(), monitor.unwrap()] {
+            assert!(brief.domain_state.empty());
+            assert!(brief.catalog.is_empty());
+            assert_eq!(brief.stats.domain_groups, 1);
+            assert_eq!(brief.stats.domain_observations, 1);
+        }
+        assert_eq!(status.domain_state, baseline.catalog.domain_state);
+        assert_eq!(
+            status
+                .domain_state
+                .match_domain("media.example0.org", &key)
+                .unwrap()
+                .plan_id,
+            plan
+        );
         assert_eq!(status.catalog.len(), 683);
         assert_eq!(status.boxes.len(), 1);
         assert_eq!(status.boxes[0].plans.len(), 6);
@@ -92,6 +134,7 @@ fn transfer_and_restart() {
             status.catalog.len(),
             status.boxes[0].plans.len()
         );
+        baseline.catalog.domain_state = status.domain_state;
         baseline.catalog.rows = status.catalog;
         baseline.catalog.boxes = status.boxes;
         file.store(&baseline).unwrap();

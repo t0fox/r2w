@@ -224,6 +224,7 @@ impl View {
             snapshot.catalog = std::mem::take(&mut prev.catalog);
             snapshot.boxes = std::mem::take(&mut prev.boxes);
             snapshot.experience = std::mem::take(&mut prev.experience);
+            snapshot.domain_state = std::mem::take(&mut prev.domain_state);
         }
         if !matches!(op, Command::Status | Command::Overview | Command::Monitor) {
             self.pending = 0;
