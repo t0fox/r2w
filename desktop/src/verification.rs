@@ -187,6 +187,46 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 {
                     assert_eq!(d.get_routes().row_data(i).unwrap().label.as_str(), *label);
                 }
+                if let Some(stats) = &data.telegram_activity.runtime {
+                    let cells = d.get_counters();
+                    assert_eq!(
+                        cells.row_data(0).unwrap().value.as_str(),
+                        stats.active_connections.to_string()
+                    );
+                    assert_eq!(
+                        cells.row_data(1).unwrap().value.as_str(),
+                        stats.accepted_connections.to_string()
+                    );
+                    assert_eq!(
+                        cells.row_data(2).unwrap().value.as_str(),
+                        stats.mtproto_success.to_string()
+                    );
+                    assert_eq!(
+                        cells.row_data(3).unwrap().value.as_str(),
+                        stats.mtproto_failure.to_string()
+                    );
+                    if stats.client_response_latency_p50_us == 23499
+                        && stats.client_response_latency_p95_us == 94500
+                    {
+                        assert_eq!(cells.row_data(5).unwrap().value.as_str(), "23 / 95 мс");
+                    }
+                    assert_eq!(
+                        d.get_tg_clients().row_data(1).unwrap().value.as_str(),
+                        data.telegram_activity.confirmed.to_string()
+                    );
+                    let before = d.get_rows().row_count();
+                    v.action("tg-details");
+                    let d = v.ui.global::<D>();
+                    assert!(d.get_tg_details());
+                    assert!(d.get_rows().row_count() >= before + stats.active_sessions.len() + 1);
+                    let diagram = d.get_diagram();
+                    d.set_diagram(false);
+                    v.action("routes");
+                    snapshot(&v, &dir, &format!("tg-runtime-{mode}"))?;
+                    v.ui.global::<D>().set_diagram(diagram);
+                    v.action("tg-details");
+                    assert_eq!(v.ui.global::<D>().get_rows().row_count(), before);
+                }
                 if !light {
                     v.action("workers");
                     let old = v.worker_request.unwrap();

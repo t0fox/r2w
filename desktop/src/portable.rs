@@ -214,9 +214,7 @@ impl Session {
         if s.version != VERSION {
             return Err(io::Error::other("Версия движка отличается от версии R2W."));
         }
-        if !matches!(op, Command::Overview | Command::Monitor)
-            && (op != Command::Status || self.revision != s.catalog_revision)
-        {
+        if !op.partial() && (op != Command::Status || self.revision != s.catalog_revision) {
             let config = Config {
                 enabled: false,
                 exclusions: s
@@ -266,7 +264,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     static LAST: Mutex<Option<(Stamp, Snapshot)>> = Mutex::new(None);
     let disk = disk()?;
     let before = stamp(&disk);
-    let brief = matches!(op, Command::Overview | Command::Monitor);
+    let brief = op.partial();
     if brief
         && let Some((saved, snapshot)) = LAST.lock().unwrap().as_ref()
         && Some(*saved) == before
@@ -288,14 +286,12 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         Command::Status
         | Command::Overview
         | Command::Monitor
+        | Command::TelegramMonitor
         | Command::Disable
         | Command::Stop => (),
         _ => return Err(io::Error::other("Сначала включите обработку.")),
     }
-    if !matches!(
-        op,
-        Command::Status | Command::Overview | Command::Monitor | Command::Stop | Command::Disable
-    ) {
+    if !op.query() && !matches!(op, Command::Stop | Command::Disable) {
         persist(&c)?;
     }
     let after = stamp(&disk);

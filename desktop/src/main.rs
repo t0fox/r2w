@@ -110,6 +110,93 @@ fn local_data() -> io::Result<PathBuf> {
             .ok_or_else(|| io::Error::other("Не найден LOCALAPPDATA"))
     }
 }
+fn redact(s: &mut Snapshot) {
+    for row in &mut s.catalog {
+        row.target.host.clear();
+        row.target.network.clear();
+        row.target.interface = 0;
+        row.target
+            .endpoint
+            .set_ip(if row.target.endpoint.is_ipv4() {
+                std::net::Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                std::net::Ipv6Addr::UNSPECIFIED.into()
+            });
+    }
+    s.exclusions = None;
+    s.exclusion_error.clear();
+    s.network.clear();
+    s.network_epoch.clear();
+    s.activity.clear();
+    s.outcomes.clear();
+    s.experience.clear();
+    s.boxes.clear();
+    s.path_checks.clear();
+    s.domain_state = Default::default();
+    s.telegram_workers = Default::default();
+    s.log.clear();
+    s.error.clear();
+    s.probe.clear();
+    s.telegram_activity.last_error.clear();
+    s.telegram_activity.last_dial_error.clear();
+    if let Some(stats) = &mut s.telegram_activity.runtime {
+        stats.active_sessions.clear();
+    }
+    s.telegram_status.clear();
+}
+#[test]
+fn export_keeps_measurements_without_hosts_or_queued_targets() {
+    let mut snapshot = Snapshot::default();
+    snapshot.telegram_workers = engine::Workers::parse("hidden-worker.example.org").unwrap();
+    snapshot
+        .domain_state
+        .observations
+        .push(engine::domain_state::DomainObservation {
+            name: "hidden-group.example.org".into(),
+            ..Default::default()
+        });
+    snapshot.path_checks.push(engine::CheckStatus {
+        target: engine::Target {
+            network: "hidden-network".into(),
+            interface: 17,
+            backend: 1,
+            endpoint: "192.0.2.7:443".parse().unwrap(),
+            host: "hidden-check.example.org".into(),
+            transport: 6,
+            shape: 1,
+            profile: 1,
+            prefix: false,
+        },
+        wait_ms: 10,
+        elapsed_ms: None,
+        cancelled: false,
+        promoted: false,
+    });
+    snapshot.telegram_activity.last_dial_error = "hidden-connection".into();
+    snapshot.telegram_activity.runtime = Some(engine::TelegramRuntime {
+        accepted_connections: 9,
+        client_response_latency_p50_us: 321000,
+        active_sessions: vec![engine::TelegramSession {
+            upstream_host: "hidden-server.example.org".into(),
+            edge_ip: Some("2001:db8::17".parse().unwrap()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    redact(&mut snapshot);
+    let json = serde_json::to_string(&snapshot).unwrap();
+    for token in ["hidden-", "192.0.2.7", "2001:db8"] {
+        assert!(!json.contains(token));
+    }
+    let decoded: Snapshot = serde_json::from_str(&json).unwrap();
+    let r = decoded.telegram_activity.runtime.unwrap();
+    assert_eq!(
+        (r.accepted_connections, r.client_response_latency_p50_us),
+        (9, 321000)
+    );
+    assert!(r.active_sessions.is_empty());
+}
+
 fn export() -> io::Result<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::{
@@ -130,30 +217,7 @@ fn export() -> io::Result<PathBuf> {
         CoTaskMemFree(p.cast());
         path
     };
-    for row in &mut s.catalog {
-        row.target.host.clear();
-        row.target.network.clear();
-        row.target
-            .endpoint
-            .set_ip(if row.target.endpoint.is_ipv4() {
-                std::net::Ipv4Addr::UNSPECIFIED.into()
-            } else {
-                std::net::Ipv6Addr::UNSPECIFIED.into()
-            });
-    }
-    s.exclusions = None;
-    s.exclusion_error.clear();
-    s.network.clear();
-    s.network_epoch.clear();
-    s.activity.clear();
-    s.outcomes.clear();
-    s.experience.clear();
-    s.boxes.clear();
-    s.log.clear();
-    s.error.clear();
-    s.probe.clear();
-    s.telegram_activity.last_error.clear();
-    s.telegram_status.clear();
+    redact(&mut s);
     let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
     serde_json::to_writer_pretty(std::fs::File::create_new(&path)?, &s)?;
     Ok(path)
@@ -210,8 +274,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
             }
             Job::Query(op) => {
                 let response = ipc(op.clone()).map(|snapshot| {
-                    let index = (!matches!(op, Command::Overview | Command::Monitor))
-                        .then(|| screen::Index::new(&snapshot));
+                    let index = (!op.partial()).then(|| screen::Index::new(&snapshot));
                     Reply {
                         op: op.clone(),
                         snapshot,
@@ -265,7 +328,7 @@ fn with_view(f: impl FnOnce(&mut View)) {
     });
 }
 fn result(op: Command, response: io::Result<Reply>) {
-    let query = matches!(op, Command::Status | Command::Overview | Command::Monitor);
+    let query = op.query();
     if op == Command::Stop && response.is_ok() {
         quit();
         return;

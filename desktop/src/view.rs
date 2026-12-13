@@ -143,7 +143,7 @@ impl View {
         }
     }
     pub fn request(&mut self, op: Command) {
-        let command = !matches!(op, Command::Status | Command::Overview | Command::Monitor);
+        let command = !op.query();
         if command {
             if self.pending > 0 {
                 return;
@@ -153,7 +153,10 @@ impl View {
         } else if self.waiting || self.pending > 0 {
             return;
         }
-        if matches!(op, Command::Monitor | Command::Status) {
+        if matches!(
+            op,
+            Command::Monitor | Command::TelegramMonitor | Command::Status
+        ) {
             self.refresh_diagnostics = false;
         }
         self.last = Instant::now();
@@ -166,6 +169,8 @@ impl View {
             || (d.get_page() != 2 && self.snapshot.catalog_revision != self.index.revision)
         {
             Command::Status
+        } else if d.get_page() == 3 && self.snapshot.telegram_activity.supports_monitor {
+            Command::TelegramMonitor
         } else if matches!(d.get_page(), 3 | 7 | 8) || d.get_page() == 1 && !d.get_frozen() {
             Command::Monitor
         } else {
@@ -237,7 +242,7 @@ impl View {
             snapshot.experience = std::mem::take(&mut prev.experience);
             snapshot.domain_state = std::mem::take(&mut prev.domain_state);
         }
-        if !matches!(op, Command::Status | Command::Overview | Command::Monitor) {
+        if !op.query() {
             self.pending = 0;
         }
         let workers_saved = matches!(op, Command::TelegramWorkers(_));
@@ -282,12 +287,13 @@ impl View {
         self.close_box();
         self.worker_request = None;
         d.set_worker_edit(false);
+        d.set_tg_details(false);
         d.set_exclusions_open(false);
         d.set_program_scope("".into());
         d.set_page(page);
         // Если ответ предыдущей страницы ещё в пути, запрашиваем отчёт
         // сразу после него. Повторные переходы не создают очередь запросов.
-        self.refresh_diagnostics = page == 7 && (self.waiting || self.pending > 0);
+        self.refresh_diagnostics = matches!(page, 3 | 7) && (self.waiting || self.pending > 0);
         d.set_query("".into());
         d.set_filter(0);
         d.set_network(false);
@@ -1001,6 +1007,10 @@ impl View {
                     .position(|v| d.get_protocol() == *v)
                     .unwrap_or(0);
                 d.set_protocol(table[(i + 1) % table.len()].into());
+                self.render()
+            }
+            "tg-details" => {
+                d.set_tg_details(!d.get_tg_details());
                 self.render()
             }
             "routes" => {

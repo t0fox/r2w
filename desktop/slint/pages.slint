@@ -4,7 +4,8 @@ import { BoxInspector, CatalogLine } from "boxes.slint";
 import { Strip, Plot } from "dashboard.slint";
 
 component Services inherits Card {
-    height: 190px;
+    private property <bool> narrow: tg && self.width < 816px;
+    height: narrow ? 228px : 190px;
     private property <bool> tg: D.page == 3;
     private property <bool> voice: D.page == 4;
     Card {
@@ -34,7 +35,29 @@ component Services inherits Card {
         text: "Скопировать сводку"; clicked => {D.action("copy");}
     }
     Rectangle {x: 18px; width: parent.width - 36px; y: 104px; height: 1px; background: D.line;}
-    Strip {y: 108px; data: D.counters; compact: true;}
+    if !root.tg: Strip {y: 108px; data: D.counters; compact: true;}
+    if root.tg: Rectangle {
+        y: 108px; x: 8px; width: root.width - 16px; height: root.height - 114px;
+        for cell[i] in D.counters: Rectangle {
+            // На узком экране шесть показателей занимают два ряда.
+            private property <length> unit: parent.width / (root.narrow ? 3 : 7);
+            x: root.narrow ? mod(i,3) * self.unit : i == 5 ? 5.55 * self.unit : i * self.unit;
+            width: self.unit * (root.narrow || i < 4 ? 1 : i == 4 ? 1.55 : 1.45);
+            height: root.narrow ? parent.height / 2 : parent.height;
+            y: root.narrow && i >= 3 ? self.height : 0px;
+            if i > 0 && (!root.narrow || i != 3): Rectangle { x: 0px; width: 1px; y: 10px; height: parent.height - 20px; background: D.line; }
+            Label {
+                x: 10px; y: 3px; height: parent.height * 0.41; width: parent.width - 14px;
+                text: cell.label; font-size: parent.width < 129px ? 11px : 12px; color: D.sub; font-weight: 700;
+            }
+            Heading {
+                x: 10px; y: parent.height * 0.42; height: parent.height * 0.49; width: parent.width - 17px;
+                font-size: i > 3 && (parent.width < 220px) ? 13px : i > 3 ? 16px : 18px;
+                text: cell.value; color: D.tone(cell.tone);
+                animate color {duration: D.fast;}
+            }
+        }
+    }
 }
 component Routes inherits Card {
     height: D.worker-edit ? 266px : D.diagram ? 414px : 72px;
@@ -78,9 +101,9 @@ component Routes inherits Card {
         Rectangle {y: 159px; height: 1px; width: parent.width * 0.82; background: D.line;}
         Card {
             x: 14px; y: 58px; width: parent.width * 0.18; height: 204px;
-            Label {text: "Подключения"; font-size: 12px; y: 17px; font-weight: 700;}
-            Heading {text: D.counters[0].value; font-size: 27px; color: D.acc; y: 52px;}
-            for cell[i] in [D.counters[1], D.counters[2], D.counters[3]]: Label {
+            Label {text: "Сейчас"; font-size: 12px; y: 17px; font-weight: 700;}
+            Heading {text: D.tg-clients[0].value; font-size: 27px; color: D.acc; y: 52px;}
+            for cell[i] in [D.tg-clients[1], D.tg-clients[2], D.tg-clients[3]]: Label {
                 y: 102px + i * 28px; width: parent.width - 14px; horizontal-alignment: center;
                 text: cell.label + "   " + cell.value; color: D.sub; font-size: 11px;
             }
@@ -92,6 +115,10 @@ component Routes inherits Card {
             Rectangle {x: 9px; y: 16px; width: 6px; height: 6px; border-radius: 3px; background: D.tone(r.tone);}
             Label {x: 22px; y: 3px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
             Label {x: 22px; y: 23px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
+            if r.note != "" && root.width > 780px: Label {
+                x: 110px; y: 4px; width: parent.width - 120px; height: 15px; horizontal-alignment: right;
+                text: r.note; font-size: 11px; color: D.sub;
+            }
         }
         for r[i] in D.dc: Card {
             x: parent.width * 0.805; y: 44px + i * 40px; width: parent.width * 0.18; height: 38px; border-radius: 6px;

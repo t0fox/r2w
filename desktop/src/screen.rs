@@ -7,6 +7,7 @@ use std::fmt::Display;
 use std::rc::Rc;
 mod boxes;
 mod families;
+mod telegram;
 pub use boxes::{boxes, filter_targets};
 pub const TITLES: [&str; 10] = [
     "Обзор",
@@ -317,8 +318,17 @@ fn proxy(s: &Snapshot) -> &str {
     }
     if s.enabled && s.telegram_activity.confirmed > 0 {
         "Получен ответ MTProto"
+    } else if s.telegram_activity.active > 0 {
+        "Ожидание ответа MTProto"
+    } else if s
+        .telegram_activity
+        .runtime
+        .as_ref()
+        .is_some_and(|r| r.active_connections > 0)
+    {
+        "Подключение к Telegram"
     } else {
-        "Нет подтверждённых сеансов"
+        "Нет активных сеансов"
     }
 }
 pub fn top(d: &D, s: &Snapshot, ready: bool, busy: bool) {
@@ -908,8 +918,11 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
         };
         d.set_progress_label(format!("{primary} {fallback}").into());
         let route = |name: &str, n: usize, enabled: bool, idle: &str, tone: i32| {
+            let (attempts, replies) = telegram::route_stats(a, name);
             let text = if n > 0 {
                 format!("Активно · {n}")
+            } else if attempts > 0 {
+                format!("Подключение · {attempts}")
             } else if enabled {
                 idle.to_owned()
             } else {
@@ -918,9 +931,15 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             row(
                 name,
                 text,
-                "",
+                if replies > 0 {
+                    format!("Ответов за запуск · {replies}")
+                } else {
+                    String::new()
+                },
                 if n > 0 {
                     3
+                } else if attempts > 0 {
+                    2
                 } else if enabled {
                     tone
                 } else {
@@ -968,9 +987,17 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                     .filter(|c| c.dc == id)
                     .collect::<Vec<_>>();
                 let ok = list.iter().filter(|c| c.stage == "ok").count();
+                let live = a.runtime.as_ref().map_or(0, |t| {
+                    t.active_sessions
+                        .iter()
+                        .filter(|s| s.dc == u32::from(id))
+                        .count()
+                });
                 row(
                     format!("DC{id}"),
-                    if list.iter().any(|c| c.stage == "pending") {
+                    if live > 0 {
+                        format!("Сеансы {live}")
+                    } else if list.iter().any(|c| c.stage == "pending") {
                         "Проверка…".into()
                     } else if list.is_empty() && id == 203 {
                         format!("Сеансы {}", a.dc203)
@@ -980,7 +1007,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                         format!("Ответы {ok}/{}", list.len())
                     },
                     "",
-                    if !list.is_empty() && ok == list.len() {
+                    if live > 0 || !list.is_empty() && ok == list.len() {
                         3
                     } else if ok > 0 {
                         2
@@ -992,6 +1019,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             .collect();
 
         sync(d.get_dc(), dc, |m| d.set_dc(m));
+        telegram::details(&mut rows, a, d.get_tg_details());
         if s.telegram_status.starts_with("SOCKS5 ·") {
             rows.push(link(
                 row(
@@ -1046,14 +1074,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 if c.stage == "ok" { 3 } else { 2 },
             ))
         }
-        vec![
-            metric("Сессии", a.active, 1, ""),
-            metric("MTProto", a.confirmed, 3, ""),
-            metric("Медиа", a.media, 5, ""),
-            metric("Сбои сеансов", a.failures, 2, ""),
-            metric("Передано", traffic(a.sent), 1, ""),
-            metric("Получено", traffic(a.received), 1, ""),
-        ]
+        telegram::counters(d, a)
     } else if page == 4 {
         d.set_voice(voice(s).into());
         d.set_voice_note(

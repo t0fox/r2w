@@ -48,7 +48,23 @@ snapshot = dict(catalog_revision="fixture", network_epoch="1", process_times=Non
                 outcomes=[dict(a, stage="protocol") for a in activity[:6]], stats=dict(active=32, application=19, applied=432, pending_checks=5,
                 started=61, protocol=306, voice_stage=3, voice_in=62, voice_out=75, voice_recent=1), capacity=128, log=["1 Тест"],
                 telegram=True, telegram_cf=True, telegram_workers=["demo.example.org"], telegram_status="SOCKS5 · 127.0.0.1:11443", telegram_activity=dict(active=3, confirmed=2,
-                media=1, cf_worker=1, cf_h2=1, cf_proxy=1, dc203=1, dial_failures=4, sent=514, received=1201000), dc_checks=checks, meta_enabled=True, protection=[])
+                media=1, cf_worker=1, cf_h2=1, cf_proxy=1, dc203=1, dial_failures=4, sent=514, received=1201000,
+                supports_monitor=True, runtime=dict(active_connections=4, accepted_connections=127, mtproto_success=118, mtproto_failure=3,
+                             client_response_latency_samples=118, client_response_latency_last_us=254500,
+                             client_response_latency_p50_us=23499, client_response_latency_p95_us=94500,
+                             last_success_dc=4, last_success_route="HTTP/2", last_success_latency_ms=75,
+                             sessions_by_route={"dc4:cf-h2": 18, "dc2:cf-worker": 98, "dc203:cf-proxy": 2},
+                             ttfb={"dc4:cf-h2": dict(count=18, p50_ms=21, p95_ms=81, p99_ms=113),
+                                   "dc2:cf-worker": dict(count=98, p50_ms=18, p95_ms=68, p99_ms=101),
+                                   "dc203:cf-proxy": dict(count=2, p50_ms=47, p95_ms=47, p99_ms=47)},
+                             active_sessions=[
+                                 dict(id=14, dc=203, transport="CFProxy", connected=True, wire="wss/443", edge_ip="192.0.2.3"),
+                                 dict(id=16, dc=2, transport="CFWorker", connected=True, first_response_ms=37, wire="wss/443",
+                                      upstream_host="demo.example.org", edge_ip="192.0.2.4", bytes_from_clients=150, bytes_from_upstreams=2000),
+                                 dict(id=18, dc=4, is_media=True, transport="HTTP/2", connected=True, first_response_ms=75, wire="h2/443",
+                                      upstream_host="media.example.org", edge_ip="2001:db8::1", bytes_from_clients=364, bytes_from_upstreams=1199000),
+                                 dict(id=19, dc=2, is_media=True, transport="CFProxy")
+                             ])), dc_checks=checks, meta_enabled=True, protection=[])
 fixture = base / "snapshot.json"
 fixture.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
 runs = []
@@ -73,7 +89,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
-    for page in ("exclusions-dark", "exclusions-light", "exclude-ip", "worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
+    for page in ("tg-runtime-dark", "tg-runtime-light", "exclusions-dark", "exclusions-light", "exclude-ip", "worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
         assert (shots / (page+".png")).stat().st_size>5000
     for a,b in (("box-dark","box-folded"),("box-dark","target-dark"),("box-dark","plans")):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)

@@ -44,6 +44,10 @@ pub fn fixture(mode: &str) -> io::Result<()> {
             assert!(reply.exclusion_error.is_empty());
             assert_eq!(disk()?.load()?.exclusions.text(), large);
             assert!(session.request(Command::Monitor)?.exclusions.is_none());
+            let monitor = session.request(Command::TelegramMonitor)?;
+            assert!(monitor.exclusions.is_none() && monitor.catalog.is_empty());
+            assert!(monitor.path_checks.is_empty() && monitor.log.is_empty());
+            assert_eq!(disk()?.load()?.exclusions.text(), large);
             assert!(
                 !session
                     .request(replace(&previous, ""))?
