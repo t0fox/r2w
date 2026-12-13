@@ -6,7 +6,10 @@ use engine::{Binding, Entry, Evidence};
 use std::cmp::Reverse;
 
 pub(super) fn shape(t: &Target) -> String {
-    let name = match t.shape {
+    shape_parts(t.shape, t.transport, u16::from(t.profile))
+}
+pub(super) fn shape_parts(shape: u8, transport: u8, profile: u16) -> String {
+    let name = match shape {
         1 | 8 | 11 => "TLS 1.3",
         2 | 9 | 12 => "TLS 1.2",
         6 | 10 | 13 => "TLS 1.3 + ECH",
@@ -14,10 +17,10 @@ pub(super) fn shape(t: &Target) -> String {
         5 => "Голос",
         7 => "HTTP",
         254 => "TLS 1.3 GREASE",
-        _ if t.transport == 17 => "UDP",
+        _ if transport == 17 => "UDP",
         _ => "TCP",
     };
-    let suffix = match (t.shape, t.profile) {
+    let suffix = match (shape, profile) {
         (8..=10, _) | (1 | 2 | 6, 1) => " без TCP-меток",
         (11..=13, _) | (1 | 2 | 6, 2) => " с TCP-метками",
         _ => "",
@@ -51,7 +54,7 @@ fn how(r: Recipe) -> &'static str {
         }
     }
 }
-fn count(n: usize, names: [&str; 3]) -> String {
+pub(super) fn count(n: usize, names: [&str; 3]) -> String {
     let i = match (n % 100, n % 10) {
         (11..=14, _) => 2,
         (_, 1) => 0,
@@ -63,7 +66,7 @@ fn count(n: usize, names: [&str; 3]) -> String {
 fn targets(n: usize) -> String {
     count(n, ["цель", "цели", "целей"])
 }
-fn ago(now: u64, at: u64) -> String {
+pub(super) fn ago(now: u64, at: u64) -> String {
     if at == 0 || at > now {
         return "—".into();
     }
@@ -367,7 +370,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                 )
                 .into(),
                 details: format!(
-                    "{} · профиль {} · {} · {}{}",
+                    "{} · профиль {} · {} · {}{}{}",
                     x.scope,
                     t.profile,
                     if t.prefix {
@@ -381,6 +384,11 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                         "Данные опыта"
                     } else {
                         "Нет счётчика в истории"
+                    },
+                    if b.report.provisional() {
+                        "\nПредварительная привязка. Нужен ещё один ответ сервера."
+                    } else {
+                        ""
                     },
                     b.report
                         .recheck_since
@@ -488,6 +496,16 @@ pub fn filter_targets(d: &D, index: &Index) {
     d.set_targets(rows);
 }
 
+// Движок ставит последнее подтверждение первым. В истории может быть
+// одна запись для нескольких коробок с одинаковым рецептом.
+fn latest_row<'a>(s: &Snapshot, index: &'a Index, entry: &Entry) -> Option<&'a str> {
+    let i = s
+        .catalog
+        .iter()
+        .position(|b| b.recipe == entry.recipe && b.target == entry.target)?;
+    Some(&index.search.get(i)?.identity)
+}
+
 fn experience_text(entry: &Entry) -> String {
     let t = &entry.target;
     format!(
@@ -584,10 +602,10 @@ fn history(
                     )
                 })
             }
-            let item = if index.search.iter().any(|e| e.identity == identity) {
+            let item = if let Some(id) = latest_row(s, index, r) {
                 link(
                     row(explanation(r.recipe), "Открыть привязку", target(t), 1),
-                    format!("focus:{identity}"),
+                    format!("focus:{id}"),
                 )
             } else {
                 row(explanation(r.recipe), "Привязка не сохранена", target(t), 0)
@@ -625,9 +643,8 @@ fn history(
     rows.extend(items);
 }
 
-// Варианты семейства разделены по точной области и плану. Один домен может
-// присутствовать в разных сетях, для двух стеков IP и нескольких профилей TLS.
-fn family(
+// Независимый указатель по зонам включает также старые каталоги без наблюдений.
+fn zone(
     rows: &mut Vec<Item>,
     s: &Snapshot,
     index: &Index,
@@ -710,7 +727,8 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             && (protocol == PROTOCOLS[0] || protocol == proto(t.shape, t.transport))
             && text.contains(&query)
     };
-    let mut families = BTreeMap::<&str, Vec<usize>>::new();
+    let mut zones = BTreeMap::<&str, Vec<usize>>::new();
+    let families = families::matching(s, index, &query, protocol.as_str(), network);
     let mut boxes = BTreeMap::<&str, Plans>::new();
     let mut complete = BTreeMap::<&str, Plans>::new();
     let tab = d.get_filter();
@@ -768,7 +786,9 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             continue;
         }
         n += 1;
-        families.entry(&item.family).or_default().push(i);
+        if tab == 1 {
+            zones.entry(&item.family).or_default().push(i);
+        }
         boxes
             .entry(&item.group)
             .or_default()
@@ -792,14 +812,24 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         rows.push(head("Семейства доменов", families.len()));
         if families.is_empty() {
             rows.push(row(
-                "Нет подтверждённых доменов",
+                if filtered {
+                    "Нет подходящих семейств"
+                } else {
+                    "Нет рекомендаций по семействам"
+                },
                 "",
-                "Здесь появятся семейства, цели и исключения.",
+                "Движок объединяет наблюдения для совместимых планов и сетей.",
                 0,
             ))
         }
-        for (domain, ids) in families {
-            family(&mut rows, s, index, domain, &ids, open);
+        for (suffix, ids) in families {
+            families::render(&mut rows, s, index, suffix, &ids, open, now);
+        }
+        if tab == 1 && !zones.is_empty() {
+            rows.push(head("Привязки по доменным зонам и адресам", zones.len()));
+            for (domain, ids) in zones {
+                zone(&mut rows, s, index, domain, &ids, open);
+            }
         }
     }
     let groups = if filtered { &complete } else { &boxes };
@@ -873,10 +903,10 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             if !matches(t, &experience_text(r)) {
                 continue;
             }
-            let key = catalog::binding_id(t, r.recipe);
-            let action = if index.search.iter().any(|e| e.identity == key) {
-                format!("focus:{key}")
+            let action = if let Some(id) = latest_row(s, index, r) {
+                format!("focus:{id}")
             } else {
+                let key = catalog::binding_id(t, r.recipe);
                 format!("record:{key}:{} {}", t.host, t.endpoint)
             };
             let held = r.suspended(now);

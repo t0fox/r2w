@@ -63,12 +63,20 @@ fn scope(network: &str, interface: u32, backend: u16) -> String {
         .into()
 }
 
-// Индекс строки меняется при обновлении снимка. Для навигации по открытой
-// панели сохраняем идентификатор полной цели вместе с выбранным планом.
+// История считает опыт программы для цели во всех коробках.
 pub fn binding_id(t: &Target, recipe: engine::Recipe) -> String {
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&(t, recipe)).unwrap())
+    )
+}
+
+// Даже у одной программы могут остаться подтверждения в разных коробках.
+// Кнопки в таблице должны вести к конкретной строке после пересортировки.
+pub fn row_id(b: &Binding, group: &str, plan: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(&b.target, b.recipe, group, plan)).unwrap())
     )
 }
 

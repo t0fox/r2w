@@ -44,6 +44,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="catalog-session-") as work:
         snapshot = session / f"snapshot-{n}.json"
         subprocess.run([exe, "--ui-test", shot, snapshot, "default"], cwd=session,
                        timeout=60, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        family = json.loads((shot / "family.json").read_bytes())
+        assert [r[2] for r in family if r[0].startswith("fold:family:")] == ["1 домен"], family
+        assert any(r[0].startswith("plan:") and r[1].startswith("Коробка 1") for r in family), family
         info = json.loads((shot / "filters.json").read_bytes())
         assert info["distribution"] == [["box-без-приметы", 683, 6]], info
         assert info["rechecks"] == 25 and info["addresses"] == 2, info

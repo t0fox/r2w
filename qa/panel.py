@@ -69,7 +69,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==1:
             assert rec["rows"]>=38, rec
         if rec["page"]==2:
-            assert rec["summary"]==["7","2","6","306"] and rec["rows"]>=10, rec
+            assert rec["summary"]==["0","2","6","306"] and rec["rows"]>=5, rec
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
@@ -141,11 +141,46 @@ saved.write_text(json.dumps(dict(snapshot, catalog=[bound], boxes=[first_box, pr
 shots = base / "retained"
 subprocess.run([exe, "--ui-test", shots, saved, "default"], cwd=base, timeout=60, check=True)
 saved_report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
-assert saved_report[2]["summary"] == ["1", "2", "3", "1"], saved_report[2]
+assert saved_report[2]["summary"] == ["0", "2", "3", "1"], saved_report[2]
 assert json.loads((shots / "catalog.json").read_text(encoding="utf-8"))["wins"] == "25"
 assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distribution"] == [
     ["box-00000001", 1, 2], ["box-00000002", 0, 1]]
 assert (shots / "stored-plan.png").stat().st_size > 5000
+
+# Одна цель и та же программа сохранились в двух коробках. Отдельно
+# открываем вторую строку, чтобы ссылка по имени не могла пройти проверку.
+tentative = dict(bound, evidence="Protocol", at=now-110, report=dict(
+    box_id=prior_box["id"], plan_id="c"*32, first=now-110, confirmations=1, level=2))
+alternate = dict(prior_box, plans=[retained_plan("c", "Middle", 1)])
+
+
+def observation(name, evidence, plan="a", family=4, profile=2):
+    return dict(name=name, plan_id=plan*32, transport=6, shape=1, family=family,
+                probe_path="/", client_profile=profile, evidence=evidence, at=now-20,
+                scope=dict(network="ethernet", interface=7, backend=1, port=443),
+                source=3 if evidence==1 else 0, last_success=now-20 if evidence & 3 else 0)
+
+
+domain_state = dict(observations=[
+    observation("node1.example1.org", 1), observation("media.example1.org", 1),
+    observation("cdn.example1.org", 4), observation("chat.example1.org", 18, ""),
+    observation("v6.example1.org", 1, "c", 6, 1)])
+shared = base / "shared.json"
+shared.write_text(json.dumps(dict(snapshot, catalog=[bound, tentative], domain_state=domain_state,
+                                  boxes=[first_box, alternate], experience=[])), encoding="utf-8")
+shots = base / "shared"
+subprocess.run([exe, "--ui-test", shots, shared, "default"], cwd=base, timeout=60, check=True)
+owners = json.loads((shots / "filters.json").read_bytes())["distribution"]
+assert owners == [["box-00000001", 1, 2], ["box-00000002", 1, 1]], owners
+assert (shots / "provisional.png").stat().st_size > 5000
+assert json.loads((shots / "report.json").read_bytes())[2]["summary"] == ["1", "2", "3", "2"]
+family = json.loads((shots / "family.json").read_bytes())
+assert [r[2] for r in family if r[0] == "fold:family:example1.org"] == ["3 домена"], family
+assert sorted(r[0].split("/", 1)[1] for r in family if r[0].startswith("plan:")) == [
+    "box-00000001:" + "a"*32, "box-00000002:" + "c"*32], family
+assert [r[1] for r in family if r[0].startswith("focus:")] == ["node1.example1.org"], family
+assert [r[1:3] for r in family if r[1] in ("chat.example1.org", "cdn.example1.org")] == [
+    ["cdn.example1.org", "Общий план не подошёл"], ["chat.example1.org", "Напрямую работает"]], family
 
 
 def large_box(name, rows, expected_plans, **extra):

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::rc::Rc;
 mod boxes;
+mod families;
 pub use boxes::{boxes, filter_targets};
 pub const TITLES: [&str; 10] = [
     "Обзор",
@@ -550,11 +551,12 @@ pub struct Index {
     groups: Vec<String>,
     records: BTreeMap<String, usize>,
     totals: [usize; 4],
+    variants: Vec<families::Variant>,
     pub history: Vec<Observation>,
 }
 impl Index {
     pub fn new(s: &Snapshot) -> Self {
-        let mut families = BTreeSet::new();
+        let families: BTreeSet<_> = s.domain_state.groups.iter().map(|g| &g.suffix).collect();
         let mut groups = BTreeMap::<String, (bool, std::cmp::Reverse<u64>)>::new();
         let mut plans = BTreeSet::new();
         let mut records = BTreeMap::new();
@@ -574,7 +576,6 @@ impl Index {
             let t = &b.target;
             let name = engine::registrable_domain(&t.host).unwrap_or_else(|| t.host.clone());
             let scope = catalog::context(t);
-            families.insert(name.clone());
             let order = (t.network != s.network, std::cmp::Reverse(b.at));
             groups
                 .entry(group.clone())
@@ -582,7 +583,7 @@ impl Index {
                 .or_insert(order);
             plans.insert((group.clone(), plan_id.clone()));
             let text = format!(
-                "{name} {scope} {group} {plan_id} {} {} {} {:?} {} {} {}{}",
+                "{name} {scope} {group} {plan_id} {} {} {} {:?} {} {} {}{}{}",
                 t.host,
                 t.endpoint,
                 target(t),
@@ -590,6 +591,11 @@ impl Index {
                 explanation(b.recipe),
                 boxes::shape(t),
                 boxes::evidence(b).0,
+                if b.report.provisional() {
+                    " предварительная"
+                } else {
+                    ""
+                },
                 if b.report.recheck_since.is_some() {
                     " перепроверяется"
                 } else {
@@ -610,7 +616,7 @@ impl Index {
             search.push(Indexed {
                 family: name,
                 number: 0,
-                identity: catalog::binding_id(t, b.recipe),
+                identity: catalog::row_id(b, &group, &plan_id),
                 protocol: proto(t.shape, t.transport),
                 scope,
                 group,
@@ -631,6 +637,7 @@ impl Index {
             revision: s.catalog_revision.clone(),
             history: s.outcomes.clone(),
             search,
+            variants: families::build(s, &groups, &records),
             totals: [families.len(), groups.len(), plans.len(), s.catalog.len()],
             groups,
             records,

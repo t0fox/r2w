@@ -211,6 +211,7 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
     }
     assert_eq!(checks, 2);
     v.navigate(2);
+    v.action("tab:1");
     let d = v.ui.global::<D>();
     if let Some(item) = d.get_rows().iter().find(|row| row.id.starts_with("fold:")) {
         let count = d.get_rows().row_count();
@@ -219,19 +220,28 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         if item.family_row {
             snapshot(&v, &dir, "family")?;
             let d = v.ui.global::<D>();
-            let id = d
+            let rows: Vec<_> = d
                 .get_rows()
                 .iter()
-                .find(|r| r.id.starts_with("focus:"))
-                .unwrap()
-                .id;
-            v.action(&id);
-            let d = v.ui.global::<D>();
-            assert_eq!(d.get_targets().row_count(), 1);
-            let active = d.get_targets().row_data(0).unwrap();
-            assert_eq!(active.id, d.get_proof_key());
-            assert_eq!(active.plan, d.get_plan_key());
-            v.action("back");
+                .map(|r| {
+                    [
+                        r.id.to_string(),
+                        r.label.to_string(),
+                        r.value.to_string(),
+                        r.note.to_string(),
+                    ]
+                })
+                .collect();
+            std::fs::write(dir.join("family.json"), serde_json::to_vec(&rows)?)?;
+            if let Some(id) = rows.iter().find(|r| r[0].starts_with("focus:")) {
+                v.action(&id[0]);
+                let d = v.ui.global::<D>();
+                assert_eq!(d.get_targets().row_count(), 1);
+                let active = d.get_targets().row_data(0).unwrap();
+                assert_eq!(active.id, d.get_proof_key());
+                assert_eq!(active.plan, d.get_plan_key());
+                v.action("back");
+            }
         }
         v.action(item.id.as_str());
         assert_eq!(v.ui.global::<D>().get_rows().row_count(), count);
@@ -480,6 +490,8 @@ fn check_box_refresh(
         .filter(|r| r.box_row)
         .collect::<Vec<_>>();
     let mut seen = std::collections::BTreeSet::new();
+    let mut identities = std::collections::BTreeSet::new();
+    let mut provisional = Vec::new();
     let mut distribution = Vec::new();
     let (mut voice, mut protocol) = (0, 0);
     let mut rechecks = 0;
@@ -497,7 +509,19 @@ fn check_box_refresh(
         let mut checking = 0;
         for target in all.iter() {
             assert!(seen.insert(target.index));
+            assert!(identities.insert(target.id.to_string()));
             let b = &data.catalog[target.index as usize];
+            assert_eq!(
+                b.report.provisional(),
+                target.details.contains("Предварительная привязка")
+            );
+            if b.report.provisional() {
+                provisional.push((
+                    target.id.to_string(),
+                    info.code.to_string(),
+                    target.plan.clone(),
+                ));
+            }
             assert_eq!(target.rechecking, b.report.recheck_since.is_some());
             assert_eq!(
                 target.address,
@@ -557,6 +581,19 @@ fn check_box_refresh(
         assert!(v.ui.global::<D>().get_plan_filter().is_empty());
     }
     assert_eq!(seen.len(), data.catalog.len());
+    for (id, owner, plan) in &provisional {
+        v.action(&format!("focus:{}", id.strip_prefix("binding:").unwrap()));
+        let d = v.ui.global::<D>();
+        assert_eq!(d.get_box_info().code, owner.as_str());
+        assert_eq!(d.get_proof_key(), id.as_str());
+        assert_eq!(d.get_plan_key(), *plan);
+        assert_eq!(d.get_targets().row_count(), 1);
+        assert_eq!(d.get_targets().row_data(0).unwrap().id, id.as_str());
+        if !dir.join("provisional.png").exists() {
+            snapshot(v, dir, "provisional")?;
+        }
+        v.action("back");
+    }
     let card = cards.iter().find(|r| r.value != "0 целей").unwrap();
     v.action(&card.id);
     let d = v.ui.global::<D>();
