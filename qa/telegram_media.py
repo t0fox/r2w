@@ -33,7 +33,9 @@ pub(super) fn relay_fixture() -> (Arc<Activity>, Session) {
 """)
     with (module / "cf_h2/tests.rs").open("a", encoding="utf-8") as tests:
         tests.write('\ninclude!("../../../../qa/telegram-media.rs");\n')
-    env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"))
+    # У изменённой службы то же имя тестового EXE, что и у обычной сборки.
+    # Отдельный каталог исключает повторное использование чужого стенда.
+    env = dict(os.environ, CARGO_TARGET_DIR=str(folder / "target"))
     proc = subprocess.run(
         ["cargo", "test", "--locked", "--release", "--offline",
          "--target", "x86_64-pc-windows-msvc", "--manifest-path", folder / "Cargo.toml",
