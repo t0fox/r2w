@@ -359,10 +359,12 @@ fn state_size(size: u64) -> io::Result<usize> {
     Ok(size as usize)
 }
 
-impl Storage for Disk {
-    fn load(&self) -> io::Result<Config> {
+impl Disk {
+    // Чтение снимка панелью само по себе не даёт права менять файл.
+    // Службе сообщаем число объединений для записи после запуска.
+    pub fn load_with_migration(&self) -> io::Result<(Config, usize)> {
         match File::open(&self.0) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Config::default(), 0)),
             Err(e) => Err(e),
             Ok(f) => {
                 let size = state_size(f.metadata()?.len())?;
@@ -374,19 +376,42 @@ impl Storage for Disk {
                 let mut c: Config = serde_json::from_slice(&bytes)?;
                 drop(bytes);
                 c.catalog.prune(now());
-                Ok(c)
+                let folded = c.catalog.fold_equivalent_plans();
+                Ok((c, folded))
             }
         }
     }
+}
+
+impl Storage for Disk {
+    fn load(&self) -> io::Result<Config> {
+        self.load_with_migration().map(|(config, _)| config)
+    }
+
     fn store(&self, c: &Config) -> io::Result<()> {
         let bytes = serde_json::to_vec(c)?;
         state_size(bytes.len() as u64)?;
-        let tmp = self.0.with_extension("new");
-        let mut f = File::create(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        drop(f);
-        replace(&tmp, &self.0)
+        // По replace_file_atomic из r2o-controller 8c91218. У каждой записи
+        // собственный файл в том же каталоге, включая повтор после ошибки.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ATOMIC_REPLACEMENT: AtomicU64 = AtomicU64::new(0);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let sequence = NEXT_ATOMIC_REPLACEMENT.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.0.with_file_name(format!(
+            ".r2w-new.{}.{nonce}.{sequence}",
+            std::process::id()
+        ));
+        let mut file = File::create_new(&tmp)?;
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| replace(&tmp, &self.0));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
 }
 fn replace(a: &Path, b: &Path) -> io::Result<()> {

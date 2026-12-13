@@ -356,7 +356,12 @@ fn run(
     };
     let disk = Disk(std::env::current_exe()?.with_file_name("state.json"));
     let mut engine = Engine::default();
-    engine.config = disk.load()?;
+    let (config, folded) = disk.load_with_migration()?;
+    engine.config = config;
+    if folded != 0 && owner.is_none() {
+        engine.dirty = true;
+        engine.record(format!("Объединено повторяющихся планов · {folded}"));
+    }
     if owner.is_some() {
         // Переносная версия требует явного запуска независимо от файла состояния.
         engine.config.enabled = false;
@@ -384,6 +389,9 @@ fn run(
         exit: false,
         last_save: Instant::now(),
     };
+    if folded != 0 {
+        app.save();
+    }
     app.reconcile(None);
     status(ServiceState::Running);
     let mut check = Instant::now();

@@ -74,6 +74,89 @@ fn populated(count: usize) -> Config {
     config
 }
 
+// Перенос plan_alias_migration_keeps_binding_context_and_retries_atomic_save
+// из r2o-controller 8c91218. В Windows программа определяется рецептом.
+#[test]
+fn disk_folds_only_nonconflicting_plans_and_retries_atomic_save() {
+    let mut config = populated(1);
+    let owner = &mut config.catalog.boxes[0];
+    let template = owner.plans.pop().unwrap();
+    let mut row = config.catalog.rows.pop().unwrap();
+    row.report.recheck_since = Some(now());
+    for (n, host, port, profile, recipe, wins) in [
+        (1, "one.test", 443, 1, Recipe::Middle, 2),
+        (2, "two.test", 8443, 2, Recipe::Middle, 3),
+        (3, "three.test", 443, 1, Recipe::Header, 1),
+        (4, "one.test", 443, 2, Recipe::Middle, 1),
+    ] {
+        let id = n.to_string().repeat(32);
+        owner.plans.push(SavedPlan {
+            id: id.clone(),
+            added: template.added - n,
+            recipe,
+            successes: wins,
+            estimated: n == 2,
+            ..template.clone()
+        });
+        row.recipe = recipe;
+        row.report.plan_id = id;
+        row.report.confirmations = wins;
+        row.target.host = host.into();
+        row.target.profile = profile;
+        row.target.endpoint.set_port(port);
+        config.catalog.rows.push(row.clone());
+    }
+
+    let path = std::env::temp_dir().join(format!("r2w-alias-{}-{}", std::process::id(), now()));
+    fs::create_dir(&path).unwrap();
+    let disk = Disk(path.join("state.json"));
+    disk.store(&config).unwrap();
+    let original = fs::read(&disk.0).unwrap();
+    let (restored, folded) = disk.load_with_migration().unwrap();
+    assert_eq!(folded, 1);
+    assert_eq!(restored.catalog.boxes[0].plans.len(), 3);
+    assert_eq!(fs::read(&disk.0).unwrap(), original);
+    let plans = &mut config.catalog.boxes[0].plans;
+    plans.remove(1);
+    plans[0].added = template.added - 2;
+    plans[0].successes = 5;
+    plans[0].estimated = true;
+    config.catalog.rows[1]
+        .report
+        .plan_id
+        .clone_from(&plans[0].id);
+    assert_eq!(
+        serde_json::to_value(&restored).unwrap(),
+        serde_json::to_value(&config).unwrap()
+    );
+
+    // Удерживаем прежний файл без разрешения на замену. Ошибка должна
+    // оставить его целым, а повторная запись не должна удваивать счётчики.
+    use std::os::windows::fs::OpenOptionsExt;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&disk.0)
+        .unwrap();
+    assert!(disk.store(&restored).is_err());
+    drop(lock);
+    assert_eq!(fs::read(&disk.0).unwrap(), original);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    disk.store(&disk.load().unwrap()).unwrap();
+    assert_eq!(
+        fs::read(&disk.0).unwrap(),
+        serde_json::to_vec(&config).unwrap()
+    );
+    let (again, folded) = disk.load_with_migration().unwrap();
+    assert_eq!(folded, 0);
+    assert_eq!(
+        serde_json::to_vec(&again).unwrap(),
+        serde_json::to_vec(&config).unwrap()
+    );
+    fs::remove_file(disk.0).unwrap();
+    fs::remove_dir(path).unwrap();
+}
+
 #[test]
 fn disk_keeps_large_catalog_and_rejects_an_oversized_file() {
     let config = populated(2048);

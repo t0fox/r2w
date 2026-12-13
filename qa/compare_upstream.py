@@ -133,6 +133,7 @@ check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struc
 check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))
 
 discovery = "crates/r2o-controller/src/discovery.rs"
+check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn valid_plan_id(", "pub(crate) fn canonical_plan_text("))
 check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn stable_plan_id(", "#[cfg(test)]"))
 check("engine/src/boxes.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))
 

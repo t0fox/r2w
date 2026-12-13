@@ -1,5 +1,7 @@
 //! Группировка по отпечаткам из r2o-controller 021027c, AGPL-3.0-only.
 //! Изолируем каталог каждой сети, интерфейса и версии движка Windows.
+mod aliases;
+
 use crate::{Binding, BoxSignal, Recipe, Target};
 use r2o_core::control::{SHAPE_HTTP, SHAPE_QUIC, SHAPE_VOICE};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -239,6 +241,10 @@ pub(crate) fn r2o_box_id_for(
     box_id
 }
 
+pub(crate) fn valid_plan_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn stable_plan_id(family: u8, shape: u8, text: &str) -> String {
     fn hash(seed: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
         bytes.into_iter().fold(seed, |value, byte| {
@@ -407,8 +413,9 @@ fn same_program(old: &Binding, row: &Binding) -> bool {
         && u.backend == t.backend
         && u.transport == t.transport
         && (t.shape == SHAPE_HTTP) == (u.shape == SHAPE_HTTP)
+        && (t.transport == 6 || t.shape == u.shape)
         && old.recipe == row.recipe
-        && !old.report.plan_id.is_empty()
+        && valid_plan_id(&old.report.plan_id)
 }
 
 impl crate::Catalog {
@@ -425,25 +432,44 @@ impl crate::Catalog {
         let catalog = Catalog {
             boxes: self.boxes.iter().filter(|b| b.in_scope(t)).collect(),
         };
-        let compatible = |id: &str| {
-            catalog.boxes.iter().any(|b| {
-                b.id == id && measured.is_none_or(|fp| b.fingerprint.is_compatible_with(fp))
-            })
-        };
-        let preferred = previous
-            .map(|b| b.report.box_id.as_str())
-            .filter(|id| compatible(id));
-        let reusable = self.rows.iter().filter(|b| same_program(b, row)).find(|b| {
-            if measured.is_some() {
-                compatible(&b.report.box_id)
-            } else {
-                b.target.shape == t.shape && b.target.endpoint.is_ipv6() == t.endpoint.is_ipv6()
-            }
+        let source = previous.filter(|b| same_program(b, row));
+        let preferred = source.and_then(|old| {
+            catalog
+                .boxes
+                .iter()
+                .find(|owner| {
+                    owner.id == old.report.box_id
+                        && measured.is_none_or(|fp| {
+                            owner.id != GENERIC && owner.fingerprint.is_compatible_with(fp)
+                        })
+                })
+                .map(|owner| owner.id.as_str())
         });
-        let mut plan_id = previous
-            .filter(|b| same_program(b, row))
-            .or(reusable)
-            .map(|b| b.report.plan_id.clone())
+
+        // Для измерения R2O перебирает программы совместимых коробок в
+        // порядке каталога. У программы может не остаться текущих целей.
+        let measured_id = measured.filter(|_| source.is_none()).and_then(|fp| {
+            catalog
+                .boxes
+                .iter()
+                .filter(|b| b.id != GENERIC && b.fingerprint.is_compatible_with(fp))
+                .find_map(|owner| owner.plans.iter().find(|p| p.matches(row)))
+                .map(|p| p.id.as_str())
+        });
+        let reusable = if source.is_some() {
+            source
+        } else if measured.is_none() {
+            self.rows.iter().find(|b| {
+                b.target.shape == t.shape
+                    && b.target.endpoint.is_ipv6() == t.endpoint.is_ipv6()
+                    && same_program(b, row)
+            })
+        } else {
+            None
+        };
+        let mut plan_id = measured_id
+            .or_else(|| reusable.map(|b| b.report.plan_id.as_str()))
+            .map(str::to_owned)
             .unwrap_or_else(|| stable_plan_id(family, t.shape, &canonical));
         let box_id = match (t.transport, t.shape) {
             (17, SHAPE_VOICE) => VOICE.to_owned(),
@@ -457,7 +483,15 @@ impl crate::Catalog {
                 preferred,
             ),
         };
-        if let Some(saved) = catalog
+        // При переносе подтверждённой программы её идентификатор приходит
+        // из исходной коробки. Соседние порты, адреса и профили не меняются.
+        if let Some(old) = source {
+            if old.report.box_id != box_id
+                && let Some(from) = self.boxes.iter_mut().find(|owner| owner.owns(old))
+            {
+                from.updated = from.updated.max(row.at);
+            }
+        } else if let Some(saved) = catalog
             .boxes
             .iter()
             .find(|b| b.id == box_id)
@@ -557,12 +591,11 @@ impl crate::Catalog {
         // В старом каталоге хранились только счётчики привязок. Восстанавливаем
         // нижнюю границу один раз, не прибавляя её заново после перезапуска.
         for (owner, rows) in self.boxes.iter_mut().zip(grouped) {
-            let mut ids = std::collections::HashSet::new();
-            owner.plans.retain(|p| {
-                p.id.len() == 32
-                    && p.id.bytes().all(|c| c.is_ascii_hexdigit())
-                    && ids.insert(p.id.clone())
-            });
+            // Повторяющийся идентификатор неоднозначен. Как в R2O,
+            // сохраняем обе записи и исключаем их из объединения.
+            owner.plans.retain(|p| valid_plan_id(&p.id));
+            let ids: std::collections::HashSet<_> =
+                owner.plans.iter().map(|p| p.id.clone()).collect();
             for i in rows {
                 let b = &self.rows[i];
                 if ids.contains(&b.report.plan_id) {
@@ -593,7 +626,7 @@ impl crate::Catalog {
         let mut grouped = vec![Vec::new(); self.boxes.len()];
         let mut missing = false;
         for (i, row) in self.rows.iter().enumerate() {
-            if row.report.plan_id.len() == 32
+            if valid_plan_id(&row.report.plan_id)
                 && let Some(&j) = owners.get(&owner_key(row))
             {
                 grouped[j].push(i);
@@ -612,7 +645,7 @@ impl crate::Catalog {
         order.sort_by_key(|&i| (first_seen(&rows[i]), &rows[i].target, rows[i].recipe as u8));
         for i in order {
             let b = &mut rows[i];
-            if b.report.plan_id.len() != 32 || !self.boxes.iter().any(|owner| owner.owns(b)) {
+            if !valid_plan_id(&b.report.plan_id) || !self.boxes.iter().any(|owner| owner.owns(b)) {
                 let mut fp = Fingerprint::default();
                 if let Some(signal) = b.report.signal {
                     fp.observe(signal, None);
@@ -667,6 +700,76 @@ mod tests {
             ipid: 11,
         }
         .into()
+    }
+
+    #[test]
+    fn measured_transfer_leaves_a_legacy_generic_box_even_with_a_matching_signal() {
+        let mut c = crate::Catalog::default();
+        let mut one = binding("one.test", 100);
+        let mut adjacent = one.clone();
+        adjacent.target.endpoint.set_port(8443);
+        c.save(one.clone(), 1);
+        c.save(adjacent.clone(), 1);
+        let id = c.rows[0].report.plan_id.clone();
+        // Как в reused_plan_groups_targets_by_measured_signals, старый
+        // каталог уже записал отпечаток одной из целей в общую коробку.
+        c.boxes[0].fingerprint = rst(62);
+        one.at = 120;
+        c.save_observed(one, 1, &rst(62));
+        assert_eq!(c.boxes.len(), 2);
+        assert_eq!(c.boxes[0].updated, 120);
+        assert_ne!(c.rows[0].report.box_id, GENERIC);
+        assert_eq!(c.rows[0].report.plan_id, id);
+        assert_eq!(c.rows[0].report.confirmations, 2);
+        assert_eq!(c.rows[1].target, adjacent.target);
+        assert_eq!(c.rows[1].report.box_id, GENERIC);
+        assert_eq!(c.rows[1].report.confirmations, 1);
+    }
+
+    #[test]
+    fn transfer_preserves_source_program_when_destination_has_an_equivalent_plan() {
+        let mut c = crate::Catalog::default();
+        let mut one = binding("one.test", 100);
+        let mut two = binding("two.test", 101);
+        two.target.endpoint = "[2001:db8::1]:443".parse().unwrap();
+        c.save_observed(one.clone(), 1, &rst(60));
+        c.save_observed(two, 1, &rst(70));
+        let destination = c.rows[0].report.clone();
+        let source = c.rows[1].report.clone();
+        assert_ne!(destination.plan_id, source.plan_id);
+        one.at = 120;
+        c.save_observed(one.clone(), 1, &rst(70));
+        assert_eq!(c.rows[0].report.box_id, destination.box_id);
+        assert_eq!(c.rows[0].report.plan_id, source.plan_id);
+        assert_eq!(c.rows[1].report.plan_id, destination.plan_id);
+        assert_eq!(c.boxes[0].updated, 120);
+        assert_eq!(c.boxes[1].plans.len(), 2);
+        assert_eq!(c.boxes[1].plans[0].successes, 1);
+        one.at += 1;
+        c.save(one, 1);
+        assert_eq!(c.rows[0].report.plan_id, source.plan_id);
+        assert_eq!(c.boxes[1].plans[1].successes, 2);
+    }
+
+    #[test]
+    fn ambiguous_measurement_uses_catalog_order_including_plans_without_bindings() {
+        let mut c = crate::Catalog::default();
+        let mut two = binding("two.test", 101);
+        two.target.endpoint = "[2001:db8::1]:443".parse().unwrap();
+        c.save_observed(binding("one.test", 100), 1, &rst(60));
+        c.save_observed(two, 1, &rst(64));
+        let first = c.boxes[0].plans[0].id.clone();
+        assert_ne!(first, c.rows[0].report.plan_id);
+        c.rows.remove(1);
+        c.restore_boxes();
+        for i in 0..2 {
+            let mut third = binding("three.test", 102);
+            third.target.shape = 2;
+            c.save_observed(third, 1, &rst(62));
+            assert_eq!(c.boxes.len(), 3);
+            assert_eq!(c.rows[0].report.plan_id, first);
+            assert_eq!(c.rows[0].report.confirmations, i + 1);
+        }
     }
 
     #[test]
