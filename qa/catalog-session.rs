@@ -75,6 +75,42 @@ fn transfer_and_restart() {
                 .unwrap();
             assert_eq!(new.recipe, plan.recipe);
         }
+        assert_eq!(status.experience.len(), 28);
+        let mut matched = 0;
+        for previous in &baseline.catalog.experience {
+            let current = status
+                .experience
+                .iter()
+                .find(|r| r.target == previous.target && r.recipe == previous.recipe)
+                .unwrap();
+            let binding = status
+                .catalog
+                .iter()
+                .find(|r| r.target == previous.target)
+                .unwrap();
+            assert_eq!(previous.successes, current.successes);
+            assert_eq!(previous.plan_successes, current.plan_successes);
+            assert_eq!(previous.success_at, current.success_at);
+            if previous.owner.is_none() || previous.recipe != binding.recipe {
+                assert_eq!(current.owner, previous.owner);
+            } else {
+                let owner = current.owner.as_ref().unwrap();
+                assert_eq!(owner.box_id, binding.report.box_id);
+                assert_eq!(
+                    owner.plan_id, binding.report.plan_id,
+                    "{}",
+                    current.target.host
+                );
+                let prior = &previous.owner.as_ref().unwrap().plan_id;
+                if prior != &owner.plan_id {
+                    assert_eq!(&current.merged_from, prior);
+                } else {
+                    assert_eq!(current.merged_from, previous.merged_from);
+                }
+                matched += 1;
+            }
+        }
+        assert_eq!(matched, 26);
         let wins: u64 = status.boxes[0]
             .plans
             .iter()
@@ -107,6 +143,7 @@ fn transfer_and_restart() {
             status.boxes[0].plans.len()
         );
         baseline.catalog.domain_state = status.domain_state;
+        baseline.catalog.experience = status.experience;
         baseline.catalog.rows = status.catalog;
         baseline.catalog.boxes = status.boxes;
         file.store(&baseline).unwrap();

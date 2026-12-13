@@ -371,6 +371,7 @@ if "--upstream" in sys.argv[2:]:
     print("Семейства в Slint и R2O", series)
 if "--session" in sys.argv[2:]:
     subprocess.run([sys.executable, "-B", "-X", "utf8", root / "qa/catalog_session.py",
-                    exe, base / "layout-14.json"], check=True, timeout=300)
+                    exe, base / "layout-14.json", *([upstream] if "--upstream" in sys.argv[2:] else [])],
+                   check=True, timeout=300)
 if "--scroll" in sys.argv[2:]:
     subprocess.run([sys.executable, "-B", root / "qa/scroll.py", exe, maximum], check=True, timeout=45)

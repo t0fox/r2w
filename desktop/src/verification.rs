@@ -412,6 +412,65 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         );
         snapshot(&v, &dir, "bindings")?;
         v.action("tab:5");
+        // Поиск по прежнему ID должен открывать сохранившийся план
+        // без фильтрации его целей уже отсутствующим идентификатором.
+        if let Some(entry) = data.experience.iter().find(|r| !r.merged_from.is_empty()) {
+            let owner = entry.owner.as_ref().unwrap();
+            v.ui.global::<D>()
+                .set_query(entry.merged_from.as_str().into());
+            v.render();
+            let rows = v.ui.global::<D>().get_rows();
+            let item = rows
+                .iter()
+                .find(|r| r.id.starts_with("fold:history:"))
+                .unwrap();
+            v.action(&item.id);
+            let rows = v.ui.global::<D>().get_rows();
+            assert!(
+                rows.iter()
+                    .any(|r| r.label == "Прежний ID плана" && r.note == entry.merged_from.as_str())
+            );
+            let link = rows
+                .iter()
+                .find(|r| r.id.starts_with("history-plan:"))
+                .unwrap();
+            let matches = data
+                .experience
+                .iter()
+                .filter(|e| e.merged_from == entry.merged_from)
+                .count();
+            assert!(
+                v.ui.global::<D>()
+                    .get_details()
+                    .starts_with(&format!("История · {matches} из "))
+            );
+            snapshot(&v, &dir, "history-merged")?;
+            v.action(&link.id);
+            let d = v.ui.global::<D>();
+            assert_eq!(d.get_plan_key(), owner.plan_id.as_str());
+            let expected = data
+                .catalog
+                .iter()
+                .filter(|b| {
+                    b.report.box_id == owner.box_id
+                        && b.report.plan_id == owner.plan_id
+                        && b.target.network == entry.target.network
+                        && b.target.interface == entry.target.interface
+                        && b.target.backend == entry.target.backend
+                })
+                .count();
+            assert_eq!(d.get_targets().row_count(), expected);
+            assert!(
+                d.get_targets()
+                    .iter()
+                    .all(|t| t.plan == owner.plan_id.as_str())
+            );
+            v.action("back");
+            assert_eq!(v.ui.global::<D>().get_query(), entry.merged_from.as_str());
+            v.action(&item.id);
+            v.ui.global::<D>().set_query("".into());
+            v.render();
+        }
         let d = v.ui.global::<D>();
         if let Some(row) = d
             .get_rows()

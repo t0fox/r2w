@@ -1,11 +1,33 @@
 //! Объединение программ из r2o-controller 8c91218, catalog.rs, AGPL-3.0-only.
 //! Привязки Windows хранятся отдельно, поэтому работаем с индексами строк.
-use super::{Binding, BoxRecord, valid_plan_id};
+use super::{Binding, BoxRecord, SavedPlan, valid_plan_id};
+use crate::{Entry, Recipe, domain_state::PlanKey};
 use std::collections::{HashMap, HashSet};
 
 impl crate::Catalog {
     /// Выполняется после восстановления старых привязок, до начала обработки.
     pub fn fold_equivalent_plans(&mut self) -> usize {
+        let removed = self.fold_box_plans();
+        // В том числе исправляем каталог, уже объединённый старой версией.
+        if self.experience.iter().any(|e| e.owner.is_some()) {
+            let index = HistoryIndex::new(&self.boxes);
+            for entry in &mut self.experience {
+                if let HistoryMatch::Merged(plan) = index.resolve(entry)
+                    && entry.plan_successes != 0
+                    && entry.plan_successes <= entry.successes
+                    && let Some(source) = &mut entry.owner
+                {
+                    if entry.merged_from.is_empty() {
+                        entry.merged_from.clone_from(&source.plan_id);
+                    }
+                    source.plan_id.clone_from(&plan.id);
+                }
+            }
+        }
+        removed
+    }
+
+    fn fold_box_plans(&mut self) -> usize {
         if self.boxes.iter().all(|owner| owner.plans.len() < 2) {
             return 0;
         }
@@ -20,6 +42,95 @@ impl crate::Catalog {
             }
         }
         removed
+    }
+}
+
+/// Сопоставление истории по правилам recipes_json из live.rs R2O.
+/// Каталог одной сети не может дать владельца опыту из другой.
+#[derive(Debug, PartialEq)]
+pub enum HistoryMatch<'a> {
+    Unknown,
+    Missing,
+    Ambiguous,
+    Changed,
+    Exact,
+    Merged(&'a SavedPlan),
+}
+
+type Candidate<'a> = Option<(&'a str, &'a SavedPlan)>;
+
+#[derive(Default)]
+pub struct HistoryIndex<'a> {
+    ids: HashMap<PlanKey<'a>, Candidate<'a>>,
+    programs: HashMap<(&'a str, u32, u16, Recipe), Candidate<'a>>,
+}
+
+impl<'a> HistoryIndex<'a> {
+    pub fn new(boxes: &'a [BoxRecord]) -> Self {
+        let mut index = Self::default();
+        for b in boxes {
+            for p in &b.plans {
+                let candidate = Some((b.id.as_str(), p));
+                index
+                    .ids
+                    .entry(b.plan_key(&p.id))
+                    .and_modify(|v| *v = None)
+                    .or_insert(candidate);
+                // В одной версии обработчика рецепт однозначно задаёт
+                // программу. Прямой путь и подготовка голоса её не имеют.
+                if !matches!(p.recipe, Recipe::Direct | Recipe::VoiceBinding) {
+                    index
+                        .programs
+                        .entry((&b.network, b.interface, b.backend, p.recipe))
+                        .and_modify(|v| *v = None)
+                        .or_insert(candidate);
+                }
+            }
+        }
+        index
+    }
+
+    pub fn resolve(&self, entry: &Entry) -> HistoryMatch<'a> {
+        use HistoryMatch::*;
+        let Some(source) = &entry.owner else {
+            return Unknown;
+        };
+        if !valid_plan_id(&source.plan_id) || source.box_id.is_empty() {
+            return Missing;
+        }
+        let t = &entry.target;
+        let key = |id: &'a str| (t.network.as_str(), t.interface, t.backend, id);
+        // Живой ID имеет приоритет даже после изменения программы.
+        if let Some(existing) =
+            self.ids
+                .get(&(t.network.as_str(), t.interface, t.backend, &source.plan_id))
+        {
+            return match existing {
+                None => Ambiguous,
+                Some((owner, _)) if *owner != source.box_id => Missing,
+                Some((_, p)) if p.recipe == entry.recipe && p.matches_target(t) => Exact,
+                Some(_) => Changed,
+            };
+        }
+        match self
+            .programs
+            .get(&(t.network.as_str(), t.interface, t.backend, entry.recipe))
+        {
+            Some(None) => Ambiguous,
+            Some(Some((owner, p)))
+                if *owner == source.box_id
+                    && valid_plan_id(&p.id)
+                    && p.matches_target(t)
+                    && entry.recipe.compatible(t) =>
+            {
+                if self.ids.get(&key(&p.id)).is_some_and(Option::is_some) {
+                    Merged(p)
+                } else {
+                    Ambiguous
+                }
+            }
+            _ => Missing,
+        }
     }
 }
 

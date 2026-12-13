@@ -30,6 +30,8 @@ pub struct Entry {
     pub owner: Option<crate::PlanRef>,
     #[serde(default, skip_serializing_if = "crate::boxes::is_zero")]
     pub plan_successes: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub merged_from: String,
     #[serde(default)]
     cost_fraction: u8,
 }
@@ -38,9 +40,26 @@ impl Entry {
         self.successes > 0 && fresh(self.success_at, now)
     }
 
+    // Старые каталоги содержат только общий счётчик по рецепту.
+    // При известном владельце учитываем исключительно его серию.
+    pub fn binding_successes(&self, b: &Binding, plan_id: &str) -> Option<u32> {
+        if self.target != b.target || self.recipe != b.recipe {
+            return None;
+        }
+        let Some(p) = &self.owner else {
+            return Some(self.successes.into());
+        };
+        (p.plan_id == plan_id
+            && p.box_id == b.report.box_id
+            && self.plan_successes <= self.successes
+            && self.plan_successes != 0)
+            .then_some(self.plan_successes.into())
+    }
+
     pub(crate) fn note_owner(&mut self, box_id: &str, plan_id: &str) {
         if box_id.is_empty() || plan_id.is_empty() {
             self.owner = None;
+            self.merged_from.clear();
             self.plan_successes = 0;
             return;
         }
@@ -53,6 +72,7 @@ impl Entry {
                 box_id: box_id.to_owned(),
                 plan_id: plan_id.to_owned(),
             });
+            self.merged_from.clear();
             self.plan_successes = 0;
         }
         self.plan_successes = self.plan_successes.saturating_add(1).min(self.successes);
@@ -190,6 +210,7 @@ impl Catalog {
                 application: false,
                 owner: None,
                 plan_successes: 0,
+                merged_from: String::new(),
                 cost_fraction: 0,
             }
         };

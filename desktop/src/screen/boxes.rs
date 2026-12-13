@@ -2,7 +2,10 @@
 //! Порядок и подписи полей соответствуют boxNode и experienceHistoryNode R2O dd945cc.
 use super::*;
 use crate::{BoxInfo, PlanInfo, Proof};
-use engine::{Binding, Entry, Evidence};
+use engine::{
+    Binding, Entry, Evidence,
+    boxes::{HistoryIndex, HistoryMatch},
+};
 use std::cmp::Reverse;
 mod summary;
 
@@ -309,7 +312,7 @@ fn plan_rows(
             wins: wins.into(),
             explanation: how(recipe).into(),
             proof: format!("Цели с подтверждением · {confirmed}").into(),
-            facts: summary::facts(s, group, history.get(id)).into(),
+            facts: summary::facts(s, recipe, group, history.get(id)).into(),
             source: catalog::display_recipe(recipe, id).into(),
         };
         left.push((Reverse(successes), Reverse(group.len()), info))
@@ -648,7 +651,7 @@ fn latest_row<'a>(s: &Snapshot, index: &'a Index, entry: &Entry) -> Option<&'a s
 fn experience_text(entry: &Entry) -> String {
     let t = &entry.target;
     format!(
-        "{} {} {} {:?} {} {} {} {} {} {}",
+        "{} {} {} {:?} {} {} {} {} {} {} {}",
         t.host,
         t.endpoint,
         target(t),
@@ -658,9 +661,32 @@ fn experience_text(entry: &Entry) -> String {
         shape(t),
         explanation(entry.recipe),
         entry.owner.as_ref().map_or("", |p| &p.box_id),
-        entry.owner.as_ref().map_or("", |p| &p.plan_id)
+        entry.owner.as_ref().map_or("", |p| &p.plan_id),
+        entry.merged_from
     )
     .to_lowercase()
+}
+
+fn outcome(entry: &Entry, now: u64) -> &'static str {
+    if entry.rejected_at > entry.success_at && entry.suspended(now) {
+        "Есть отказ"
+    } else if entry.successes == 0 {
+        "Нет подтверждения"
+    } else if entry.fresh(now) {
+        "Подтверждён"
+    } else {
+        "Срок истёк"
+    }
+}
+
+fn history_label(index: &HistoryIndex, entry: &Entry, now: u64) -> &'static str {
+    match index.resolve(entry) {
+        HistoryMatch::Missing => "План удалён или не найден",
+        HistoryMatch::Changed => "Программа изменилась",
+        HistoryMatch::Ambiguous => "Несколько подходящих планов",
+        HistoryMatch::Unknown => "Владелец не записан",
+        HistoryMatch::Exact | HistoryMatch::Merged(_) => outcome(entry, now),
+    }
 }
 
 fn history(
@@ -673,25 +699,21 @@ fn history(
     protocol: &str,
     network: bool,
     now: u64,
-) {
+) -> (usize, usize) {
     let mut entries: Vec<_> = s
         .experience
         .iter()
         .filter(|r| matches(&r.target, &experience_text(r)))
         .collect();
     entries.sort_by_key(|r| Reverse(r.success_at.max(r.rejected_at)));
-    rows.push(head("История подтверждений и отказов", entries.len()));
+    let saved = entries.len();
+    rows.push(head("История подтверждений и отказов", saved));
+    let plans = HistoryIndex::new(&s.boxes);
     for r in entries {
         let t = &r.target;
         let identity = catalog::binding_id(t, r.recipe);
         let held = r.suspended(now);
-        let label = if held {
-            "Есть отказ"
-        } else if r.successes > 0 {
-            "Подтверждён"
-        } else {
-            "Нет подтверждения"
-        };
+        let label = history_label(&plans, r, now);
         let key = format!("history:{identity}");
         if fold(
             rows,
@@ -703,11 +725,52 @@ fn history(
                 "{} · {} · {} · {}",
                 explanation(r.recipe),
                 shape(t),
-                count(r.successes as usize, ["успех", "успеха", "успехов"]),
+                format!(
+                    "{} по рецепту",
+                    count(r.successes as usize, ["успех", "успеха", "успехов"])
+                ),
                 time(r.success_at)
             ),
             0,
         ) {
+            if let Some(p) = &r.owner {
+                rows.push(Item {
+                    depth: 1,
+                    ..row(
+                        if r.merged_from.is_empty() {
+                            "План при подтверждении"
+                        } else {
+                            "План после объединения"
+                        },
+                        count(r.plan_successes as usize, ["успех", "успеха", "успехов"]),
+                        format!("{} · {}", p.box_id, p.plan_id),
+                        1,
+                    )
+                });
+            }
+            if !r.merged_from.is_empty() {
+                rows.push(Item {
+                    depth: 1,
+                    ..row("Прежний ID плана", "", &r.merged_from, 0)
+                });
+            }
+            if let Some(p) = &r.owner
+                && plans.resolve(r) == HistoryMatch::Exact
+            {
+                let key = format!("{}/{}", catalog::group(t), p.box_id);
+                let bindings = index
+                    .search
+                    .iter()
+                    .filter(|b| b.group == key && b.plan_id == p.plan_id)
+                    .count();
+                rows.push(Item {
+                    depth: 1,
+                    ..link(
+                        row("Открыть коробку", targets(bindings), &p.box_id, 1),
+                        format!("history-plan:{key}:{}", p.plan_id),
+                    )
+                });
+            }
             rows.push(Item {
                 depth: 1,
                 ..row(
@@ -728,17 +791,26 @@ fn history(
                     3,
                 )
             });
-            if let Some(p) = &r.owner {
-                rows.push(Item {
-                    depth: 1,
-                    ..row(
-                        "План при подтверждении",
-                        count(r.plan_successes as usize, ["успех", "успеха", "успехов"]),
-                        format!("{} · {}", p.box_id, p.plan_id),
-                        1,
-                    )
-                });
-            }
+            let (family, model) = summary::model_labels(r.recipe);
+            rows.push(Item {
+                depth: 1,
+                ..row("Семейство", family, model, 0)
+            });
+            rows.push(Item {
+                depth: 1,
+                ..row(
+                    "Область",
+                    shape(t),
+                    format!(
+                        "{} · интерфейс {} · {} · порт {}",
+                        t.network,
+                        t.interface,
+                        if t.endpoint.is_ipv6() { "IPv6" } else { "IPv4" },
+                        t.endpoint.port()
+                    ),
+                    0,
+                )
+            });
             if r.rejected_at != 0 {
                 rows.push(Item {
                     depth: 1,
@@ -777,8 +849,10 @@ fn history(
         })
         .map(flow)
         .collect();
-    rows.push(head("Последние замеры", items.len()));
+    let recent = items.len();
+    rows.push(head("Последние замеры", recent));
     rows.extend(items);
+    (saved, recent)
 }
 
 // Независимый указатель по зонам включает также старые каталоги без наблюдений.
@@ -889,6 +963,34 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             && (protocol == PROTOCOLS[0] || protocol == proto(t.shape, t.transport))
             && text.contains(&query)
     };
+    // Фильтр истории ищет также прежние ID. Подсчёт активных привязок
+    // здесь давал ноль даже при наличии результатов поиска.
+    if d.get_filter() == 5 {
+        let mut rows = Vec::new();
+        let (saved, recent) = history(
+            &mut rows,
+            s,
+            index,
+            open,
+            matches,
+            &query,
+            &protocol,
+            network,
+            now(),
+        );
+        d.set_details(
+            format!(
+                "История · {} из {}",
+                saved + recent,
+                s.experience.len() + index.history.len()
+            )
+            .into(),
+        );
+        d.set_location(
+            format!("Подтверждения и отказы {saved}    ·    Последние замеры {recent}").into(),
+        );
+        return rows;
+    }
     let mut zones = BTreeMap::<&str, Vec<usize>>::new();
     let families = families::matching(s, index, &query, protocol.as_str(), network);
     let mut boxes = BTreeMap::<&str, Plans>::new();
@@ -1083,11 +1185,6 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         }
         rows.push(head("Опыт Discovery", items.len()));
         rows.extend(items);
-    }
-    if tab == 5 {
-        history(
-            &mut rows, s, index, open, matches, &query, &protocol, network, now,
-        )
     }
     if tab == 4 || tab == 6 {
         let mut list = Vec::new();

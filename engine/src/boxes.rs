@@ -1,6 +1,7 @@
 //! Группировка по отпечаткам из r2o-controller 021027c, AGPL-3.0-only.
 //! Изолируем каталог каждой сети, интерфейса и версии движка Windows.
 mod aliases;
+pub use aliases::{HistoryIndex, HistoryMatch};
 
 use crate::{Binding, BoxSignal, Recipe, Target};
 use r2o_core::control::{SHAPE_HTTP, SHAPE_QUIC, SHAPE_VOICE};
@@ -297,10 +298,13 @@ impl SavedPlan {
     }
 
     fn matches(&self, b: &Binding) -> bool {
-        self.recipe == b.recipe
-            && self.transport() == b.target.transport
-            && (self.shape == SHAPE_HTTP) == (b.target.shape == SHAPE_HTTP)
-            && (self.transport() == 6 || self.shape == b.target.shape)
+        self.recipe == b.recipe && self.matches_target(&b.target)
+    }
+
+    fn matches_target(&self, target: &Target) -> bool {
+        self.transport() == target.transport
+            && (self.shape == SHAPE_HTTP) == (target.shape == SHAPE_HTTP)
+            && (self.transport() == 6 || self.shape == target.shape)
     }
 }
 
@@ -668,8 +672,9 @@ impl crate::Catalog {
                 } else {
                     self.experience
                         .iter()
-                        .find(|e| e.target == b.target && e.recipe == b.recipe)
-                        .map_or(1, |e| u32::from(e.successes).max(1))
+                        .find_map(|e| e.binding_successes(b, &b.report.plan_id))
+                        .unwrap_or(1)
+                        .max(1)
                 };
                 owner.record_plan(b, first_seen(b), successes, true);
             }
@@ -762,6 +767,134 @@ mod tests {
             ipid: 11,
         }
         .into()
+    }
+
+    #[test]
+    fn folded_history_keeps_the_series_through_reload_and_repeat() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("one.test", 100);
+        c.save(row.clone(), 1);
+        let id = c.rows[0].report.plan_id.clone();
+        let alias = "a".repeat(32);
+        let second = SavedPlan {
+            id: alias.clone(),
+            successes: 2,
+            ..c.boxes[0].plans[0].clone()
+        };
+        c.boxes[0].plans.push(second);
+        c.experience[0]
+            .owner
+            .as_mut()
+            .unwrap()
+            .plan_id
+            .clone_from(&alias);
+        c.rows[0].report.plan_id.clone_from(&alias);
+        assert_eq!(c.fold_equivalent_plans(), 1);
+        assert_eq!(c.experience[0].merged_from, alias);
+        assert_eq!(c.experience[0].owner.as_ref().unwrap().plan_id, id);
+        assert_eq!(c.boxes[0].plans[0].successes, 3);
+        let raw = serde_json::to_vec(&c).unwrap();
+        let mut restored: crate::Catalog = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(restored.fold_equivalent_plans(), 0);
+        assert_eq!(raw, serde_json::to_vec(&restored).unwrap());
+        row.at += 1;
+        restored.repeat_success(row, 1);
+        assert_eq!(restored.experience[0].plan_successes, 2);
+        assert_eq!(restored.boxes[0].plans[0].successes, 4);
+    }
+
+    #[test]
+    fn history_fallback_requires_a_unique_compatible_program_in_the_same_scope() {
+        let mut c = crate::Catalog::default();
+        c.save(binding("one.test", 100), 1);
+        let alias = "a".repeat(32);
+        let mut entry = c.experience[0].clone();
+        entry.owner.as_mut().unwrap().plan_id.clone_from(&alias);
+        let original = c.boxes[0].clone();
+        let mut other = original.clone();
+        other.id = "box-other".into();
+        other.plans[0].id = "b".repeat(32);
+        let check = |boxes: &[BoxRecord], e: &crate::Entry, expected| {
+            assert_eq!(HistoryIndex::new(boxes).resolve(e), expected);
+        };
+        use HistoryMatch::*;
+        check(&[original.clone(), other.clone()], &entry, Ambiguous);
+        check(std::slice::from_ref(&other), &entry, Missing);
+        other.interface += 1;
+        check(
+            &[original.clone(), other.clone()],
+            &entry,
+            Merged(&original.plans[0]),
+        );
+        other.interface -= 1;
+        other.plans[0].recipe = Recipe::Reverse;
+        other.plans[0].id.clone_from(&original.plans[0].id);
+        check(&[original.clone(), other.clone()], &entry, Ambiguous);
+        other.plans[0].id.clone_from(&alias);
+        check(&[original.clone(), other.clone()], &entry, Missing);
+        other.id.clone_from(&original.id);
+        check(&[original.clone(), other.clone()], &entry, Changed);
+        for recipe in [Recipe::Direct, Recipe::VoiceBinding] {
+            let mut r = entry.clone();
+            r.recipe = recipe;
+            let mut b = original.clone();
+            b.plans[0].recipe = recipe;
+            check(&[b], &r, Missing);
+        }
+        let mut invalid = entry.clone();
+        invalid.owner.as_mut().unwrap().plan_id.clear();
+        check(&c.boxes, &invalid, Missing);
+        invalid.owner = None;
+        check(&c.boxes, &invalid, Unknown);
+        for field in 0..4 {
+            let mut r = entry.clone();
+            match field {
+                0 => r.target.backend += 1,
+                1 => r.target.interface += 1,
+                2 => r.target.network.clear(),
+                _ => r.target.shape = SHAPE_HTTP,
+            }
+            check(&c.boxes, &r, Missing);
+        }
+        // Каталог мог быть объединён до обновления приложения.
+        c.experience[0] = entry;
+        assert_eq!(c.fold_equivalent_plans(), 0);
+        assert_eq!(c.experience[0].merged_from, alias);
+        assert_eq!(
+            c.experience[0].owner,
+            crate::PlanRef::from_binding(&c.rows[0])
+        );
+    }
+
+    #[test]
+    fn repeat_and_legacy_counts_follow_the_final_binding_owner() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("one.test", 100);
+        c.save(row.clone(), 1);
+        let mut first = c.boxes[0].plans[0].clone();
+        first.id = "a".repeat(32);
+        c.boxes[0].plans.insert(0, first.clone());
+        row.at += 1;
+        c.repeat_success(row, 1);
+        assert_eq!(c.rows[0].report.plan_id, first.id);
+        assert_eq!(
+            c.experience[0].owner,
+            crate::PlanRef::from_binding(&c.rows[0])
+        );
+        assert_eq!(c.experience[0].plan_successes, 1);
+        c.rows[0].report.confirmations = 0;
+        c.experience[0].successes = 20;
+        c.experience[0].plan_successes = 3;
+        for expected in [3, 1, 20] {
+            c.boxes[0].plans.clear();
+            c.restore_boxes();
+            assert_eq!(c.boxes[0].plans[0].successes, expected);
+            if expected == 3 {
+                c.experience[0].owner.as_mut().unwrap().box_id.push('x');
+            } else {
+                c.experience[0].owner = None;
+            }
+        }
     }
 
     #[test]

@@ -113,7 +113,7 @@ impl Target {
         })
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Recipe {
     Direct,
     Middle,
@@ -524,8 +524,10 @@ impl Catalog {
         row.report.confirmations = row.report.confirmations.max(1).saturating_add(1);
         row.report.level = row.report.level.max(3);
         row.report.clear_recheck();
-        self.learn(&row, attempt);
+        // При повторе коробка может выбрать первый равнозначный план.
+        // Сохраняем опыт за тем же идентификатором, что и привязку.
         self.confirm_plan(&mut row, true);
+        self.learn(&row, attempt);
         self.rows[i] = row;
         self.rows[..=i].rotate_right(1);
     }

@@ -56,13 +56,7 @@ pub(super) fn history<'a>(
                 stats.repeated += usize::from(entry.plan_successes - 1);
                 if entry.success_at >= stats.latest {
                     stats.latest = entry.success_at;
-                    stats.state = if entry.rejected_at > entry.success_at && entry.suspended(now) {
-                        "Есть отказ"
-                    } else if entry.fresh(now) {
-                        "Подтверждён"
-                    } else {
-                        "Срок истёк"
-                    };
+                    stats.state = outcome(entry, now);
                 }
             }
         }
@@ -71,7 +65,25 @@ pub(super) fn history<'a>(
     result
 }
 
-pub(super) fn facts(s: &Snapshot, ids: &[usize], history: Option<&Summary>) -> String {
+// Подмножество PlanModel, которое исполняет этот обработчик Windows.
+// Состав программы не является подтверждением параметров для новой цели.
+pub(super) fn model_labels(recipe: Recipe) -> (&'static str, &'static str) {
+    match recipe {
+        Recipe::Middle | Recipe::Header | Recipe::Reverse => {
+            ("измеренный разрез", "разрез · порядок")
+        }
+        Recipe::QuicSplit => ("QUIC", "QUIC split"),
+        Recipe::VoiceBinding => ("голос", ""),
+        Recipe::Direct => ("прямое соединение", ""),
+    }
+}
+
+pub(super) fn facts(
+    s: &Snapshot,
+    recipe: Recipe,
+    ids: &[usize],
+    history: Option<&Summary>,
+) -> String {
     let mut contexts = BTreeSet::new();
     let mut sources = BTreeSet::new();
     let mut latest = 0;
@@ -96,7 +108,12 @@ pub(super) fn facts(s: &Snapshot, ids: &[usize], history: Option<&Summary>) -> S
             "Клиентское соединение"
         });
     }
-    let mut lines = vec!["Совместимость".to_owned()];
+    let (family, model) = model_labels(recipe);
+    let mut lines = vec![format!("Семейство · {family}")];
+    if !model.is_empty() {
+        lines.push(format!("Параметры · {model}"));
+    }
+    lines.push("Совместимость".to_owned());
     if contexts.is_empty() {
         lines.push("Нет активных привязок".into());
     }
@@ -164,13 +181,21 @@ fn plan_history_respects_owner_program_scope_and_ambiguity() {
         (row.records, row.repeated, row.ambiguous, row.state)
     };
     assert_eq!(report(&s), (1, 3, false, "Подтверждён"));
+    let label =
+        |s: &Snapshot, now| history_label(&HistoryIndex::new(&s.boxes), &s.experience[0], now);
+    assert_eq!(label(&s, 100), "Подтверждён");
+    assert_eq!(label(&s, 800000), "Срок истёк");
+    s.experience[0].rejected_at = 49;
+    assert_eq!(label(&s, 100), "Подтверждён");
     s.experience[0].rejected_at = 90;
+    assert_eq!(label(&s, 100), "Есть отказ");
     assert_eq!(report(&s), (1, 3, false, "Есть отказ"));
     s.boxes.push(BoxRecord {
         id: "box-00000002".into(),
         ..owner
     });
     assert_eq!(report(&s), (0, 0, true, ""));
+    assert_eq!(label(&s, 100), "Несколько подходящих планов");
     s.boxes[1].interface = 8;
     assert_eq!(report(&s), (1, 3, false, "Есть отказ"));
     s.experience[0].target.interface = 8;
@@ -178,4 +203,9 @@ fn plan_history_respects_owner_program_scope_and_ambiguity() {
     s.experience[0] = r;
     s.boxes[0].plans[0].recipe = Recipe::Header;
     assert_eq!(report(&s), (0, 0, false, ""));
+    assert_eq!(label(&s, 100), "Программа изменилась");
+    s.boxes.clear();
+    assert_eq!(label(&s, 100), "План удалён или не найден");
+    s.experience[0].owner = None;
+    assert_eq!(label(&s, 100), "Владелец не записан");
 }

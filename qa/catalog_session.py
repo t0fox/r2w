@@ -17,7 +17,7 @@ fixture = Path(sys.argv[2]).resolve(strict=True)
 verified = verify(root, exe)
 data = json.loads(fixture.read_bytes())
 state = dict(enabled=False, telegram=False,
-             catalog=dict(rows=data["catalog"], boxes=data["boxes"], experience=[]))
+             catalog=dict(rows=data["catalog"], boxes=data["boxes"], experience=data["experience"]))
 assert len(state["catalog"]["rows"]) == 683 and len(state["catalog"]["boxes"]) == 1
 with tempfile.TemporaryDirectory(dir=build, prefix="catalog-session-") as work:
     folder = Path(work)
@@ -50,7 +50,22 @@ with tempfile.TemporaryDirectory(dir=build, prefix="catalog-session-") as work:
         info = json.loads((shot / "filters.json").read_bytes())
         assert info["distribution"] == [["box-без-приметы", 683, 6]], info
         assert info["rechecks"] == 25 and info["addresses"] == 2, info
-        print(f"Цикл {n}, проверено отображение в Slint", info["distribution"])
+        assert (shot / "history-merged.png").is_file()
+        if n == 1:
+            shutil.copyfile(shot / "history-merged.png", build / "history-merged.png")
+        rows = json.loads(snapshot.read_bytes())["experience"]
+        merged = [r for r in rows if r.get("merged_from")]
+        assert len(merged) == 16
+        assert all(r["merged_from"] != r["owner"]["plan_id"] for r in merged)
+        if n == 1:
+            restored = rows
+        else:
+            assert restored == rows
+        if len(sys.argv) > 3:
+            subprocess.run(["node", root / "qa/compare_plans.mjs", sys.argv[3], session,
+                            snapshot, shot], timeout=30, check=True)
+        print(f"Цикл {n}, проверено отображение в Slint", info["distribution"],
+              "обновлённых ссылок в истории", len(merged))
     for family in (4, 6):
         shot = session / f"owners-{family}"
         snapshot = session / f"owners-{family}.json"

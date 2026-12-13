@@ -824,7 +824,7 @@ impl View {
                 self.render();
             }
             "covered" => screen::toggle_covered(&d),
-            "box" | "plan" => {
+            "box" | "plan" | "history-plan" => {
                 self.close_box();
                 let (key, plan) = arg.split_once(':').unwrap_or((arg, ""));
                 d.set_plan_key(plan.into());
@@ -832,11 +832,18 @@ impl View {
                 // все цели коробки, как в boxMatches и renderBoxes панели R2O.
                 let query = d.get_query().trim().to_lowercase();
                 let whole_box = self.index.whole_box_match(&self.snapshot, key, &query);
-                if !whole_box {
+                // В истории искали в том числе прежний ID. В самой коробке
+                // его уже нет, поэтому открываем все цели действующего плана.
+                if cmd == "history-plan" {
+                    d.set_plan_filter(plan.into());
+                } else if !whole_box {
                     d.set_box_query(d.get_query());
                 }
-                d.set_covered_open(!query.is_empty() || d.get_protocol() != screen::PROTOCOLS[0]);
-                if d.get_protocol() != screen::PROTOCOLS[0] {
+                d.set_covered_open(
+                    cmd != "history-plan"
+                        && (!query.is_empty() || d.get_protocol() != screen::PROTOCOLS[0]),
+                );
+                if cmd != "history-plan" && d.get_protocol() != screen::PROTOCOLS[0] {
                     d.set_box_protocol(d.get_protocol());
                 }
                 d.set_inspector(key.into());
