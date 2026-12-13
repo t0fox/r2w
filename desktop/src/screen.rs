@@ -582,14 +582,19 @@ impl Index {
                 .or_insert(order);
             plans.insert((group.clone(), plan_id.clone()));
             let text = format!(
-                "{name} {scope} {group} {plan_id} {} {} {} {:?} {} {} {}",
+                "{name} {scope} {group} {plan_id} {} {} {} {:?} {} {} {}{}",
                 t.host,
                 t.endpoint,
                 target(t),
                 b.recipe,
                 explanation(b.recipe),
                 boxes::shape(t),
-                boxes::evidence(b).0
+                boxes::evidence(b).0,
+                if b.report.recheck_since.is_some() {
+                    " перепроверяется"
+                } else {
+                    ""
+                }
             )
             .to_lowercase();
             // Счётчик привязки переживает смену программы. Опыт нужен лишь
@@ -690,11 +695,16 @@ fn bindings(rows: &mut Vec<Item>, s: &Snapshot, index: &Index, ids: &[usize], de
                     &t.host,
                     format!("{how} · {} мс", b.ms),
                     format!(
-                        "Коробка {} · {} · {} · {}",
+                        "Коробка {} · {} · {} · {}{}",
                         entry.number,
                         explanation(b.recipe),
                         t.endpoint,
-                        time(b.at)
+                        time(b.at),
+                        if b.report.recheck_since.is_some() {
+                            " · перепроверяется"
+                        } else {
+                            ""
+                        }
                     ),
                     tone,
                 ),

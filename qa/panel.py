@@ -79,7 +79,7 @@ for size in ("normal", "small", "large"):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)
     details = json.loads((shots / "catalog.json").read_text(encoding="utf-8"))
     assert details == dict(targets=204, first="node1.example1.org", wins="2", evidence="обмен прошёл",
-                           protocol="TLS 1.2 с TCP-метками · IPv4", history=64, rejection=True), details
+                           protocol="TLS 1.2 с TCP-метками · IPv4", history=64, rejection=True, rechecking=False), details
     navigation = json.loads((shots / "navigation.json").read_text(encoding="utf-8"))
     assert navigation == dict(experience=["1","2","3","4"], search=["1","2","3"], expired=True, history="2"), navigation
     assert (shots / "family.png").stat().st_size>5000 and (shots / "search-end.png").stat().st_size>5000
@@ -117,7 +117,7 @@ distribution = filtered.pop("distribution")
 assert len({key for key, _, _ in distribution}) == 4, distribution
 assert sorted((n, m) for key, n, m in distribution if key.startswith("auto-") and key != "auto-voice") == [(37, 1)] * 2
 assert ["auto-voice", 73, 1] in distribution and ["box-без-приметы", 365, 5] in distribution, distribution
-assert filtered == dict(summary="QUIC · IPv4", protocol="QUIC",
+assert filtered == dict(summary="QUIC · IPv4", protocol="QUIC", rechecks=0, addresses=0,
                         matched=37, total=37, voice=37, voice_protocol=36, old=0, new=511, removed=True), filtered
 filtered["distribution"] = distribution
 assert (shots / "box-filter.png").stat().st_size > 5000
@@ -180,6 +180,10 @@ for i, row in enumerate(large_rows):
     shape = (1, 2, 6)[n % 3]
     wins = i % 7 + 1
     row["target"]["shape"] = shape
+    if i == 2:
+        row["target"]["host"] = "2001:db8::1"
+    if i == 3:
+        row["target"]["host"] = "192.0.2.4"
     row["recipe"] = recipe
     row["report"] = dict(box_id="box-без-приметы", plan_id=plan_id, first=row["at"], confirmations=wins)
     if i < 25:
@@ -192,7 +196,8 @@ layout_box = dict(id="box-без-приметы", network="ethernet", interface=
 layout = large_box("layout-14", large_rows, 14, boxes=[layout_box])
 target = json.loads((base / "layout-14/catalog.json").read_text(encoding="utf-8"))
 assert target["targets"] == 683 and target["first"] == "node0.example0.org", target
-assert target["evidence"] == "перепроверяется" and target["wins"] == "1", target
+assert target["rechecking"] and target["evidence"] == "сервер ответил" and target["wins"] == "1", target
+assert layout["rechecks"] == 25 and layout["addresses"] == 2, layout
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
 result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,synthetic_layout_14_ids=dict(rechecking=25,result=layout),maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))

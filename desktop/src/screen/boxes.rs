@@ -25,9 +25,6 @@ pub(super) fn shape(t: &Target) -> String {
     format!("{name}{suffix}")
 }
 pub(super) fn evidence(b: &Binding) -> (&'static str, i32) {
-    if b.report.recheck_since.is_some() {
-        return ("перепроверяется", 2);
-    }
     match b.evidence {
         Evidence::Application if b.target.shape == 5 => ("RTP в обе стороны", 3),
         Evidence::Application => ("обмен прошёл", 3),
@@ -218,15 +215,25 @@ fn describe(
         _ if first.is_some_and(|t| t.shape==3) => (format!("QUIC · {}",if first.is_some_and(|t| t.endpoint.is_ipv6()){"IPv6"}else{"IPv4"}), "Привязки QUIC с одним планом и семейством адресов. Ответ сервера не подтверждает загрузку страницы.".to_owned()),
         _ => ("Нет измерений".to_owned(), "В каталоге нет примет этой коробки.".to_owned()),
     };
-    if rechecks > 0 {
-        tags.insert(format!("Перепроверяется · {rechecks}"));
-    }
     if !s.network.is_empty() && network != s.network {
         tags.insert(place.to_string());
     }
     if held > 0 {
         tags.insert(format!("На паузе · {held}"));
     }
+    let recheck_label = if rechecks > 0 {
+        format!("Перепроверяется · {rechecks}")
+    } else {
+        String::new()
+    };
+    // В узком окне видно только две метки. Состояние проверки
+    // остаётся на виду при любом числе протоколов в коробке.
+    let labels = (!recheck_label.is_empty())
+        .then(|| recheck_label.clone())
+        .into_iter()
+        .chain(tags)
+        .map(Into::into)
+        .collect();
     BoxInfo {
         id: key.into(),
         title: format!("Коробка {number}").into(),
@@ -237,7 +244,8 @@ fn describe(
         plans: plans_text.into(),
         when: ago(now, latest).into(),
         dates: format!("{place} · интерфейс {interface}\n{dates}").into(),
-        tags: model(tags.into_iter().map(Into::into).collect()),
+        tags: model(labels),
+        recheck_label: recheck_label.into(),
     }
 }
 fn plan_rows(
@@ -328,6 +336,8 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             let (level, tone) = evidence(b);
             Proof {
                 index: i as i32,
+                rechecking: b.report.recheck_since.is_some(),
+                address: t.host.parse::<std::net::IpAddr>().is_ok(),
                 id: format!("binding:{}", x.identity).into(),
                 plan: x.plan_id.as_str().into(),
                 host: if t.host == "@discord-voice" {
@@ -357,7 +367,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                 )
                 .into(),
                 details: format!(
-                    "{} · профиль {} · {} · {}",
+                    "{} · профиль {} · {} · {}{}",
                     x.scope,
                     t.profile,
                     if t.prefix {
@@ -365,15 +375,17 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
                     } else {
                         "Целиком"
                     },
-                    if b.report.recheck_since.is_some() {
-                        "Идёт перепроверка"
-                    } else if b.report.confirmations > 0 {
+                    if b.report.confirmations > 0 {
                         "Подтверждения привязки"
                     } else if x.successes.is_some() {
                         "Данные опыта"
                     } else {
                         "Нет счётчика в истории"
-                    }
+                    },
+                    b.report
+                        .recheck_since
+                        .map(|at| format!("\nПерепроверяется с {}", time(at)))
+                        .unwrap_or_default()
                 )
                 .into(),
             }

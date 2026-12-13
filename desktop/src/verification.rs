@@ -379,7 +379,7 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             std::fs::File::create_new(dir.join("catalog.json"))?,
             &serde_json::json!({
                 "targets":total,"first":first.host.as_str(),"wins":first.wins.as_str(),"evidence":first.evidence.as_str(),"protocol":first.protocol.as_str(),
-                "history":history,
+                "rechecking":first.rechecking,"history":history,
                 "rejection":rejection
             }),
         )?;
@@ -482,6 +482,8 @@ fn check_box_refresh(
     let mut seen = std::collections::BTreeSet::new();
     let mut distribution = Vec::new();
     let (mut voice, mut protocol) = (0, 0);
+    let mut rechecks = 0;
+    let mut addresses = 0;
     for card in &cards {
         v.action(&card.id);
         let d = v.ui.global::<D>();
@@ -492,9 +494,24 @@ fn check_box_refresh(
             all.row_count(),
             d.get_plans().row_count(),
         ));
+        let mut checking = 0;
         for target in all.iter() {
             assert!(seen.insert(target.index));
             let b = &data.catalog[target.index as usize];
+            assert_eq!(target.rechecking, b.report.recheck_since.is_some());
+            assert_eq!(
+                target.address,
+                b.target.host.parse::<std::net::IpAddr>().is_ok()
+            );
+            addresses += usize::from(target.address);
+            if target.rechecking {
+                checking += 1;
+                assert!(target.details.contains("Перепроверяется с "));
+                match b.evidence {
+                    engine::Evidence::Application => assert_eq!(target.tone, 3),
+                    engine::Evidence::Protocol => assert_eq!(target.tone, 2),
+                }
+            }
             assert_eq!(b.target.shape == 5, info.code == catalog::VOICE);
             if b.target.shape == 3 {
                 assert!(info.code.starts_with("auto-"));
@@ -503,6 +520,20 @@ fn check_box_refresh(
             protocol += usize::from(
                 target.protocol.starts_with("Голос") && target.evidence == "сервер ответил",
             );
+        }
+        if checking > 0 {
+            rechecks += checking;
+            assert_eq!(
+                info.recheck_label,
+                format!("Перепроверяется · {checking}").as_str()
+            );
+            assert_eq!(info.tags.row_data(0).unwrap(), info.recheck_label);
+            d.set_box_query("перепроверяется".into());
+            v.filter_targets();
+            assert_eq!(d.get_targets().row_count(), checking);
+            assert!(d.get_targets().iter().all(|target| target.rechecking));
+            d.set_box_query("".into());
+            v.filter_targets();
         }
         for plan in d.get_plans().iter() {
             d.set_plan_filter(plan.id.clone());
@@ -608,7 +639,8 @@ fn check_box_refresh(
     serde_json::to_writer_pretty(
         std::fs::File::create_new(dir.join("filters.json"))?,
         &serde_json::json!({"summary":total.signal.as_str(),"protocol":kind,"matched":matched,"total":count,
-            "distribution":distribution,"voice":voice,"voice_protocol":protocol,"old":first.index,"new":selected.index,"removed":count>1}),
+            "distribution":distribution,"voice":voice,"voice_protocol":protocol,"rechecks":rechecks,
+            "addresses":addresses,"old":first.index,"new":selected.index,"removed":count>1}),
     )?;
     Ok(())
 }
