@@ -241,3 +241,74 @@ jobs:
         # Проверка повторного захвата блокировки делит процесс с тестами,
         # которые запускают внешние программы. Исключаем их одновременный запуск.
         run: cargo +stable test --locked --lib -p r2o-telegram -- --test-threads=1
+
+  preview-desktop:
+    needs: [package, compare-sources, linguist]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 't0fox/r2w' && !github.event.repository.private && github.event.before == '956183d821a19d8b2ab4078a80ecf20ef6f90404'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.package.outputs.package_id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist
+      - name: Проверить и опубликовать только предварительную сборку 0.1.36
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 -B - <<'PY'
+          import json, tempfile
+          from pathlib import Path
+          import release as r
+          plan = r.preflight()
+          tag = 'v0.1.36-preview.1'
+          sha = '956183d821a19d8b2ab4078a80ecf20ef6f90404'
+          hashes = {
+              r.PORTABLE: '8e0429bc804ed4d95660d46815325e2661bd4319e180877aa7f0e4c44365a93a',
+              r.EXE: '6c79c1f00d95cc4f21991d5036ae3b47262c4d03dc356c9d579f3f6c0e275137',
+              r.SOURCE: '196bd129f707d6f976aa37b30576b1045bacee01a17072bcc66c71e493da3243',
+          }
+          meta = json.loads((r.OUT/'r2w.json').read_bytes())
+          r.require(plan['ci']['sha'] == sha and plan['ci']['run_id'] == 49059434736 and plan['ci']['attempt'] == 1, 'Unexpected CI')
+          r.require(not plan['base'] and meta['version'] == '0.1.36' and meta['sha'] == sha, 'Unexpected build')
+          r.require(not r.git('tag','--list',tag), 'Tag already exists')
+          r.require(not json.loads(r.command('gh','api','repos/'+r.REPO))['private'], 'Expected public R2W')
+          r.require((r.OUT/'SHA256SUMS').read_bytes() == r.sums(r.OUT), 'Checksum mismatch')
+          for name, digest in hashes.items():
+              r.require(r.sha((r.OUT/name).read_bytes()) == digest, 'Unexpected asset: '+name)
+          (r.OUT/'SHA256SUMS').write_text(''.join(f'{digest}  {name}\n' for name,digest in hashes.items()))
+          r.require(r.sha((r.OUT/'SHA256SUMS').read_bytes()) == '310c109ce82a7f242cd0759c1097d5fba8cb0fbc204917171f0faf706c95e053', 'Wrong SHA256SUMS')
+          files = [*hashes, 'SHA256SUMS']
+          r.require(r.sha(Path('docs/release-0.1.36.md').read_bytes()) == '9fb7b24b6212dc34de18479a6471e426e833462216f8ff8e305ac88551094f05', 'Wrong notes')
+          r.confirm_head(plan['head'])
+          r.command('gh','release','create',tag,'--repo',r.REPO,'--draft','--prerelease','--latest=false',
+                    '--target',plan['head'],'--title','R2W Desktop 0.1.36 · Тестовая версия для Windows 11 x64',
+                    '--notes-file','docs/release-0.1.36.md',*(str(r.OUT/name) for name in files))
+          drafts = [row for page in r.pages('releases') for row in page if row['tag_name']==tag and row['draft']]
+          r.require(len(drafts)==1, 'Missing draft')
+          rid = drafts[0]['id']
+          def check(item):
+              r.require(item['prerelease'] and item['tag_name']==tag and item['target_commitish']==plan['head'], 'Wrong release')
+              r.require({a['name'] for a in item['assets']}==set(files), 'Unexpected assets')
+              with tempfile.TemporaryDirectory() as work:
+                  folder = Path(work)
+                  r.download_assets(item,folder,files)
+                  r.require(all((r.OUT/f).read_bytes()==(folder/f).read_bytes() for f in files), 'GitHub byte mismatch')
+          check(r.api(f'releases/{rid}'))
+          r.preflight()
+          r.api(f'releases/{rid}','--method','PATCH','-F','draft=false','-F','prerelease=true','-f','make_latest=false')
+          item = r.api('releases/tags/'+tag)
+          r.require(item['published_at'] and not item['draft'], 'Not visible')
+          check(item)
+          print(item['html_url'])
+          PY
