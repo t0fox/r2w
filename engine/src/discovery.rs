@@ -250,11 +250,40 @@ pub enum BoxSignal {
 pub struct BindingReport {
     pub box_id: String,
     pub plan_id: String,
+    // У старых записей уровень не задан. После переноса в свободную
+    // привязку без истории R2O требует второго независимого ответа.
+    #[serde(skip_serializing_if = "crate::boxes::is_zero")]
+    pub level: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recheck_since: Option<u64>,
+    // Как в R2O, после перезапуска следующая проверка считается независимой.
+    #[serde(skip)]
+    pub recheck_mono: Option<std::time::Instant>,
     pub signal: Option<BoxSignal>,
     pub first: u64,
     pub confirmations: u32,
+}
+
+impl BindingReport {
+    pub fn provisional(&self) -> bool {
+        matches!(self.level, 1 | 2)
+    }
+
+    fn ready(&self) -> bool {
+        !self.provisional() && self.recheck_since.unwrap_or_default() == 0
+    }
+
+    pub(crate) fn mark_recheck(&mut self, wall: u64, mono: std::time::Instant) {
+        if self.recheck_since.is_none() {
+            self.recheck_since = Some(wall.max(1));
+            self.recheck_mono = Some(mono);
+        }
+    }
+
+    pub(crate) fn clear_recheck(&mut self) {
+        self.recheck_since = None;
+        self.recheck_mono = None;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,15 +320,30 @@ impl Catalog {
     }
     pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
         &b.target == t
+            && b.report.ready()
             && b.recipe.compatible(t)
             && !self.paused(t, b.recipe, now)
             && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
     }
+    pub(crate) fn exact_binding(&self, t: &Target, now: u64) -> Option<&Binding> {
+        self.rows.iter().find(|b| self.usable(b, t, now))
+    }
     pub fn exact(&self, t: &Target, now: u64) -> Option<Recipe> {
-        self.rows
-            .iter()
-            .find(|b| self.usable(b, t, now))
-            .map(|b| b.recipe)
+        self.exact_binding(t, now).map(|b| b.recipe)
+    }
+
+    pub(crate) fn program_owner(&self, t: &Target, recipe: Recipe) -> Option<usize> {
+        let mut fallback = None;
+        for (i, b) in self.rows.iter().enumerate() {
+            if b.recipe != recipe || &b.target != t {
+                continue;
+            }
+            if b.report.ready() {
+                return Some(i);
+            }
+            fallback.get_or_insert(i);
+        }
+        fallback
     }
     // Отбор по select_sibling_recovery_candidates из r2o-controller.
     // Соседняя привязка изменяет только очередь. Её подтверждение не переносим.
@@ -327,6 +371,7 @@ impl Catalog {
         for row in &self.rows {
             let other = &row.target;
             if row.recipe == Recipe::Direct
+                || !row.report.ready()
                 || excluded & row.recipe.bit() != 0
                 || other.transport != t.transport
                 || other.network != t.network
@@ -393,17 +438,19 @@ impl Catalog {
     // Быстрый повтор не требует заново хешировать программу и перестраивать
     // коробки. Срок и стоимость обновляем для каждого независимого ответа.
     pub(crate) fn repeat_success(&mut self, mut row: Binding, attempt: usize) {
-        let Some(i) = self.rows.iter().position(|b| {
-            b.target == row.target && b.recipe == row.recipe && !b.report.plan_id.is_empty()
-        }) else {
+        let Some(i) = self
+            .program_owner(&row.target, row.recipe)
+            .filter(|&i| !self.rows[i].report.plan_id.is_empty())
+        else {
             self.save(row, attempt);
             return;
         };
         row.report = std::mem::take(&mut self.rows[i].report);
         row.report.confirmations = row.report.confirmations.max(1).saturating_add(1);
-        row.report.recheck_since = None;
+        row.report.level = row.report.level.max(3);
+        row.report.clear_recheck();
         self.learn(&row, attempt);
-        self.confirm_plan(&row);
+        self.confirm_plan(&mut row, true);
         self.rows[i] = row;
         self.rows[..=i].rotate_right(1);
     }
@@ -414,43 +461,101 @@ impl Catalog {
         attempt: usize,
         fp: &crate::boxes::Fingerprint,
     ) {
-        self.assign(&mut row, fp);
-        self.confirm_plan(&row);
+        let (source, reused) = self.assign(&mut row, fp);
+        self.confirm_plan(&mut row, false);
         self.learn(&row, attempt);
-        // bind_confirmed считает успехи цели и программы независимо. При смене
-        // программы в той же коробке сохраняем историю точной привязки.
+        // bind_confirmed ищет привязку только в коробке назначения. При
+        // переносе той же программы история источника переезжает лишь
+        // в свободную строку. У другой коробки может быть собственный план.
         row.report.first = row.at;
         row.report.confirmations = 1;
-        let mut moved = false;
+        row.report.level = if reused { 2 } else { 3 };
+        row.report.clear_recheck();
+        let mut destination = None;
+        let mut transferred = None;
+        let mut stale_direct = false;
+        let mut position = 0;
         self.rows.retain(|b| {
+            let index = position;
+            position += 1;
             if b.target != row.target {
                 return true;
             }
-            moved |= b.report.box_id != row.report.box_id;
+            let history = (b.report.first, b.at, b.report.confirmations, b.report.level);
             if b.report.box_id == row.report.box_id {
                 row.report.signal = row.report.signal.or(b.report.signal);
-            }
-            if b.recipe == row.recipe || b.report.box_id == row.report.box_id {
-                let first = if b.report.first == 0 {
-                    b.at
-                } else {
-                    b.report.first
-                };
-                if first != 0 {
-                    row.report.first = row.report.first.min(first);
-                }
-                row.report.confirmations = row
-                    .report
-                    .confirmations
-                    .max(b.report.confirmations.max(1).saturating_add(1));
+                destination.get_or_insert(history);
+            } else if source == Some(index) {
+                transferred.get_or_insert(history);
+            } else if b.recipe == Recipe::Direct {
+                // Прямое соединение в Windows запоминается для быстрого повтора,
+                // но не является отдельной программой каталога R2O.
+                stale_direct = true;
+            } else {
+                return true;
             }
             false
         });
+        if let Some((first, at, successes, level)) = destination.or(transferred) {
+            let first = if first == 0 { at } else { first };
+            if first != 0 {
+                row.report.first = row.at.min(first);
+            }
+            row.report.confirmations = successes.max(1).saturating_add(1);
+            row.report.level = level.max(3);
+        }
         self.rows.insert(0, row);
-        // Новая цель не может оставить старую коробку без привязок.
-        if moved {
+        if transferred.is_some() || stale_direct {
             self.discard_empty_boxes(None);
         }
+    }
+
+    // update_direct_clear_bindings из r2o-controller. Windows дополнительно
+    // проверяет адрес, порт, интерфейс, версию обработчика и полноту запроса.
+    // Повторный ответ раньше минуты не считается независимым.
+    pub(crate) fn update_direct_clear_bindings(
+        &mut self,
+        target: &Target,
+        wall: u64,
+        mono: std::time::Instant,
+    ) -> bool {
+        const RECHECK_GAP: std::time::Duration = std::time::Duration::from_secs(60);
+        if target.transport != 6
+            || !matches!(target.shape, SHAPE_MODERN | SHAPE_LEGACY | SHAPE_ECH_TCP)
+        {
+            return false;
+        }
+        let mut removed = false;
+        let mut changed = false;
+        let owners = &mut self.boxes;
+        self.rows.retain_mut(|row| {
+            if &row.target != target || row.recipe == Recipe::Direct {
+                return true;
+            }
+            let marked = row.report.recheck_since.is_some();
+            if marked
+                && row
+                    .report
+                    .recheck_mono
+                    .is_some_and(|start| mono.saturating_duration_since(start) < RECHECK_GAP)
+            {
+                return true;
+            }
+            if let Some(owner) = owners.iter_mut().find(|owner| owner.owns(row)) {
+                owner.updated = wall.max(1);
+            }
+            changed = true;
+            if marked {
+                removed = true;
+                return false;
+            }
+            row.report.mark_recheck(wall, mono);
+            true
+        });
+        if removed {
+            self.discard_empty_boxes(Some(wall));
+        }
+        changed
     }
 }
 pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec<Recipe> {

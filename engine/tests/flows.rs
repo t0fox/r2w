@@ -1221,9 +1221,12 @@ fn experience_survives_reload_without_promoting_other_paths() {
             .exact(&first.target, now())
             .is_none()
     );
+    // Окончание штрафа снова разрешает пробу. Оно само по себе
+    // не переподтверждает утраченную привязку.
+    assert!(!restored.config.catalog.experience[0].suspended(now() + 601));
     assert_eq!(
         restored.config.catalog.exact(&first.target, now() + 601),
-        Some(first.recipe)
+        None
     );
     restored.process(&request, true, 1, &mut sink);
     assert_ne!(restored.activity()[0].recipe, first.recipe);
@@ -1566,14 +1569,16 @@ fn repeated_hello_and_silence_survive_reload_as_one_fingerprint() {
         assert!(owner.owns(&restored.rows[0]));
         assert_eq!(restored.rows[0].report.plan_id.len(), 32);
         e.config.catalog = restored;
+        let previous = e.config.catalog.rows[0].recipe;
         e.process(&request, true, 1, &mut sink);
         e.tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
         assert!(e.config.catalog.rows[0].report.recheck_since.is_some());
         e.process(&request, true, 1, &mut sink);
         e.process(&response, false, 1, &mut sink);
+        assert_ne!(e.config.catalog.rows[0].recipe, previous);
         assert!(e.config.catalog.rows[0].report.recheck_since.is_none());
         assert_eq!(e.config.catalog.boxes.len(), 1);
-        assert_eq!(e.config.catalog.boxes[0].fingerprint.signals[0].seen, 2);
+        assert_eq!(e.config.catalog.boxes[0].fingerprint.signals[0].seen, 1);
         e.clear();
         assert!(e.config.catalog.boxes.is_empty());
     }

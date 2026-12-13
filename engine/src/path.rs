@@ -281,16 +281,12 @@ impl Engine {
             if f.repeated && !f.received_payload {
                 entry.fingerprint.observe(BoxSignal::Repeat, None);
             }
+            let catalog = &mut self.config.catalog;
             if f.warm
-                && let Some(row) = self
-                    .config
-                    .catalog
-                    .rows
-                    .iter_mut()
-                    .find(|b| b.target == f.target && b.recipe == f.recipe)
-                && row.report.recheck_since.is_none()
+                && let Some(i) = catalog.program_owner(&f.target, f.recipe)
+                && catalog.rows[i].report.recheck_since.is_none()
             {
-                row.report.recheck_since = Some(now().max(1));
+                catalog.rows[i].report.mark_recheck(now(), at);
                 self.catalog_revision += 1;
                 self.dirty = true;
             }
@@ -444,12 +440,9 @@ impl Engine {
         // Сам снимок содержит все ответы, в том числе при немедленном выходе.
         let counters_only = f.warm
             && fingerprint.signals.is_empty()
-            && !self
-                .config
-                .catalog
-                .rows
-                .iter()
-                .any(|b| b.target == f.target && b.report.recheck_since.is_some())
+            && !self.config.catalog.rows.iter().any(|b| {
+                b.target == f.target && b.recipe == f.recipe && b.report.recheck_since.is_some()
+            })
             && self.config.catalog.experience.iter().any(|entry| {
                 entry.target == f.target
                     && entry.recipe == f.recipe

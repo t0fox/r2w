@@ -21,6 +21,8 @@ pub struct Entry {
     // Номер исполнения уникален только в текущем процессе.
     #[serde(skip)]
     rejected_by: u64,
+    #[serde(skip)]
+    rejected_box: String,
     pub application: bool,
     #[serde(default)]
     cost_fraction: u8,
@@ -36,6 +38,7 @@ impl Entry {
     fn clear_rejection(&mut self) {
         self.rejected_at = 0;
         self.rejected_by = 0;
+        self.rejected_box.clear();
     }
     fn valid(&self, now: u64) -> bool {
         self.recipe.compatible(&self.target) && self.successes > 0 && fresh(self.success_at, now)
@@ -154,6 +157,7 @@ impl Catalog {
                 average_probes: 0,
                 rejected_at: 0,
                 rejected_by: 0,
+                rejected_box: String::new(),
                 application: false,
                 cost_fraction: 0,
             }
@@ -181,15 +185,14 @@ impl Catalog {
         };
         self.experience[index].clear_rejection();
         self.limit_strikes(at, STRIKE_CAPACITY - 1);
+        let owner = self.program_owner(t, recipe);
         let entry = &mut self.experience[index];
         entry.rejected_at = at;
         entry.rejected_by = id;
-        if let Some(b) = self
-            .rows
-            .iter_mut()
-            .find(|b| &b.target == t && b.recipe == recipe)
-        {
-            b.report.recheck_since.get_or_insert(at.max(1));
+        if let Some(i) = owner {
+            let b = &mut self.rows[i];
+            entry.rejected_box.clone_from(&b.report.box_id);
+            b.report.mark_recheck(at, std::time::Instant::now());
         }
         true
     }
@@ -201,14 +204,14 @@ impl Catalog {
         else {
             return false;
         };
-        entry.clear_rejection();
         if let Some(b) = self
             .rows
             .iter_mut()
-            .find(|b| &b.target == t && b.recipe == recipe)
+            .find(|b| &b.target == t && b.recipe == recipe && b.report.box_id == entry.rejected_box)
         {
-            b.report.recheck_since = None;
+            b.report.clear_recheck();
         }
+        entry.clear_rejection();
         true
     }
     pub(crate) fn paused(&self, t: &Target, recipe: Recipe, at: u64) -> bool {

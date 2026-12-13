@@ -384,6 +384,110 @@ impl DomainState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GroupException {
+    Direct,
+    Rejected,
+    Failed,
+}
+
+impl DomainGroup {
+    fn same_scope(&self, owner: &crate::boxes::BoxRecord) -> bool {
+        let scope = &self.key.scope;
+        owner.network == scope.network
+            && owner.interface == scope.interface
+            && owner.backend == scope.backend
+    }
+
+    pub fn owns_plan(&self, owner: &crate::boxes::BoxRecord) -> bool {
+        self.same_scope(owner)
+            && owner
+                .plans
+                .iter()
+                .any(|p| p.id == self.plan_id && p.transport() == self.key.transport)
+    }
+
+    fn contains(&self, observation: &DomainObservation) -> bool {
+        let name = &observation.name;
+        observation.key.fits(&self.key)
+            && (name == &self.suffix
+                || name
+                    .strip_suffix(&self.suffix)
+                    .is_some_and(|prefix| prefix.ends_with('.')))
+    }
+
+    // Условия из live.rs R2O. Вес клиентского наблюдения не равен числу имён.
+    pub fn evidence(&self, observation: &DomainObservation) -> bool {
+        observation.evidence & groups::BLOCKED != 0
+            && observation.evidence & (groups::DIRECT_CLEAR | groups::PLAN_FAILED) == 0
+            && observation.name != self.suffix
+            && observation.plan_id == self.plan_id
+            && self.contains(observation)
+    }
+
+    pub fn exception(
+        &self,
+        o: &DomainObservation,
+        bindings: &[crate::Binding],
+    ) -> Option<GroupException> {
+        if !self.contains(o) {
+            return None;
+        }
+        if o.evidence & groups::DIRECT_CLEAR != 0 {
+            return Some(GroupException::Direct);
+        }
+        if o.evidence & groups::OPERATOR_REJECT != 0 {
+            return Some(GroupException::Rejected);
+        }
+        if o.evidence & groups::PLAN_FAILED != 0
+            && !bindings.iter().any(|b| {
+                b.target.host == o.name
+                    && !b.report.provisional()
+                    && b.report.recheck_since.is_none()
+                    && GroupKey::from_target(&b.target).is_some_and(|key| key.fits(&o.key))
+            })
+        {
+            return Some(GroupException::Failed);
+        }
+        None
+    }
+}
+
+impl DomainState {
+    // Движок и панель одинаково разрешают ссылки на планы и конфликты вариантов.
+    pub fn group_program(
+        &self,
+        group: &DomainGroup,
+        boxes: &[crate::boxes::BoxRecord],
+    ) -> Option<Recipe> {
+        if self.disabled
+            || self.groups.iter().any(|other| {
+                other.plan_id != group.plan_id
+                    && other.suffix == group.suffix
+                    && other.key.scope == group.key.scope
+                    && other.key.transport == group.key.transport
+                    && other.key.family == group.key.family
+                    && other.key.shape == group.key.shape
+            })
+        {
+            return None;
+        }
+        let mut recipe = None;
+        for plan in boxes
+            .iter()
+            .filter(|b| group.same_scope(b))
+            .flat_map(|b| &b.plans)
+            .filter(|p| p.id == group.plan_id && p.transport() == group.key.transport)
+        {
+            if recipe.is_some_and(|r| r != plan.recipe) || plan.recipe.text().is_none() {
+                return None;
+            }
+            recipe = Some(plan.recipe);
+        }
+        recipe
+    }
+}
+
 impl Catalog {
     // Старый поиск по родственным именам не должен возвращать план,
     // который исключило наблюдение для этой же цели и области сети.
@@ -425,33 +529,8 @@ impl Catalog {
         }
         let key = GroupKey::from_target(t)?;
         let group = state.match_domain(&t.host, &key)?;
-        if state.groups.iter().any(|other| {
-            other.plan_id != group.plan_id
-                && other.suffix == group.suffix
-                && other.key.scope == group.key.scope
-                && other.key.transport == group.key.transport
-                && other.key.family == group.key.family
-                && other.key.shape == group.key.shape
-        }) {
-            return None;
-        }
-        let mut recipe = None;
-        for plan in self
-            .boxes
-            .iter()
-            .filter(|b| b.in_scope(t))
-            .flat_map(|b| &b.plans)
-            .filter(|p| p.id == group.plan_id && p.transport() == t.transport)
-        {
-            if recipe.is_some_and(|r| r != plan.recipe)
-                || plan.recipe.text().is_none()
-                || !plan.recipe.compatible(t)
-                || self.paused(t, plan.recipe, at)
-            {
-                return None;
-            }
-            recipe = Some(plan.recipe);
-        }
-        recipe.map(|r| (r, group.plan_id.as_str()))
+        let recipe = state.group_program(group, &self.boxes)?;
+        (recipe.compatible(t) && !self.paused(t, recipe, at))
+            .then_some((recipe, group.plan_id.as_str()))
     }
 }

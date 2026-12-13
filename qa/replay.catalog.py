@@ -1,5 +1,6 @@
 """Сборка эталона объединения планов из закреплённой ревизии для тестов."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -62,3 +63,62 @@ original = [
 with (tests / "groups_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
     out.write((root / "qa/replay.groups.rs").read_text(encoding="utf-8"))
     out.write("\n".join(original))
+
+# Проверяем изменение коробок на последовательностях уже разобранных
+# событий. Фрагменты выбора, переноса, записи и перепроверки взяты из Git.
+# Входы — правильные имена и программы для TLS без пользовательских исключений.
+# Работа с файлами, генератор программ и обращения к сети здесь не нужны.
+
+def record(text, name):
+    item = section(text, "pub struct " + name + " {", "\n}") + "\n}"
+    # В памяти эталон хранит исходные числа, формат дат проверяется отдельно.
+    return "#[derive(Default, Debug)]\n" + re.sub(r"#\[serde\(.*?\)\]", "", item, flags=re.S)
+
+
+selection = section(discovery, "    let compatible_boxes: Vec<usize>", "    let compiled = crate::plan_text::compile_plan(&plan_text)?;")
+save = section(discovery[discovery.index("    let compatible_boxes: Vec<usize>"):],
+               "    let box_index = if let Some(index) = catalog", "    if learn_group &&")
+signature = section(discovery, "fn add_measured_binding_with_fingerprint_in_box_learn(", "    if excluded_endpoint(&target.endpoint)")
+signature = signature.replace("fn add_measured_binding_with_fingerprint_in_box_learn(", "pub fn save(")
+binding_reference = [
+    "#[allow(dead_code)] mod reference {",
+    "use std::net::IpAddr;",
+    "use r2o_core::control::*;",
+    "mod catalog {",
+    "pub use crate::boxes::Fingerprint;",
+    section(catalog, "pub(crate) const VOLUME_SLACK:", ";") + ";",
+    "#[derive(Default)] pub struct Catalog { pub boxes: Vec<BoxRecord> }",
+    *(record(catalog, name) for name in ("BoxRecord", "Plan", "Binding")),
+    section(catalog, "pub fn binding_shape_fits(", "\n}") + "\n}",
+    "}",
+    "pub use catalog::*;",
+    "mod tcp_order { use r2o_core::control::{self, *};",
+    section(source("tcp_order"), "pub fn valid_shape(", "\n}") + "\n}\n}",
+    "fn excluded_endpoint(_: &str) -> bool { false }",
+    record(discovery, "DiscoveryTarget"),
+    record(discovery, "DirectClearBindingUpdate"),
+    section(discovery, "impl DiscoveryTarget {", "    /// Временный TCP-опыт"),
+    section(discovery, "    pub const fn tcp_profile(&self)", "\n    }") + "\n    }\n}",
+    section(discovery, "fn volume_bucket(", "impl RankedOwnPlan {"),
+    section(discovery, "pub fn own_first_bound_plan_id(", "struct RankedOwnPlan {"),
+    section(discovery, "pub(crate) fn r2o_clear_binding_matches(", "/// Сохранить измеренный план и соответствующую точную привязку имени."),
+    section(discovery, "pub const R2O_INPUT_CLIENT:", "fn add_measured_binding_with_fingerprint_in_box_learn("),
+    section(discovery, "const ZERO_ID_DIRECTIVE:", "const HEX_DIGITS:"),
+    section(discovery, "pub(crate) fn stable_plan_id(", "\n#[cfg(test)]"),
+    signature,
+    "    assert!(!learn_group && target.host.ends_with(\".example.org\"));",
+    "    let address_target = false;",
+    "    let endpoint: std::net::SocketAddr = target.endpoint.parse().unwrap();",
+    "    let canonical_text = canonical_plan_text(source_text)?;",
+    selection,
+    "    r2o_core::plan_text::compile_plan(&plan_text).unwrap();",
+    save, "    Ok(plan_id)\n}",
+    "}",
+]
+module = "\n".join(binding_reference).replace("crate::catalog::", "catalog::")
+module = module.replace("crate::tcp_order::", "tcp_order::")
+with (tests.parent / "src/bindings_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
+    out.write((root / "qa/replay.bindings.rs").read_text(encoding="utf-8"))
+    out.write(module)
+with (tests.parent / "src/lib.rs").open("a", encoding="utf-8", newline="\n") as out:
+    out.write("\n#[cfg(test)] mod bindings_replay;\n")

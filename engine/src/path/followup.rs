@@ -152,16 +152,15 @@ impl Engine {
                 }
                 // Выполнено прямое рукопожатие TLS на том же интерфейсе.
                 // Для группы это исключение, точная привязка здесь не создаётся.
-                if self
-                    .config
-                    .catalog
-                    .domain_state
-                    .direct_clear(&c.target, now())
-                {
+                let wall = now();
+                let mono = Instant::now();
+                let catalog = &mut self.config.catalog;
+                let changed = catalog.update_direct_clear_bindings(&c.target, wall, mono);
+                if catalog.domain_state.direct_clear(&c.target, wall) || changed {
                     self.catalog_revision += 1;
                     self.dirty = true;
                 }
-                self.checks.direct.insert(c.target, Instant::now());
+                self.checks.direct.insert(c.target, mono);
             }
             Some(false) => self.stats.probe_fail += 1,
             None => self.stats.probe_unknown += 1,
