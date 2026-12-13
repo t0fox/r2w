@@ -10,7 +10,7 @@ R2W означает Rust to Windows. Общая схема выпуска пе�
 
 ## Тестовые сборки
 
-[Изменения 0.1.30](release-0.1.30.md) · [Проверка 0.1.30](validation.md) · [Сборка 30](https://github.com/t0fox/r2w/actions/runs/49035348723). Прямые ссылки этого выпуска содержат тег `v0.1.30-preview.1`. [Последняя версия на GitHub](https://github.com/t0fox/r2w/releases/latest) отображается в разделе Releases репозитория.
+[Изменения 0.1.31](release-0.1.31.md) · [Проверка 0.1.31](validation.md) · [Сборка 31](https://github.com/t0fox/r2w/actions/runs/49042249904). Прямые ссылки этого выпуска содержат тег `v0.1.31-preview.1`. [Последняя версия на GitHub](https://github.com/t0fox/r2w/releases/latest) отображается в разделе Releases репозитория.
 
 На [сайте](https://t0fox.github.io/r2w/) кнопка скачивает переносной R2W.exe прямо с GitHub Pages. Запасная ссылка «Через GitHub» ведёт на тот же файл в конкретном выпуске. В разделе «О выпуске» доступны контрольная сумма, исходники и подпись. Ссылка в HTML работает при отключённом JavaScript.
 
