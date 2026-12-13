@@ -1,6 +1,7 @@
 //! Изолированный проход по представлениям. Не открывает канал управления движком.
 use super::*;
 use slint::Model;
+mod refresh;
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(args.get(1).ok_or("Нет папки результатов")?);
     std::fs::create_dir_all(&dir)?;
@@ -25,6 +26,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     });
     if args.get(3).is_some_and(|s| s == "scroll") {
         return scroll(v, args.get(4).ok_or("Нет страницы")?.parse()?);
+    }
+    if args.get(3).is_some_and(|s| s == "refresh") {
+        return refresh::run(v, rx, dir, snapshot);
     }
     // Первый опрос запущен до перехода. После старого ответа нужен
     // ровно один текущий отчёт, даже если диагностику открывали дважды.

@@ -127,10 +127,14 @@ jobs:
           sparse-checkout: crates/r2o-panel/assets/panel.js
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Проверить Slint, сравнить семейства с R2O и проверить автономный запуск
+      - name: Проверить Slint, обновление каталога, семейства R2O и автономный запуск
         run: |
           python -X utf8 qa/panel.py build/portable/R2W.exe --session --upstream upstream
           if ($LASTEXITCODE) {throw 'Ошибка проверки Slint'}
+          $refresh = Get-Content -LiteralPath build/catalog-refresh.json -Raw | ConvertFrom-Json
+          if ($refresh.sha256 -ne (Get-FileHash -LiteralPath build/portable/R2W.exe -Algorithm SHA256).Hash) {
+            throw 'Проверка обновлений каталога выполнена на другом файле'
+          }
           python -X utf8 qa/isolated_panel.py build/portable/R2W.exe
           if ($LASTEXITCODE) {throw 'Ошибка изолированного запуска'}
           ./qa/offline.ps1 -BlockInternet

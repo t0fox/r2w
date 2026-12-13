@@ -128,6 +128,7 @@ fn read_session(dir: &std::path::Path) -> (Snapshot, Snapshot, Snapshot, u128) {
     let elapsed = start.elapsed().as_micros();
     let overview = request_session(p.id(), Command::Overview);
     let monitor = request_session(p.id(), Command::Monitor);
+    let telegram = request_session(p.id(), Command::TelegramMonitor);
     let closing = request_session(p.id(), Command::Stop);
     for _ in 0..100 {
         if p.try_wait().unwrap().is_some() {
@@ -146,7 +147,28 @@ fn read_session(dir: &std::path::Path) -> (Snapshot, Snapshot, Snapshot, u128) {
     assert!(p.wait().unwrap().success());
     assert!(status.running && !status.desired && !status.enabled && !closing.running);
     assert!(status.error.is_empty(), "{}", status.error);
-    (status, overview.unwrap(), monitor.unwrap(), elapsed)
+    let overview = overview.unwrap();
+    let monitor = monitor.unwrap();
+    let telegram = telegram.unwrap();
+    let bytes = |s: &Snapshot| serde_json::to_vec(s).unwrap().len() + 1;
+    for partial in [&overview, &monitor, &telegram] {
+        assert_eq!(partial.catalog_revision, status.catalog_revision);
+        assert_eq!(partial.network, status.network);
+        assert_eq!(partial.network_epoch, status.network_epoch);
+        assert!(partial.catalog.is_empty() && partial.boxes.is_empty());
+        assert!(partial.experience.is_empty() && partial.domain_state.empty());
+        assert!(partial.exclusions.is_none());
+    }
+    if status.catalog.len() == 683 {
+        println!(
+            "Байты IPC, Status {}, Overview {}, Monitor {}, TelegramMonitor {}",
+            bytes(&status),
+            bytes(&overview),
+            bytes(&monitor),
+            bytes(&telegram)
+        );
+    }
+    (status, overview, monitor, elapsed)
 }
 
 mod common {

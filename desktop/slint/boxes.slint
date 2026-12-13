@@ -334,6 +334,7 @@ export component BoxInspector inherits Card {
                     : "Целей по запросу нет"; }
             ListView {
                 y: parent.top + 30px; height: parent.height - self.y - 5px;
+                content-y <=> D.target-scroll;
                 private property <string> q: D.box-query + D.box-protocol + D.plan-filter;
                 changed q => {self.content-y = 0px;}
                 for r in D.target-lines: TargetLine {data: r; width: parent.width;}

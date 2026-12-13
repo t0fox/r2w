@@ -8,7 +8,7 @@ use std::rc::Rc;
 mod boxes;
 mod families;
 mod telegram;
-pub use boxes::{boxes, filter_targets, toggle_covered};
+pub use boxes::{boxes, filter_targets, inspector, toggle_covered};
 pub const TITLES: [&str; 10] = [
     "Обзор",
     "Живые поиски",
@@ -699,6 +699,7 @@ pub struct Indexed {
 #[derive(Default)]
 pub struct Index {
     pub revision: String,
+    network: String,
     pub search: Vec<Indexed>,
     groups: Vec<String>,
     records: BTreeMap<String, usize>,
@@ -787,6 +788,7 @@ impl Index {
         }
         Self {
             revision: s.catalog_revision.clone(),
+            network: s.network.clone(),
             history: s.outcomes.clone(),
             search,
             variants: families::build(s, &groups, &records),
@@ -794,6 +796,11 @@ impl Index {
             groups,
             records,
         }
+    }
+    // На другой сети меняются порядок коробок и доступность семейств,
+    // даже если записи на диске остались прежними.
+    pub fn current(&self, s: &Snapshot) -> bool {
+        self.revision == s.catalog_revision && self.network == s.network
     }
     fn box_matches(&self, s: &Snapshot, number: usize, query: &str) -> bool {
         let key = &self.groups[number];
@@ -1430,7 +1437,7 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
     }
     rows
 }
-pub fn commands(d: &D, s: &Snapshot, index: &Index) {
+pub fn commands(d: &D, s: &Snapshot, index: &Index, keep_choice: bool) {
     let q = d.get_search().trim().to_lowercase();
     let mut items: Vec<_> = TITLES
         .iter()
@@ -1463,12 +1470,19 @@ pub fn commands(d: &D, s: &Snapshot, index: &Index) {
             ));
         }
     }
-    d.set_choice(0);
-    d.set_choice_top(0);
-    d.set_choice_height(
-        items
-            .first()
-            .map_or(0, |r| if r.note.is_empty() { 44 } else { 67 }),
-    );
-    d.set_commands(model(items));
+    let old = d.get_commands();
+    let pos = keep_choice
+        .then(|| old.row_data(d.get_choice() as usize))
+        .flatten()
+        .and_then(|row| items.iter().position(|r| r.id == row.id))
+        .unwrap_or_default();
+    sync(old, items, |m| d.set_commands(m));
+    choose_command(d, pos);
+}
+pub fn choose_command(d: &D, pos: usize) {
+    let height = |r: Item| if r.note.is_empty() { 44 } else { 67 };
+    let rows = d.get_commands();
+    d.set_choice_top(rows.iter().take(pos).map(height).sum());
+    d.set_choice_height(rows.row_data(pos).map_or(0, height));
+    d.set_choice(pos as i32);
 }

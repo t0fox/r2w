@@ -330,7 +330,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
     });
     let mut ids = plans.values().flatten().copied().collect::<Vec<_>>();
     ids.sort_by_key(|&i| Reverse(s.catalog[i].at));
-    let right: Vec<_> = ids
+    let mut right: Vec<_> = ids
         .into_iter()
         .map(|i| {
             let b = &s.catalog[i];
@@ -404,6 +404,20 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             }
         })
         .collect();
+    // При открытии, как в R2O, новые подтверждения идут первыми. Пока
+    // читают подробности или прокрутили таблицу, не переставляем строки
+    // под курсором. Новые цели дописываем в порядке подтверждений.
+    if !d.get_proof_key().is_empty() || d.get_target_scroll() < 0. {
+        let positions: std::collections::HashMap<_, _> = d
+            .get_all_targets()
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id, i))
+            .collect();
+        if !positions.is_empty() {
+            right.sort_by_cached_key(|r| positions.get(&r.id).copied().unwrap_or(usize::MAX));
+        }
+    }
     d.set_has_covered(right.iter().any(|r| !r.family.is_empty()));
     d.set_all_targets(model(right));
     filter_targets(d, index);
@@ -503,12 +517,60 @@ pub fn filter_targets(d: &D, index: &Index) {
     target_lines(d, false);
 }
 
+// При замене модели ListView заново оценивает высоту всех строк по нескольким
+// видимым. Из-за раскрытых подробностей это сдвигает таблицу при каждом
+// подтверждении. Сохраняем модель и передаём Slint изменения по строкам.
+struct TargetList {
+    rows: std::cell::RefCell<ModelRc<Proof>>,
+    notify: slint::ModelNotify,
+}
+
+impl Model for TargetList {
+    type Data = Proof;
+    fn row_count(&self) -> usize {
+        self.rows.borrow().row_count()
+    }
+    fn row_data(&self, index: usize) -> Option<Proof> {
+        self.rows.borrow().row_data(index)
+    }
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &self.notify
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn update_lines(d: &D, rows: ModelRc<Proof>) {
+    let current = d.get_target_lines();
+    let Some(list) = current.as_any().downcast_ref::<TargetList>() else {
+        d.set_target_lines(ModelRc::new(TargetList {
+            rows: std::cell::RefCell::new(rows),
+            notify: Default::default(),
+        }));
+        return;
+    };
+    let next = rows.row_count();
+    let previous = list.rows.replace(rows);
+    let old = previous.row_count();
+    if next > old {
+        list.notify.row_added(old, next - old);
+    } else if next < old {
+        list.notify.row_removed(next, old - next);
+    }
+    for i in 0..old.min(next) {
+        if previous.row_data(i) != list.row_data(i) {
+            list.notify.row_changed(i);
+        }
+    }
+}
+
 // Итоги поиска и ссылки из истории работают с исходными привязками.
 // Строка раскрытия существует только в модели для отрисовки.
 fn target_lines(d: &D, closing: bool) {
     let rows = d.get_targets();
     if !d.get_has_covered() || !d.get_exact_target().is_empty() {
-        d.set_target_lines(rows);
+        update_lines(d, rows);
         return;
     }
     use slint::ModelExt;
@@ -532,7 +594,7 @@ fn target_lines(d: &D, closing: bool) {
         }
     }
     if covered.is_empty() {
-        d.set_target_lines(rows);
+        update_lines(d, rows);
         return;
     }
     let lead = if plain.is_empty() { "" } else { "Ещё " };
@@ -547,12 +609,13 @@ fn target_lines(d: &D, closing: bool) {
         plain.extend(covered);
     }
     // Храним только порядок строк. Вторая копия полной таблицы не нужна.
-    d.set_target_lines(ModelRc::new(VecModel::from(plain).map(
-        move |pos| match pos {
+    update_lines(
+        d,
+        ModelRc::new(VecModel::from(plain).map(move |pos| match pos {
             Some(i) => rows.row_data(i).unwrap_or_default(),
             None => divider.clone(),
-        },
-    )));
+        })),
+    );
 }
 
 pub fn toggle_covered(d: &D) {
@@ -769,6 +832,30 @@ fn zone(
         bindings(rows, s, index, &entries, 2);
     }
 }
+// Пока открыта одна коробка, не строим заново скрытые карточки, историю
+// и список семейств. После возврата общий список получит свежий снимок.
+pub fn inspector(d: &D, s: &Snapshot, index: &Index) -> bool {
+    let key = d.get_inspector();
+    let Some(number) = index.groups.iter().position(|k| k == key.as_str()) else {
+        return false;
+    };
+    let mut plans = Plans::new();
+    if let Some(&i) = index.records.get(key.as_str()) {
+        for p in &s.boxes[i].plans {
+            plans.entry(&p.id).or_default();
+        }
+    }
+    for (i, entry) in index.search.iter().enumerate() {
+        if entry.group == key.as_str() {
+            plans.entry(&entry.plan_id).or_default().push(i);
+        }
+    }
+    let now = now();
+    d.set_box_info(describe(s, index, &key, number + 1, &plans, now));
+    details(d, s, index, &plans, now);
+    true
+}
+
 pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec<Item> {
     let query = d.get_query().trim().to_lowercase();
     let protocol = d.get_protocol();
@@ -791,7 +878,6 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 .split_once('/')
                 .is_some_and(|(s, _)| s == scope.as_str())
     };
-    let focus = d.get_inspector();
     let filtered = !query.is_empty() || protocol != PROTOCOLS[0] || network;
     let mut matched = BTreeSet::new();
     for (number, key) in index.groups.iter().enumerate() {
@@ -809,7 +895,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         }
         // План остаётся в исходной коробке и после переноса последней цели.
         // Пустой список привязок не должен создавать фиктивную строку в таблице.
-        if filtered && (tab == 0 || tab == 2 || key == focus.as_str()) {
+        if filtered && (tab == 0 || tab == 2) {
             let all = complete.entry(key).or_default();
             for plan in &owner.plans {
                 all.entry(&plan.id).or_default();
@@ -833,7 +919,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
     for (i, (b, item)) in s.catalog.iter().zip(&index.search).enumerate() {
         // Фильтры меняют список найденных целей. В шапке коробки и у планов
         // сохраняются общие числа, как в renderBoxes панели R2O.
-        if filtered && (tab == 0 || tab == 2 || item.group == focus.as_str()) {
+        if filtered && (tab == 0 || tab == 2) {
             complete
                 .entry(&item.group)
                 .or_default()
@@ -898,30 +984,6 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         }
     }
     let groups = if filtered { &complete } else { &boxes };
-    if !focus.is_empty() {
-        if let Some(plans) = groups.get(focus.as_str()) {
-            let number = index
-                .groups
-                .iter()
-                .position(|key| key == focus.as_str())
-                .unwrap_or_default()
-                + 1;
-            d.set_box_info(describe(s, index, &focus, number, plans, now));
-            details(d, s, index, plans, now);
-        } else {
-            d.set_inspector("".into());
-            d.set_proof_key("".into());
-            d.set_exact_target("".into());
-            d.set_plan_key("".into());
-            d.set_plan_filter("".into());
-            d.set_targets(Default::default());
-            d.set_all_targets(Default::default());
-            d.set_target_lines(Default::default());
-            d.set_has_covered(false);
-            d.set_covered_open(false);
-            d.set_plans(Default::default());
-        }
-    }
     if tab == 0 || tab == 2 {
         rows.push(head("Коробки", boxes.len()));
         if boxes.is_empty() {

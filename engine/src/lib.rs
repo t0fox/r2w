@@ -364,7 +364,7 @@ pub struct Execution {
 }
 
 /// Ограниченный локальный снимок Discovery. В Config не сохраняется.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<Execution>,

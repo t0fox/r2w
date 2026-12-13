@@ -163,15 +163,26 @@ impl View {
         self.waiting = true;
         let _ = self.tx.send(Job::Query(op));
     }
-    fn query(&self) -> Command {
+    // Сводка, ссылки живых поисков, каталог и общий поиск используют индекс.
+    // Другим страницам достаточно краткого ответа до перехода к этим данным.
+    fn needs_catalog(&self) -> bool {
         let d = self.ui.global::<D>();
-        if !self.ready
-            || (d.get_page() != 2 && self.snapshot.catalog_revision != self.index.revision)
-        {
+        !self.minimized && (d.get_page() <= 2 || d.get_palette())
+    }
+    fn shows_history(&self) -> bool {
+        let d = self.ui.global::<D>();
+        d.get_page() == 2 && d.get_filter() == 5 && d.get_inspector().is_empty()
+    }
+    pub(super) fn query(&self) -> Command {
+        let d = self.ui.global::<D>();
+        if !self.ready || self.needs_catalog() && !self.index.current(&self.snapshot) {
             Command::Status
         } else if d.get_page() == 3 && self.snapshot.telegram_activity.supports_monitor {
             Command::TelegramMonitor
-        } else if matches!(d.get_page(), 3 | 7 | 8) || d.get_page() == 1 && !d.get_frozen() {
+        } else if matches!(d.get_page(), 3 | 7 | 8)
+            || d.get_page() == 1 && !d.get_frozen()
+            || self.shows_history()
+        {
             Command::Monitor
         } else {
             Command::Overview
@@ -226,14 +237,14 @@ impl View {
             || snapshot.network != prev.network
             || snapshot.enabled != prev.enabled;
         let full = index.is_some();
-        let same_revision =
-            snapshot.catalog_revision == self.index.revision && snapshot.network == prev.network;
+        let stale = !full && !self.index.current(&snapshot);
+        let history_changed = op == Command::Monitor && self.index.history != snapshot.outcomes;
         if let Some(i) = index {
             self.index = i
         } else {
-            if op == Command::Monitor {
+            if history_changed {
                 self.index.history.clone_from(&snapshot.outcomes);
-            } else if changed {
+            } else if changed && op != Command::Monitor {
                 self.index.history.clear();
             }
             snapshot.exclusions = prev.exclusions.take();
@@ -265,14 +276,21 @@ impl View {
                 self.save("history.json", &self.resources.history)
             }
         }
-        let browsing = d.get_page() == 2 && !changed;
-        d.set_dirty(!full && !same_revision && browsing);
-        if !full && (browsing || same_revision && matches!(d.get_page(), 2 | 6 | 9)) {
+        let page = d.get_page();
+        d.set_dirty(stale && page == 2);
+        if full && d.get_palette() {
+            screen::commands(&d, &self.snapshot, &self.index, true);
+        }
+        // Последние замеры меняются независимо от ревизии каталога.
+        // При смене ревизии заменяем таблицу только вместе с её индексом.
+        let keep_catalog =
+            page == 2 && (stale || !changed && !(history_changed && self.shows_history()));
+        if !full && (keep_catalog || !changed && matches!(page, 6 | 9)) {
             screen::top(&d, &self.snapshot, true, self.pending > 0);
         } else {
             self.render()
         }
-        if !full && !same_revision && !browsing {
+        if stale && self.needs_catalog() {
             self.request(Command::Status)
         } else if self.refresh_diagnostics {
             self.request(self.query())
@@ -312,6 +330,12 @@ impl View {
         let s = &self.snapshot;
         let page = d.get_page();
         screen::top(&d, s, self.ready, self.pending > 0);
+        if page == 2 && !d.get_inspector().is_empty() {
+            if screen::inspector(&d, s, &self.index) {
+                return;
+            }
+            self.close_box();
+        }
         if page == 0 || page == 2 {
             self.index.summary(&d)
         }
@@ -483,7 +507,10 @@ impl View {
         self.ui.global::<D>().set_frozen(false)
     }
     pub fn commands(&mut self) {
-        screen::commands(&self.ui.global::<D>(), &self.snapshot, &self.index)
+        screen::commands(&self.ui.global::<D>(), &self.snapshot, &self.index, false);
+        if self.ready && !self.index.current(&self.snapshot) {
+            self.request(Command::Status);
+        }
     }
     pub fn dismiss(&mut self) {
         let d = self.ui.global::<D>();
@@ -522,8 +549,13 @@ impl View {
         );
         screen::filter_targets(&d, &self.index);
     }
+    fn back_to_catalog(&mut self) {
+        self.close_box();
+        self.render();
+    }
     fn close_box(&self) {
         let d = self.ui.global::<D>();
+        d.set_target_scroll(0.);
         d.set_inspector("".into());
         d.set_box_query("".into());
         d.set_box_protocol("".into());
@@ -546,7 +578,7 @@ impl View {
                     && d.get_dialog().is_empty()
                     && !d.get_inspector().is_empty() =>
             {
-                self.close_box()
+                self.back_to_catalog()
             }
             KeyCode::Escape => self.dismiss(),
             KeyCode::KeyK if ctrl && d.get_dialog().is_empty() => self.action("palette"),
@@ -555,11 +587,7 @@ impl View {
                 if n > 0 {
                     let choice = (d.get_choice() + if key == KeyCode::ArrowDown { 1 } else { -1 })
                         .rem_euclid(n);
-                    let height = |r: Item| if r.note.is_empty() { 44 } else { 67 };
-                    let rows = d.get_commands();
-                    d.set_choice_top(rows.iter().take(choice as usize).map(height).sum());
-                    d.set_choice_height(rows.row_data(choice as usize).map_or(0, height));
-                    d.set_choice(choice)
+                    screen::choose_command(&d, choice as usize);
                 }
             }
             KeyCode::Slash
@@ -701,7 +729,7 @@ impl View {
             }
             "exclude" => {
                 if d.get_exclusions_dirty() {
-                    self.close_box();
+                    self.back_to_catalog();
                     let d = self.ui.global::<D>();
                     d.set_exclusions_open(true);
                     self.exclusion_message(
@@ -768,7 +796,7 @@ impl View {
             "exclusions" | "exclusions-save" | "exclusions-reload" | "exclude" => {
                 self.edit_exclusions(cmd, arg)
             }
-            "back" => self.close_box(),
+            "back" => self.back_to_catalog(),
             "origin" => {
                 let Some((key, id)) = arg.split_once(':') else {
                     return;

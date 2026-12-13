@@ -265,6 +265,25 @@ target = json.loads((base / "layout-14/catalog.json").read_text(encoding="utf-8"
 assert target["targets"] == 683 and target["first"] == "node0.example0.org", target
 assert target["rechecking"] and target["evidence"] == "сервер ответил" and target["wins"] == "1", target
 assert layout["rechecks"] == 25 and layout["addresses"] == 2, layout
+
+# Имитация ответов службы проходит через настоящую очередь и окно Slint.
+# Высота строки меняется при снятии перепроверки. Сравниваем верхнюю границу
+# выделения на кадрах до и после обновления, а не оценочную высоту списка.
+refresh_dir = base / "refresh"
+subprocess.run([exe, "--ui-test", refresh_dir, base / "layout-14.json", "refresh"],
+               cwd=base, timeout=60, check=True)
+refresh = json.loads((refresh_dir / "refresh.json").read_bytes())
+top, after = refresh.pop("highlight")
+assert top is not None and after is not None and top > 0 and abs(after - top) <= 1, (top, after)
+assert refresh == dict(initial=["overview"], refresh=["overview", "status"], repeat=["overview"],
+                       shown=["872", 674, False, True, False], held=True, reopened=True,
+                       history=["monitor"], recent=True, hidden=[0]*7, restored=["status"],
+                       edit=["overview", "status"], draft=True, changed=["monitor"],
+                       returned=["status"], palette=["status"], kept=True, position=3,
+                       away=["overview", "monitor"], back=["monitor", "status"]), refresh
+refresh.update(highlight=[top, after], sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
+(root / "build/catalog-refresh.json").write_text(json.dumps(refresh, indent=2)+"\n", encoding="utf-8")
+print("Обновление каталога, положение строки", top, after, "полные запросы на других страницах", refresh["hidden"])
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
 # Цели семейства остаются привязками своей коробки. Отдельно проверяем
