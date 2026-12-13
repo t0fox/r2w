@@ -86,7 +86,7 @@ for size in ("normal", "small", "large"):
     runs.append([size,records[0]["width"],records[0]["height"]])
 assert len(set(x[1] for x in runs))==3, runs
 
-# Проверяем верхнюю границу каталога Windows и отсутствие выдуманных счётчиков.
+# Проверяем смешанный каталог на прежней границе в 512 целей и отсутствие выдуманных счётчиков.
 def mixed_binding(i):
     shape, transport, recipe = [
         (3, 17, "QuicSplit"), (5, 17, "VoiceBinding"), (7, 6, "Direct"), (1, 6, "Middle"),
@@ -146,25 +146,56 @@ assert json.loads((shots / "catalog.json").read_text(encoding="utf-8"))["wins"] 
 assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distribution"] == [
     ["box-00000001", 1, 2], ["box-00000002", 0, 1]]
 assert (shots / "stored-plan.png").stat().st_size > 5000
-# В одной общей коробке больше целей, чем в прежнем лимите всего каталога.
-large_rows = []
-for i in range(683):
-    row = binding(i)
+
+
+def large_box(name, rows, expected_plans, **extra):
+    fixture = base / f"{name}.json"
+    state = dict(snapshot, catalog=rows, experience=[], **extra)
+    fixture.write_text(json.dumps(state), encoding="utf-8")
+    shots = base / name
+    subprocess.run([exe, "--ui-test", shots, fixture, "default"], cwd=base, timeout=60, check=True)
+    report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
+    filters = json.loads((shots / "filters.json").read_text(encoding="utf-8"))
+    assert report[2]["summary"][1:] == ["1", str(expected_plans), "683"], report[2]
+    assert filters["distribution"] == [["box-без-приметы", 683, expected_plans]], filters
+    assert filters["matched"] == filters["total"] == 683, filters
+    assert filters["new"] + filters["old"] == 682 and filters["removed"], filters
+    assert (shots / "box-folded.png").stat().st_size > 5000
+    return filters
+
+
+# Сначала восстанавливаем коробку из старого снимка без записей планов.
+large_rows = [binding(i) for i in range(683)]
+for row in large_rows:
     row["target"].update(network="ethernet", shape=1)
-    large_rows.append(row)
-large = base / "large-box.json"
-large.write_text(json.dumps(dict(snapshot, catalog=large_rows, experience=[])), encoding="utf-8")
-shots = base / "large-box"
-subprocess.run([exe, "--ui-test", shots, large, "default"], cwd=base, timeout=60, check=True)
-large_report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
-large_filters = json.loads((shots / "filters.json").read_text(encoding="utf-8"))
-assert large_report[2]["summary"][1:] == ["1", "3", "683"], large_report[2]
-assert large_filters["distribution"] == [["box-без-приметы", 683, 3]], large_filters
-assert large_filters["new"] + large_filters["old"] == 682 and large_filters["removed"], large_filters
-assert (shots / "box-folded.png").stat().st_size > 5000
+large_filters = large_box("large-box", large_rows, 3)
+
+# Затем передаём готовую коробку, как на снимке пользователя. Здесь проверяется
+# отображение разных идентификаторов, один рецепт встречается несколько раз.
+programs = {}
+for i, row in enumerate(large_rows):
+    n = i % 14
+    plan_id = f"{n+1:032x}"
+    recipe = ("Header", "Middle", "Reverse", "Direct")[n % 4]
+    shape = (1, 2, 6)[n % 3]
+    wins = i % 7 + 1
+    row["target"]["shape"] = shape
+    row["recipe"] = recipe
+    row["report"] = dict(box_id="box-без-приметы", plan_id=plan_id, first=row["at"], confirmations=wins)
+    if i < 25:
+        row["report"]["recheck_since"] = now - 1
+    if plan_id not in programs:
+        programs[plan_id] = dict(id=plan_id, recipe=recipe, shape=shape, added=now-78000, successes=0)
+    programs[plan_id]["successes"] += wins
+layout_box = dict(id="box-без-приметы", network="ethernet", interface=7, backend=1,
+                  created=now-78000, updated=now, plans=list(programs.values()))
+layout = large_box("layout-14", large_rows, 14, boxes=[layout_box])
+target = json.loads((base / "layout-14/catalog.json").read_text(encoding="utf-8"))
+assert target["targets"] == 683 and target["first"] == "node0.example0.org", target
+assert target["evidence"] == "перепроверяется" and target["wins"] == "1", target
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,synthetic_layout_14_ids=dict(rechecking=25,result=layout),maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
 if "--scroll" in sys.argv[2:]:
