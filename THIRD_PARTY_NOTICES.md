@@ -28,6 +28,9 @@ https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD
 - r2o-core, protocol parsers, plan compiler, executor, wire helpers, test inputs
   and panel assets, AGPL-3.0-only. The earlier MIT notice and Necronicle MIT
   notice for adapted traffic components accompany the distribution.
+- The TLS follow-up scheduler adapts R2oDiscoveryQueue and R2oAdaptiveLimit
+  from crates/r2o-controller/src/{main,r2o_resource_limit}.rs at R2O revision
+  8c91218308303ba90f3b69a96021c8da7df44b93 under AGPL-3.0-only.
 - Client verification and scoped Discovery adapt r2o-datapath/src/client_tls.rs
   and r2o-controller/src/{discovery,discovery/outcomes,catalog}. The desktop
   implementation has its own file format and subset of operations.

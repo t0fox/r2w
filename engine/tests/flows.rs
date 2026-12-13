@@ -9,50 +9,8 @@ impl PacketIo for Capture {
         Ok(())
     }
 }
-fn frame(v6: bool, out: bool, port: u16, udp: bool, data: &[u8]) -> Vec<u8> {
-    let l = if v6 { 40 } else { 20 };
-    let h = if udp { 8 } else { 20 };
-    let mut p = vec![0u8; l + h + data.len()];
-    let len = p.len() as u16;
-    let proto = if udp { 17 } else { 6 };
-    let (a, b, sp, dp) = if out {
-        (1, 2, 32100u16, port)
-    } else {
-        (2, 1, port, 32100)
-    };
-    if v6 {
-        p[0] = 0x60;
-        p[4..6].copy_from_slice(&(len - 40).to_be_bytes());
-        p[6] = proto;
-        p[7] = 64;
-        p[23] = a;
-        p[39] = b
-    } else {
-        p[0] = 0x45;
-        p[2..4].copy_from_slice(&len.to_be_bytes());
-        p[8] = 64;
-        p[9] = proto;
-        p[15] = a;
-        p[19] = b
-    }
-    p[l..l + 2].copy_from_slice(&sp.to_be_bytes());
-    p[l + 2..l + 4].copy_from_slice(&dp.to_be_bytes());
-    if udp {
-        p[l + 4..l + 6].copy_from_slice(&(len - l as u16).to_be_bytes());
-    } else {
-        let (seq, ack) = if out {
-            (u32::MAX - 30, 44u32)
-        } else {
-            (44, 1000)
-        };
-        p[l + 4..l + 8].copy_from_slice(&seq.to_be_bytes());
-        p[l + 8..l + 12].copy_from_slice(&ack.to_be_bytes());
-        p[l + 12] = 0x50;
-        p[l + 13] = 0x18;
-    }
-    p[l + h..].copy_from_slice(data);
-    p
-}
+mod common;
+use common::frame;
 fn init() -> Engine {
     let mut e = Engine::default();
     e.reset("A".into());
@@ -999,6 +957,161 @@ fn limit_rejections_but_keep_their_successful_history() {
             .iter()
             .all(|e| e.rejected_at == 0)
     );
+}
+
+// Передаём запись только в движок с приёмником в памяти. Сокеты не открываются.
+fn fail_for_check(e: &mut Engine, n: u8, v6: bool) {
+    let mut sink = Capture::default();
+    let mut req = frame(
+        v6,
+        true,
+        443,
+        false,
+        &hello_named(&format!("node{n}.example.org")),
+    );
+    let mut rst = frame(v6, false, 443, false, &[]);
+    if v6 {
+        let addr = [0x26, 0x06, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, n];
+        req[24..40].copy_from_slice(&addr);
+        rst[8..24].copy_from_slice(&addr);
+    } else {
+        let addr = [93, 184, 216, n];
+        req[16..20].copy_from_slice(&addr);
+        rst[12..16].copy_from_slice(&addr);
+    }
+    rst[if v6 { 53 } else { 33 }] = 4;
+    e.process(&req, true, 1, &mut sink);
+    e.process(&rst, false, 1, &mut sink);
+}
+
+#[test]
+fn scheduler_ages_entries_and_debits_only_real_starts() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    e.tick(Instant::now());
+    for n in 1..=65 {
+        fail_for_check(&mut e, n, false);
+    }
+    let now = Instant::now();
+    let stats = e.live_stats();
+    assert_eq!((stats.pending_checks, stats.dropped_checks), (64, 1));
+    let before = e.check_status(now);
+    assert_eq!(before[0].target.host, "node64.example.org");
+    assert!(before.iter().all(|c| c.elapsed_ms.is_none()));
+    let aged = now + Duration::from_secs(15);
+    assert_eq!(e.check_status(aged)[0].target.host, "node1.example.org");
+    for idx in 0..32 {
+        let at = aged + Duration::from_millis(idx * 250);
+        let c = e.next_check(at).unwrap();
+        assert_eq!(c.target.host, format!("node{}.example.org", idx + 1));
+        let active = e.check_status(at);
+        assert_eq!(active[0].elapsed_ms, Some(0));
+        assert!(active[0].wait_ms >= 15_000);
+        e.finish_check(c, None);
+    }
+    assert!(e.next_check(aged + Duration::from_secs(9)).is_none());
+    e.tick(now + Duration::from_secs(31));
+    let stats = e.live_stats();
+    assert_eq!(
+        (stats.pending_checks, stats.expired_checks, stats.started),
+        (0, 32, 32)
+    );
+    assert_eq!(stats.probe_unknown, 32);
+}
+
+#[test]
+fn scheduler_tracks_slot_demand_after_workers_release_their_places() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    let base = Instant::now();
+    let sample = |busy, total| CheckResources {
+        cpu: Some((busy, total)),
+        memory_kb: Some((4_000_000, 2_000_000)),
+    };
+    e.check_resources(base, sample(10, 100));
+    fail_for_check(&mut e, 1, false);
+    fail_for_check(&mut e, 2, false);
+    fail_for_check(&mut e, 1, false);
+    let at = Instant::now();
+    let first = e.check_status(at);
+    assert!(first[0].promoted);
+    assert_eq!(first[0].target.host, "node1.example.org");
+    assert!(e.next_check_with_workers(at, 2).is_none());
+    assert_eq!(e.live_stats().started, 0);
+    e.check_resources(at + Duration::from_secs(1), sample(20, 200));
+    assert_eq!(e.live_stats().check_limit, 3);
+    let c = e
+        .next_check_with_workers(at + Duration::from_secs(1), 2)
+        .unwrap();
+    e.check_resources(at + Duration::from_secs(2), sample(120, 300));
+    assert_eq!(e.live_stats().check_limit, 1);
+    assert!(e.next_check(at + Duration::from_secs(2)).is_none());
+    assert!(e.check_current(&c));
+    e.end_check(c, false);
+    assert_eq!(e.live_stats().probe_fail, 1);
+    e.clear();
+    assert_eq!(e.live_stats().pending_checks, 0);
+}
+
+#[test]
+fn scheduler_fresh_signal_and_promotion_follow_upstream() {
+    use std::time::Instant;
+    for repeated in [false, true] {
+        let mut e = init();
+        fail_for_check(&mut e, 1, false);
+        fail_for_check(&mut e, 2, true);
+        fail_for_check(&mut e, 3, false);
+        if repeated {
+            fail_for_check(&mut e, 2, true);
+        }
+        assert_eq!(e.live_stats().pending_checks, 3);
+        let job = e.next_check(Instant::now()).unwrap();
+        assert_eq!(
+            job.target.host,
+            if repeated {
+                "node2.example.org"
+            } else {
+                "node3.example.org"
+            }
+        );
+    }
+}
+
+#[test]
+fn scheduler_does_not_block_independent_checks_or_lose_the_new_epoch() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    let mut started = Instant::now();
+    e.tick(started);
+    for n in 1..=3 {
+        fail_for_check(&mut e, n, n == 2);
+    }
+    started = Instant::now();
+    let first = e.next_check(started).unwrap();
+    assert!(e.next_check(started + Duration::from_millis(249)).is_none());
+    let second = e
+        .next_check(started + Duration::from_millis(250))
+        .expect("Второй адрес ждёт завершения первого");
+    assert!(e.next_check(started + Duration::from_millis(500)).is_none());
+    assert_ne!(
+        first.target.endpoint.is_ipv6(),
+        second.target.endpoint.is_ipv6()
+    );
+    e.end_check(second, true);
+    let third = e.next_check(started + Duration::from_millis(500)).unwrap();
+    assert_eq!(third.target.host, "node1.example.org");
+    assert_eq!(e.stats.probe_ok, 1);
+    e.reset("A".into());
+    fail_for_check(&mut e, 1, false);
+    let current = e.next_check(Instant::now()).unwrap();
+    e.end_check(third, true);
+    e.end_check(first, false);
+    assert!(e.check_current(&current));
+    assert_eq!(e.stats.probe_ok + e.stats.probe_fail, 0);
+    e.finish_check(current, None);
+    assert_eq!(e.stats.probe_unknown, 1);
+    assert_eq!(e.live_stats().pending_checks, 0);
+    assert!(e.config.catalog.rows.is_empty());
 }
 
 #[test]

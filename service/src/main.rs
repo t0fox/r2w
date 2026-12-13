@@ -1,3 +1,4 @@
+mod checks;
 mod divert;
 mod network;
 mod protector;
@@ -137,7 +138,7 @@ struct Service {
     backend: Option<divert::Backend>,
     tg: Option<telegram::Telegram>,
     checking: Option<thread::JoinHandle<()>>,
-    followup: Option<thread::JoinHandle<()>>,
+    followup: checks::Workers,
     error: String,
     write_error: String,
     probe: Arc<Mutex<String>>,
@@ -185,6 +186,7 @@ impl Service {
                 .as_ref()
                 .is_some_and(|b| b.failed() || b.1 != meta)
         {
+            self.followup.cancel();
             self.backend.take();
             self.tg.take();
             // Ответ старой пробы остаётся в состоянии прежней сети.
@@ -289,6 +291,11 @@ impl Service {
             cpu: self.metrics.0,
             memory: self.metrics.1,
             stats: e.live_stats(),
+            path_checks: if brief {
+                Vec::new()
+            } else {
+                e.check_status(Instant::now())
+            },
             activity: if brief { e.latest() } else { e.activity() },
             capacity: engine::MAX_FLOWS,
             outcomes: e
@@ -384,7 +391,7 @@ fn run(
         backend: None,
         tg: None,
         checking: None,
-        followup: None,
+        followup: Default::default(),
         error: String::new(),
         write_error: String::new(),
         probe: Default::default(),
@@ -425,22 +432,18 @@ fn run(
             attached = true;
             app.request(cmd)
         });
-        // Обслуживаем очередь повторов на ближайшем такте службы. Секундный
-        // интервал статистики не задерживает переподключение после явного отказа.
-        if app.backend.is_some()
-            && app
-                .followup
-                .as_ref()
-                .is_none_or(thread::JoinHandle::is_finished)
-            && let Some(job) = app.engine.lock().unwrap().next_check(Instant::now())
-        {
-            let engine = app.engine.clone();
-            app.followup = Some(thread::spawn(move || network::recheck(engine, job)));
-        }
+        app.followup.poll(&app.engine, app.backend.is_some());
         if check.elapsed() >= Duration::from_secs(1) {
             check = Instant::now();
             app.metrics = app.meter.read();
-            app.engine.lock().unwrap().tick(check);
+            let sample = app.backend.is_some().then(checks::resources);
+            {
+                let mut engine = app.engine.lock().unwrap();
+                if let Some(reading) = sample {
+                    engine.check_resources(check, reading);
+                }
+                engine.tick(check);
+            }
             if app.backend.is_some()
                 && app
                     .checking
@@ -474,6 +477,7 @@ fn run(
         }
     }
     status(ServiceState::StopPending);
+    app.followup.shutdown(&app.engine);
     app.backend.take();
     app.tg.take();
     app.save();

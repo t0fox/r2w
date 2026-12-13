@@ -138,3 +138,26 @@ with (tests.parent / "src/bindings_replay.rs").open("x", encoding="utf-8", newli
     out.write(module)
 with (tests.parent / "src/lib.rs").open("a", encoding="utf-8", newline="\n") as out:
     out.write("\n#[cfg(test)] mod bindings_replay;\n")
+
+# Очередь и регулятор R2O работают на том же потоке событий, что и R2W.
+queue = section(source("main"), "impl R2oDiscoveryQueue {", "\n}\n")
+methods = (section(queue, "    fn enqueue_with_planned(", "    fn r2o_set_installed_groups(")
+           + queue[queue.index("    fn r2o_expire("):])
+methods = methods.replace("r2o_controller::discovery::DiscoveryTarget", "Target")
+limits = source("r2o_resource_limit")
+reference = [
+    "impl Queue {", methods, "}",
+    section(limits, "const R2O_DEFAULT_MEASUREMENT_LIMIT:", "pub(crate) fn limiter_thresholds"),
+    section(limits, "#[derive(Clone, Copy, Debug, Default, Eq, Ord,", "#[derive(Clone, Copy)]\nstruct NfqueueSample"),
+    section(limits, "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nstruct R2oCpuCounters", "fn r2o_parse_cpu_stat("),
+    section(limits, "fn r2o_cpu_delta(", "#[cfg(target_os = \"linux\")]"),
+    section(limits, "fn r2o_cpu_percent(", "fn r2o_meminfo_field("),
+    section(limits, "struct R2oAdaptiveLimit {", "struct R2oGateState {"),
+]
+path = tests.parent / "src/path"
+with (path / "followup/scheduler_reference.rs").open("x", encoding="utf-8", newline="\n") as out:
+    out.write("\n".join(reference))
+with (path / "followup/scheduler_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
+    out.write((root / "qa/replay.scheduler.rs").read_text(encoding="utf-8"))
+with (path / "followup.rs").open("a", encoding="utf-8", newline="\n") as out:
+    out.write("\n#[cfg(test)] mod scheduler_replay;\n")

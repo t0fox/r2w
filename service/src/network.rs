@@ -1,3 +1,5 @@
+pub(crate) mod interruptible;
+mod resolve;
 use engine::{Engine, Routing};
 use sha2::{Digest, Sha256};
 use std::{
@@ -144,7 +146,7 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
             .ok_or_else(|| io::Error::other("Сначала откройте HTTPS-сайт"))?
     };
     let mut attempted = false;
-    let mut stream = session(&engine, &t, None, &mut attempted)?;
+    let mut stream = session(&engine, &t, None, &mut attempted, TcpStream::from)?;
     let status = head_status(&mut stream, &t.host)?;
     Ok(format!("Отдельная проба · TLS · HTTP {status}"))
 }
@@ -196,27 +198,40 @@ pub fn head_status(stream: &mut native_tls::TlsStream<TcpStream>, host: &str) ->
 
 // Проверяем прямое рукопожатие TLS с тем же сервером. Не воспроизводим
 // файлы cookie, пути, данные приложений и учётные данные клиентских сертификатов.
-pub fn recheck(engine: Arc<Mutex<Engine>>, job: engine::Check) {
+pub fn recheck(
+    engine: &Mutex<Engine>,
+    job: &engine::Check,
+    stop: &crate::checks::Control,
+) -> Option<bool> {
     let mut attempted = false;
-    let result = session(&engine, &job.target, Some(&job), &mut attempted);
-    engine
-        .lock()
-        .unwrap()
-        .finish_check(job, attempted.then_some(result.is_ok()));
+    let result = session(
+        engine,
+        &job.target,
+        Some((job, stop)),
+        &mut attempted,
+        |s| interruptible::Stream::new(s, stop, Duration::from_secs(3)),
+    );
+    attempted.then_some(result.is_ok())
 }
 
-fn session(
+fn session<S: Read + Write>(
     engine: &Mutex<Engine>,
     t: &engine::Target,
-    job: Option<&engine::Check>,
+    job: Option<(&engine::Check, &crate::checks::Control)>,
     attempted: &mut bool,
-) -> io::Result<native_tls::TlsStream<TcpStream>> {
+    wrap: impl FnOnce(socket2::Socket) -> S,
+) -> io::Result<native_tls::TlsStream<S>> {
     use socket2::{Domain, Socket, Type};
-    if job.is_some_and(|job| !engine.lock().unwrap().check_current(job)) {
+    if job.is_some_and(|(job, stop)| stop.stopped() || !engine.lock().unwrap().check_current(job)) {
         return Err(io::ErrorKind::Interrupted.into());
     }
     let addr = t.endpoint;
-    if !(t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr) {
+    let matched = if let Some((_, stop)) = job {
+        resolve::matches(&t.host, addr.ip(), stop)?
+    } else {
+        (t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr)
+    };
+    if !matched {
         return Err(io::Error::other("DNS вернул другой адрес"));
     }
     // VPN или изменение маршрута могут переключить интерфейс при том же наборе
@@ -247,28 +262,44 @@ fn session(
     let port = s.local_addr()?.as_socket().unwrap().port();
     {
         let mut e = engine.lock().unwrap();
-        if e.network != t.network || job.is_some_and(|job| !e.check_current(job)) {
+        if e.network != t.network
+            || job.is_some_and(|(job, stop)| stop.stopped() || !e.check_current(job))
+        {
             return Err(io::Error::other("Сеть изменилась"));
         }
         e.exclude_probe(port, addr);
     }
     let deadline = Duration::from_secs(3);
     let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
-    s.set_read_timeout(Some(deadline))?;
-    s.set_write_timeout(Some(deadline))?;
-    if let Err(error) = s.connect_timeout(&destination, deadline) {
-        same_path()?;
-        *attempted = matches!(
-            error.kind(),
-            io::ErrorKind::ConnectionReset
-                | io::ErrorKind::ConnectionRefused
-                | io::ErrorKind::TimedOut
-        );
-        return Err(error);
+    let connected = if let Some((_, stop)) = job {
+        interruptible::Stream::connect(s, &destination, stop, deadline)
+    } else {
+        s.set_read_timeout(Some(deadline))?;
+        s.set_write_timeout(Some(deadline))?;
+        s.connect_timeout(&destination, deadline).map(|_| s)
+    };
+    let s = match connected {
+        Ok(s) => s,
+        Err(error) => {
+            same_path()?;
+            *attempted = matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::TimedOut
+            );
+            return Err(error);
+        }
+    };
+    if let Some((job, stop)) = job
+        && (stop.stopped() || !engine.lock().unwrap().check_current(job))
+    {
+        return Err(io::ErrorKind::Interrupted.into());
     }
-    let stream = tls
-        .connect(&t.host, TcpStream::from(s))
-        .map_err(io::Error::other);
+    let stream = tls.connect(&t.host, wrap(s)).map_err(|e| match e {
+        native_tls::HandshakeError::Failure(error) => io::Error::other(error),
+        native_tls::HandshakeError::WouldBlock(_) => io::ErrorKind::WouldBlock.into(),
+    });
     same_path()?;
     *attempted = true;
     stream

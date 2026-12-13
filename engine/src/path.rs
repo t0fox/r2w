@@ -106,7 +106,7 @@ pub use client_tls::ClientDiagnostics;
 mod followup;
 mod http;
 mod volume;
-pub use followup::{Check, public as public_endpoint};
+pub use followup::{Check, CheckResources, CheckStatus, public as public_endpoint};
 mod voice;
 struct Opening {
     reference_ttl: Option<u8>,
@@ -157,7 +157,7 @@ impl Engine {
         self.generation
     }
     pub fn live_stats(&self) -> Stats {
-        Stats {
+        let mut stats = Stats {
             active: self.flows.len(),
             voice_recent: self.recent_media(Instant::now()),
             learned: self.config.catalog.experience.len(),
@@ -165,9 +165,10 @@ impl Engine {
             domain_observations: self.config.catalog.domain_state.observations.len(),
             groups_frozen: self.config.catalog.domain_state.frozen,
             groups_disabled: self.config.catalog.domain_state.disabled,
-            pending_checks: self.checks.pending(),
             ..self.stats.clone()
-        }
+        };
+        self.checks.stats(&mut stats);
+        stats
     }
     pub fn latest(&self) -> Vec<Observation> {
         self.flows
@@ -348,7 +349,7 @@ impl Engine {
         }
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
         self.protector.tick(at);
-        self.checks.prune(at);
+        self.checks.tick(at);
         self.alerts.prune(at);
         self.syn
             .retain(|_, t| at.saturating_duration_since(t.start) < Duration::from_secs(30));

@@ -139,6 +139,11 @@ pub struct Stats {
     pub probe_fail: u64,
     pub probe_unknown: u64,
     pub pending_checks: usize,
+    pub running_checks: usize,
+    pub check_limit: usize,
+    pub expired_checks: u64,
+    pub cancelled_checks: u64,
+    pub dropped_checks: u64,
     pub learned: usize,
     pub voice_requests: u64,
     pub voice_retries: u64,
@@ -215,6 +220,8 @@ pub struct Snapshot {
     pub log: Vec<String>,
     #[serde(default)]
     pub activity: Vec<Observation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_checks: Vec<CheckStatus>,
     #[serde(default)]
     pub outcomes: Vec<Observation>,
     #[serde(default)]
