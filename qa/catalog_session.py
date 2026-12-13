@@ -51,3 +51,18 @@ with tempfile.TemporaryDirectory(dir=build, prefix="catalog-session-") as work:
         assert info["distribution"] == [["box-без-приметы", 683, 6]], info
         assert info["rechecks"] == 25 and info["addresses"] == 2, info
         print(f"Цикл {n}, проверено отображение в Slint", info["distribution"])
+    for family in (4, 6):
+        shot = session / f"owners-{family}"
+        snapshot = session / f"owners-{family}.json"
+        subprocess.run([exe, "--ui-test", shot, snapshot, "default"], cwd=session,
+                       timeout=60, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        info = json.loads((shot / "filters.json").read_bytes())
+        distribution = info["distribution"]
+        assert len(distribution) == 3, info
+        expected = json.loads(snapshot.read_bytes())
+        counts = {b["id"]: [0, len(b["plans"])] for b in expected["boxes"]}
+        for row in expected["catalog"]:
+            counts[row["report"]["box_id"]][0] += 1
+        assert {box: [targets, plans] for box, targets, plans in distribution} == counts, info
+        assert sorted(row[1] for row in distribution) == [1, 2, 2], info
+        print(f"IPv{family}, распределение после перезапуска и передачи в Slint", distribution)

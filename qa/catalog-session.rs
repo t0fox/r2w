@@ -1,6 +1,6 @@
 // Проверка отдельной переносной сессии без запуска обработки трафика.
 use r2w_engine::{
-    Command, Config, Storage,
+    Command, Config, Snapshot, Storage,
     domain_state::{DomainObservation, GroupKey},
     win::{Disk, request_session},
 };
@@ -43,36 +43,8 @@ fn transfer_and_restart() {
         .map(|plan| plan.successes as u64)
         .sum();
     for cycle in 1..=2 {
-        let start = std::time::Instant::now();
-        let mut p = process::Command::new(dir.join("R2W-Engine.exe"))
-            .current_dir(&dir)
-            .args(["--session", &process::id().to_string()])
-            .creation_flags(0x08000000)
-            .spawn()
-            .unwrap();
-        let status = request_session(p.id(), Command::Status);
-        let elapsed = start.elapsed().as_micros();
-        let overview = request_session(p.id(), Command::Overview);
-        let monitor = request_session(p.id(), Command::Monitor);
-        let closing = request_session(p.id(), Command::Stop);
-        for _ in 0..100 {
-            if p.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        if p.try_wait().unwrap().is_none() {
-            p.kill().unwrap();
-            p.wait().unwrap();
-            panic!("Дочерний процесс проверки не завершился за пять секунд");
-        }
-        let status = status.unwrap();
-        let closing = closing.unwrap();
-
-        assert!(p.wait().unwrap().success());
-        assert!(status.running && !status.desired && !status.enabled && !closing.running);
-        assert!(status.error.is_empty(), "{}", status.error);
-        for brief in [overview.unwrap(), monitor.unwrap()] {
+        let (status, overview, monitor, elapsed) = read_session(&dir);
+        for brief in [overview, monitor] {
             assert!(brief.domain_state.empty());
             assert!(brief.catalog.is_empty());
             assert_eq!(brief.stats.domain_groups, 1);
@@ -139,4 +111,132 @@ fn transfer_and_restart() {
         baseline.catalog.boxes = status.boxes;
         file.store(&baseline).unwrap();
     }
+    for ipv6 in [false, true] {
+        verify_owners(&dir, ipv6);
+    }
+}
+
+fn read_session(dir: &std::path::Path) -> (Snapshot, Snapshot, Snapshot, u128) {
+    let start = std::time::Instant::now();
+    let mut p = process::Command::new(dir.join("R2W-Engine.exe"))
+        .current_dir(dir)
+        .args(["--session", &process::id().to_string()])
+        .creation_flags(0x08000000)
+        .spawn()
+        .unwrap();
+    let status = request_session(p.id(), Command::Status);
+    let elapsed = start.elapsed().as_micros();
+    let overview = request_session(p.id(), Command::Overview);
+    let monitor = request_session(p.id(), Command::Monitor);
+    let closing = request_session(p.id(), Command::Stop);
+    for _ in 0..100 {
+        if p.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if p.try_wait().unwrap().is_none() {
+        p.kill().unwrap();
+        p.wait().unwrap();
+        panic!("Дочерний процесс проверки не завершился за пять секунд");
+    }
+    let status = status.unwrap();
+    let closing = closing.unwrap();
+
+    assert!(p.wait().unwrap().success());
+    assert!(status.running && !status.desired && !status.enabled && !closing.running);
+    assert!(status.error.is_empty(), "{}", status.error);
+    (status, overview.unwrap(), monitor.unwrap(), elapsed)
+}
+
+mod common {
+    include!("common/mod.rs");
+}
+
+fn verify_owners(dir: &std::path::Path, ipv6: bool) {
+    use r2w_engine::{Engine, PacketIo, boxes::GENERIC};
+    struct Sink;
+    impl PacketIo for Sink {
+        fn send(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Два адреса без отличительных признаков, два совместимых наблюдения
+    // и один независимый ответ. Все пакеты остаются внутри теста.
+    let mut engine = Engine::default();
+    engine.reset("A".into());
+    let mut reply = [0; 47];
+    reply[..11].copy_from_slice(&[22, 3, 3, 0, 42, 2, 0, 0, 38, 3, 3]);
+    let mut owners = Vec::new();
+    for (i, ttl) in [None, None, Some(60), Some(61), Some(48)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut hello = include_bytes!("fixtures/client.bin").to_vec();
+        let sni = r2o_core::tls::complete_sni(&hello).unwrap();
+        hello[sni.start] = b'a' + i as u8;
+        let packet = |out, data: &[u8]| {
+            let mut p = common::frame(ipv6, out, 443, false, data);
+            p[match (ipv6, out) {
+                (true, true) => 39,
+                (true, false) => 23,
+                (false, true) => 19,
+                (false, false) => 15,
+            }] = 10 + i as u8;
+            p
+        };
+        let request = packet(true, &hello);
+        if let Some(ttl) = ttl {
+            let mut reset = packet(false, &[]);
+            reset[if ipv6 { 7 } else { 8 }] = ttl;
+            reset[if ipv6 { 53 } else { 33 }] = 4;
+            engine.process(&request, true, 1, &mut Sink);
+            engine.process(&reset, false, 1, &mut Sink);
+            assert_eq!(engine.config.catalog.rows.len(), i);
+        }
+        engine.process(&request, true, 1, &mut Sink);
+        engine.process(&packet(false, &reply), false, 1, &mut Sink);
+        let catalog = &engine.config.catalog;
+        assert_eq!(catalog.rows.len(), i + 1);
+        let row = &catalog.rows[0];
+        let id = row.report.box_id.clone();
+        assert_eq!(id == GENERIC, ttl.is_none());
+        assert_eq!(row.report.confirmations, 1);
+        owners.push(id);
+    }
+    assert_eq!(owners[0], owners[1]);
+    assert_eq!(owners[2], owners[3]);
+    assert_ne!(owners[2], owners[4]);
+    assert_eq!(engine.config.catalog.boxes.len(), 3);
+    let family = if ipv6 { 6 } else { 4 };
+    Disk(dir.join("state.json")).store(&engine.config).unwrap();
+    let (status, _, _, _) = read_session(dir);
+    assert_eq!(status.catalog.len(), 5);
+    assert_eq!(status.boxes.len(), 3);
+    for expected in &engine.config.catalog.rows {
+        let restored = status
+            .catalog
+            .iter()
+            .find(|r| r.target == expected.target)
+            .unwrap();
+        assert_eq!(restored.report.box_id, expected.report.box_id);
+        assert_eq!(restored.report.plan_id, expected.report.plan_id);
+        assert_eq!(restored.report.confirmations, expected.report.confirmations);
+        assert_eq!(restored.report.signal, expected.report.signal);
+        assert_eq!(restored.recipe, expected.recipe);
+        let owner = status.boxes.iter().find(|b| b.owns(restored)).unwrap();
+        assert!(
+            owner
+                .plans
+                .iter()
+                .any(|p| p.id == restored.report.plan_id && p.recipe == restored.recipe)
+        );
+        assert_eq!(owner.fingerprint.signals.is_empty(), owner.id == GENERIC);
+    }
+    fs::write(
+        dir.join(format!("owners-{family}.json")),
+        serde_json::to_vec(&status).unwrap(),
+    )
+    .unwrap();
 }
