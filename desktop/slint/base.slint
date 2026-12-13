@@ -15,7 +15,7 @@ export struct PlanInfo {
     proof: string, source: string,
 }
 export struct Proof {
-    index: int, rechecking: bool, address: bool,
+    index: int, rechecking: bool, address: bool, family: string, divider: string,
     id: string, plan: string, host: string, ip: string, protocol: string, evidence: string,
     tone: int, wins: string, when: string, note: string, details: string,
 }
@@ -31,6 +31,9 @@ export global D {
     in-out property <[PlanInfo]> plans;
     in-out property <[Proof]> targets;
     in-out property <[Proof]> all-targets;
+    in-out property <[Proof]> target-lines;
+    in-out property <bool> covered-open;
+    in-out property <bool> has-covered;
     callback filter-targets();
     in-out property <string> inspector;
     in-out property <string> box-query;

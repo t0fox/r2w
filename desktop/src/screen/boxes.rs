@@ -330,7 +330,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
     });
     let mut ids = plans.values().flatten().copied().collect::<Vec<_>>();
     ids.sort_by_key(|&i| Reverse(s.catalog[i].at));
-    let right = ids
+    let right: Vec<_> = ids
         .into_iter()
         .map(|i| {
             let b = &s.catalog[i];
@@ -339,6 +339,10 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             let (level, tone) = evidence(b);
             Proof {
                 index: i as i32,
+                family: families::covered_by(s, index, b, now)
+                    .unwrap_or_default()
+                    .into(),
+                divider: Default::default(),
                 rechecking: b.report.recheck_since.is_some(),
                 address: t.host.parse::<std::net::IpAddr>().is_ok(),
                 id: format!("binding:{}", x.identity).into(),
@@ -400,6 +404,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
             }
         })
         .collect();
+    d.set_has_covered(right.iter().any(|r| !r.family.is_empty()));
     d.set_all_targets(model(right));
     filter_targets(d, index);
 }
@@ -495,6 +500,65 @@ pub fn filter_targets(d: &D, index: &Index) {
         .into(),
     );
     d.set_targets(rows);
+    target_lines(d, false);
+}
+
+// Итоги поиска и ссылки из истории работают с исходными привязками.
+// Строка раскрытия существует только в модели для отрисовки.
+fn target_lines(d: &D, closing: bool) {
+    let rows = d.get_targets();
+    if !d.get_has_covered() || !d.get_exact_target().is_empty() {
+        d.set_target_lines(rows);
+        return;
+    }
+    use slint::ModelExt;
+    let selected = d.get_proof_key();
+    let mut plain = Vec::with_capacity(rows.row_count() + 1);
+    let mut covered = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if row.family.is_empty() {
+            plain.push(Some(i));
+        } else {
+            // При новом снимке выбранная цель могла перейти из основной
+            // таблицы в семейство. Снимаем выделение лишь при явном сворачивании.
+            if row.id == selected {
+                if closing {
+                    d.set_proof_key("".into());
+                } else {
+                    d.set_covered_open(true);
+                }
+            }
+            covered.push(Some(i));
+        }
+    }
+    if covered.is_empty() {
+        d.set_target_lines(rows);
+        return;
+    }
+    let lead = if plain.is_empty() { "" } else { "Ещё " };
+    let title = format!("{lead}{} в семействах", targets(covered.len()));
+    let divider = Proof {
+        index: -1,
+        divider: title.into(),
+        ..Default::default()
+    };
+    plain.push(None);
+    if d.get_covered_open() {
+        plain.extend(covered);
+    }
+    // Храним только порядок строк. Вторая копия полной таблицы не нужна.
+    d.set_target_lines(ModelRc::new(VecModel::from(plain).map(
+        move |pos| match pos {
+            Some(i) => rows.row_data(i).unwrap_or_default(),
+            None => divider.clone(),
+        },
+    )));
+}
+
+pub fn toggle_covered(d: &D) {
+    let closing = d.get_covered_open();
+    d.set_covered_open(!closing);
+    target_lines(d, closing);
 }
 
 // Движок ставит последнее подтверждение первым. В истории может быть
@@ -738,10 +802,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             continue;
         }
         let owner = &s.boxes[i];
-        let found = (query.is_empty()
-            || key.contains(&query)
-            || format!("коробка {}", number + 1).contains(&query)
-            || owner.plans.iter().any(|p| p.id.contains(&query)))
+        let found = index.box_matches(s, number, &query)
             && (!network || !s.network.is_empty() && owner.network == s.network);
         if found && !query.is_empty() {
             matched.insert(key.as_str());
@@ -855,6 +916,9 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             d.set_plan_filter("".into());
             d.set_targets(Default::default());
             d.set_all_targets(Default::default());
+            d.set_target_lines(Default::default());
+            d.set_has_covered(false);
+            d.set_covered_open(false);
             d.set_plans(Default::default());
         }
     }

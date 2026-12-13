@@ -267,9 +267,64 @@ assert target["rechecking"] and target["evidence"] == "сервер ответи
 assert layout["rechecks"] == 25 and layout["addresses"] == 2, layout
 assert not (data/"state.json").exists()
 assert not (data/"WebView2").exists()
-result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,synthetic_layout_14_ids=dict(rechecking=25,result=layout),maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
+# Цели семейства остаются привязками своей коробки. Отдельно проверяем
+# исключения, границы контекста и выбор плана, у которого нет текущих целей.
+def inspect_coverage(case, entries, expected, **options):
+    source = base / ("coverage-" + case + ".json")
+    folder = source.with_suffix("")
+    state = dict(snapshot, catalog=entries, boxes=[first_box], domain_state=domain_state,
+                 activity=[], outcomes=[], experience=[])
+    state.update(options)
+    source.write_text(json.dumps(state), encoding="utf-8")
+    subprocess.run([exe, "--ui-test", folder, source, "coverage"], cwd=base, timeout=30, check=True)
+    view = json.loads((folder / "coverage.json").read_bytes())
+    assert view["total"] == len(entries), view
+    assert view["plans"] == ["a"*32, "b"*32], view
+    assert sorted(view["covered"]) == [[i, "example1.org"] for i in expected], (case, view)
+    assert sorted(view["plain"]) == sorted(set(range(len(entries))) - set(expected)), (case, view)
+    if expected:
+        for shot in ("expanded", "search", "exact", "narrow"):
+            assert (folder / (shot + ".png")).stat().st_size > 5000
+    return view
+
+
+def named(label, **fields):
+    target = dict(bound["target"], host=label + ".example1.org")
+    target.update(fields)
+    return dict(bound, target=target)
+
+
+members = [bound, named("media"), named("static")]
+exceptions = [named("chat"), named("cdn")]
+coverage = {
+    "mixed": inspect_coverage("mixed", exceptions + members, [2, 3, 4]),
+    "all": inspect_coverage("all", members, [0, 1, 2]),
+    "offline": inspect_coverage("offline", members, [], running=False, enabled=False),
+    "network": inspect_coverage("network", members, [], network="wifi"),
+    "disabled": inspect_coverage("disabled", members, [], domain_state=dict(domain_state, disabled=True)),
+    "scope": inspect_coverage("scope", [
+        named("profile", profile=1), named("port", endpoint="192.0.2.2:8443"),
+        named("v6", endpoint="[2001:db8::1]:443"), named("old", prefix=True),
+        named("address", host="192.0.2.2"), named("different", host="notexample1.org"),
+        dict(named("recheck"), report=dict(bound["report"], recheck_since=now-1)),
+        dict(named("initial"), report=dict(bound["report"], level=2)),
+        dict(named("other"), recipe="Header", report=dict(bound["report"], plan_id="b"*32)),
+        named("valid"), named("ech", shape=6)], [9]),
+}
+
+result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),coverage=coverage,frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,synthetic_layout_14_ids=dict(rechecking=25,result=layout),maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
+if "--upstream" in sys.argv[2:]:
+    upstream = Path(sys.argv[sys.argv.index("--upstream") + 1]).resolve(strict=True)
+    check = subprocess.run(["node", root / "qa/compare_families.mjs", upstream, exe,
+                            base / "coverage-mixed.json"], check=True, stdout=subprocess.PIPE,
+                           cwd=root, encoding="utf-8", timeout=180)
+    series = json.loads(check.stdout)
+    assert sum(item["total"] for item in series) == 4096
+    comparison = dict(sha256=result["sha256"], series=series)
+    (root / "build/coverage-comparison.json").write_text(json.dumps(comparison) + "\n", encoding="utf-8")
+    print("Семейства в Slint и R2O", series)
 if "--session" in sys.argv[2:]:
     subprocess.run([sys.executable, "-B", "-X", "utf8", root / "qa/catalog_session.py",
                     exe, base / "layout-14.json"], check=True, timeout=300)

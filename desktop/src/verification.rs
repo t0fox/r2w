@@ -55,6 +55,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     v.ui.window()
         .set_size(slint::LogicalSize::new(size.0, size.1));
+    if args.get(3).is_some_and(|s| s == "coverage") {
+        return capture_coverage(v, &dir);
+    }
     // Оставляем Slint время на обработку фокуса и прокрутки к ошибке.
     v.navigate(3);
     v.action("workers");
@@ -895,6 +898,123 @@ fn check_box_refresh(
             "distribution":distribution,"voice":voice,"voice_protocol":protocol,"rechecks":rechecks,
             "addresses":addresses,"old":first.index,"new":selected.index,"removed":count>1}),
     )?;
+    Ok(())
+}
+
+// Режим проверяет только модель карточки и переходы по ней. Подготовленные
+// привязки и наблюдения поступают через тот же снимок, что при обычном запуске.
+fn capture_coverage(mut v: View, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    v.navigate(2);
+    v.action("tab:2");
+    let card =
+        v.ui.global::<D>()
+            .get_rows()
+            .iter()
+            .find(|r| r.box_row)
+            .unwrap();
+    v.action(card.id.as_str());
+    let d = v.ui.global::<D>();
+    d.set_light(false);
+    let all = d.get_targets();
+    let total = all.row_count();
+    let initial = d.get_target_lines();
+    let plain = initial
+        .iter()
+        .filter(|row| row.divider.is_empty())
+        .map(|r| r.index)
+        .collect::<Vec<_>>();
+    let covered = all
+        .iter()
+        .filter(|r| !r.family.is_empty())
+        .map(|r| (r.index, r.family.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(covered.len() + plain.len(), total);
+    assert_eq!(
+        initial.row_count(),
+        plain.len() + usize::from(!covered.is_empty())
+    );
+    let mut plans = d
+        .get_plans()
+        .iter()
+        .map(|plan| plan.id.to_string())
+        .collect::<Vec<_>>();
+    plans.sort();
+    let summary = d.get_target_count();
+    snapshot(&v, dir, "folded")?;
+    if let Some(first) = all.iter().find(|r| !r.family.is_empty()) {
+        v.action("covered");
+        let d = v.ui.global::<D>();
+        assert!(d.get_covered_open());
+        assert_eq!(d.get_target_count(), summary);
+        assert_eq!(d.get_target_lines().row_count(), total + 1);
+        assert_eq!(
+            d.get_target_lines()
+                .iter()
+                .filter(|r| !r.family.is_empty())
+                .map(|r| r.index)
+                .collect::<Vec<_>>(),
+            covered.iter().map(|x| x.0).collect::<Vec<_>>()
+        );
+        snapshot(&v, dir, "expanded")?;
+        d.set_proof_key(first.id.clone());
+        v.action("covered");
+        assert!(v.ui.global::<D>().get_proof_key().is_empty());
+        v.action("back");
+        v.ui.global::<D>().set_query(first.host.clone());
+        v.render();
+        v.action(card.id.as_str());
+        let d = v.ui.global::<D>();
+        assert!(d.get_covered_open() && d.get_target_lines().iter().any(|r| r.id == first.id));
+        assert_eq!(d.get_all_targets().row_count(), total);
+        d.set_light(true);
+        snapshot(&v, dir, "search")?;
+        v.ui.window().set_size(slint::LogicalSize::new(720., 520.));
+        snapshot(&v, dir, "narrow")?;
+        v.ui.window().set_size(slint::LogicalSize::new(1280., 832.));
+        v.action("back");
+        v.action(&format!(
+            "focus:{}",
+            first.id.strip_prefix("binding:").unwrap()
+        ));
+        let d = v.ui.global::<D>();
+        assert_eq!(d.get_target_lines().row_count(), 1);
+        assert_eq!(d.get_target_lines().row_data(0).unwrap().id, first.id);
+        assert_eq!(d.get_proof_key(), first.id);
+        snapshot(&v, dir, "exact")?;
+        if d.get_exclusions_available() {
+            v.action(&format!("exclude:{}", first.ip));
+            assert!(
+                v.ui.global::<D>()
+                    .get_dialog_note()
+                    .contains(first.ip.as_str())
+            );
+            v.dismiss();
+        }
+        v.action("back");
+        for plan in &plans {
+            let d = v.ui.global::<D>();
+            d.set_query(plan.as_str().into());
+            v.render();
+            v.action(&card.id);
+            let d = v.ui.global::<D>();
+            assert_eq!(d.get_targets().row_count(), total);
+            assert!(d.get_covered_open());
+            d.set_plan_filter(plan.as_str().into());
+            v.filter_targets();
+            assert!(d.get_targets().iter().all(|r| r.plan == plan.as_str()));
+            assert_eq!(
+                d.get_targets().row_count(),
+                all.iter().filter(|r| r.plan == plan.as_str()).count()
+            );
+            v.action("back");
+        }
+    }
+    let report = serde_json::json!({"plain":plain,"covered":covered,"total":total,"plans":plans});
+    serde_json::to_writer_pretty(
+        std::fs::File::create_new(dir.join("coverage.json"))?,
+        &report,
+    )?;
+    v.ui.hide()?;
     Ok(())
 }
 

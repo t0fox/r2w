@@ -107,6 +107,56 @@ pub(super) fn build(
         .collect()
 }
 
+// В R2O coveredBy скрывает повтор только при действующем правиле.
+// В Windows семейство предлагает программу при подборе. Точная привязка
+// остаётся самостоятельной, поэтому другой или непроверенный план не сворачиваем.
+pub(super) fn covered_by<'a>(
+    s: &'a Snapshot,
+    index: &Index,
+    b: &engine::Binding,
+    now: u64,
+) -> Option<&'a str> {
+    let t = &b.target;
+    if index.variants.is_empty()
+        || !s.running
+        || !s.enabled
+        || s.network != t.network
+        || b.at == 0
+        || b.report.provisional()
+        || b.report.recheck_since.is_some()
+    {
+        return None;
+    }
+    let key = GroupKey::from_target(t)?;
+    let group = s.domain_state.match_domain(&t.host, &key)?;
+    // Для подбора совместимы базовая TLS 1.3 и ECH. В таблице coveredBy
+    // сравнивает фактическую форму и путь строго, включая запросы QUIC.
+    if group.key.shape != t.shape
+        || (!group.key.probe_path.is_empty() && group.key.probe_path != key.probe_path)
+        || group.plan_id != b.report.plan_id
+        || !b.recipe.compatible(t)
+    {
+        return None;
+    }
+    // Ключ включает порт, интерфейс, версию обработчика и профиль клиента.
+    // Для совпавшего варианта используем уже проверенную при индексации программу.
+    let (_, variant) = s
+        .domain_state
+        .groups
+        .iter()
+        .zip(&index.variants)
+        .find(|(g, _)| std::ptr::eq(*g, group))?;
+    if variant.program != Some(b.recipe)
+        || variant.exceptions.contains_key(&t.host)
+        || s.experience
+            .iter()
+            .any(|e| e.recipe == b.recipe && &e.target == t && e.suspended(now))
+    {
+        return None;
+    }
+    Some(&group.suffix)
+}
+
 pub(super) fn matching<'a>(
     s: &'a Snapshot,
     index: &Index,

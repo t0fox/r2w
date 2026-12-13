@@ -8,7 +8,7 @@ use std::rc::Rc;
 mod boxes;
 mod families;
 mod telegram;
-pub use boxes::{boxes, filter_targets};
+pub use boxes::{boxes, filter_targets, toggle_covered};
 pub const TITLES: [&str; 10] = [
     "Обзор",
     "Живые поиски",
@@ -794,6 +794,24 @@ impl Index {
             groups,
             records,
         }
+    }
+    fn box_matches(&self, s: &Snapshot, number: usize, query: &str) -> bool {
+        let key = &self.groups[number];
+        query.is_empty()
+            || key.contains(query)
+            || format!("коробка {}", number + 1).contains(query)
+            || self
+                .records
+                .get(key)
+                .is_some_and(|&i| s.boxes[i].plans.iter().any(|p| p.id.contains(query)))
+    }
+    pub fn whole_box_match(&self, s: &Snapshot, key: &str, query: &str) -> bool {
+        query.is_empty()
+            || self
+                .groups
+                .iter()
+                .position(|k| k == key)
+                .is_some_and(|i| self.box_matches(s, i, query))
     }
     pub fn summary(&self, d: &D) {
         let labels = ["Семейства", "Коробки", "Планы", "Привязки к целям"];

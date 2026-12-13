@@ -181,17 +181,19 @@ component TargetLine inherits Rectangle {
     private property <bool> tiny: self.width < 468px;
     private property <bool> active: !header && data.id != "" && D.proof-key == data.id;
     private property <bool> exclusion: !header && D.exclusions-available && data.ip != "";
-    private property <length> top: header ? 30px : exclusion ? (narrow ? 106px : 82px) : narrow ? 69px : data.rechecking ? 56px : 46px;
+    private property <bool> divider: data.divider != "";
+    private property <length> main-height: divider ? 40px : header ? 30px : exclusion ? (narrow ? 106px : 82px) : narrow ? 69px : data.rechecking ? 56px : 46px;
+    private property <length> top: main-height + (data.family == "" ? 0px : 22px);
     private property <length> level: narrow ? self.width * 0.39 : self.width * 0.53;
     private property <length> wins: self.width - (tiny ? 111px : 142px);
     private property <length> when: self.width - (tiny ? 72px : 93px);
     height: top + (active ? tail.preferred-height + 5px : 0px);
-    background: header ? transparent : hit.has-hover || active ? D.hover :
+    background: header || divider ? transparent : hit.has-hover || active ? D.hover :
         data.plan == D.plan-key ? D.amber.transparentize(0.95) : transparent;
     animate background {duration: D.fast;}
     Rectangle { y: parent.height - 1px; height: 1px; background: D.line; }
     Rectangle {
-        y: 0px; height: root.top;
+        y: 0px; height: root.main-height; visible: !root.divider;
         Label { x: 6px; width: (root.narrow ? root.level : parent.width * 0.31) - 13px;
             y: root.header ? 0px : 2px; height: root.header ? parent.height : root.narrow || root.exclusion ? 32px : parent.height - (root.data.address ? 17px : 4px);
             font-size: root.header ? 11px : 12px; font-weight: 700;
@@ -239,6 +241,22 @@ component TargetLine inherits Rectangle {
             size: 11px; enabled: D.ready && !D.busy;
             clicked => {D.action("exclude:" + root.data.ip);}
         }
+    }
+    if root.divider: Rectangle {
+        accessible-role: button;
+        accessible-label: root.data.divider;
+        accessible-action-default => { D.action("covered"); }
+        y: 3px; height: 34px; border-radius: 6px;
+        background: fold-hit.has-hover ? D.hover : D.surface;
+        animate background { duration: D.fast; }
+        Arrow { x: 12px; opened: D.covered-open; }
+        Label { x: 34px; width: parent.width - 44px; text: root.data.divider;
+            font-size: 13px; font-weight: 700; color: D.sub; }
+        fold-hit := TouchArea {mouse-cursor: pointer; clicked => {D.action("covered");}}
+    }
+    if root.data.family != "": Mono {
+        x: 6px; y: root.main-height - 1px; width: parent.width - 12px; height: 20px;
+        color: D.acc; font-size: 11px; text: "→ *." + root.data.family;
     }
     tail := VerticalLayout {
         visible: root.active; y: root.top; x: 6px; width: parent.width - 12px; height: self.preferred-height;
@@ -318,7 +336,7 @@ export component BoxInspector inherits Card {
                 y: parent.top + 30px; height: parent.height - self.y - 5px;
                 private property <string> q: D.box-query + D.box-protocol + D.plan-filter;
                 changed q => {self.content-y = 0px;}
-                for r in D.targets: TargetLine {data: r; width: parent.width;}
+                for r in D.target-lines: TargetLine {data: r; width: parent.width;}
             }
         }
     }

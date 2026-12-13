@@ -109,9 +109,27 @@ jobs:
           $env:PATH = "$PWD\build;$env:PATH"
           cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-service
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Проверить Slint в двух темах и автономный запуск без доступа в интернет
+      - id: panel-ref
+        name: Прочитать ревизию R2O для сравнения панелей
+        shell: python
         run: |
-          python -X utf8 qa/panel.py build/portable/R2W.exe --session
+          import os, re, tomllib
+          with open('engine/Cargo.toml', 'rb') as cargo:
+              sha = tomllib.load(cargo)['dependencies']['r2o-core']['rev']
+          assert re.fullmatch('[a-f0-9]{40}', sha)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print('sha=' + sha, file=out)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: t0fox/r2o
+          ref: ${{ steps.panel-ref.outputs.sha }}
+          path: upstream
+          sparse-checkout: crates/r2o-panel/assets/panel.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Проверить Slint, сравнить семейства с R2O и проверить автономный запуск
+        run: |
+          python -X utf8 qa/panel.py build/portable/R2W.exe --session --upstream upstream
           if ($LASTEXITCODE) {throw 'Ошибка проверки Slint'}
           python -X utf8 qa/isolated_panel.py build/portable/R2W.exe
           if ($LASTEXITCODE) {throw 'Ошибка изолированного запуска'}

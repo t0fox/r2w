@@ -514,7 +514,13 @@ impl View {
         self.dismiss();
     }
     pub fn filter_targets(&self) {
-        screen::filter_targets(&self.ui.global::<D>(), &self.index);
+        let d = self.ui.global::<D>();
+        d.set_covered_open(
+            !d.get_box_query().trim().is_empty()
+                || !d.get_box_protocol().is_empty()
+                || !d.get_plan_filter().is_empty(),
+        );
+        screen::filter_targets(&d, &self.index);
     }
     fn close_box(&self) {
         let d = self.ui.global::<D>();
@@ -527,6 +533,9 @@ impl View {
         d.set_plan_key("".into());
         d.set_targets(Default::default());
         d.set_all_targets(Default::default());
+        d.set_target_lines(Default::default());
+        d.set_covered_open(false);
+        d.set_has_covered(false);
         d.set_plans(Default::default());
     }
     pub fn key(&mut self, key: KeyCode, ctrl: bool) -> bool {
@@ -786,11 +795,19 @@ impl View {
                 d.set_filter(4);
                 self.render();
             }
+            "covered" => screen::toggle_covered(&d),
             "box" | "plan" => {
                 self.close_box();
                 let (key, plan) = arg.split_once(':').unwrap_or((arg, ""));
                 d.set_plan_key(plan.into());
-                d.set_box_query(d.get_query());
+                // Совпадение с номером коробки или ID любого её плана открывает
+                // все цели коробки, как в boxMatches и renderBoxes панели R2O.
+                let query = d.get_query().trim().to_lowercase();
+                let whole_box = self.index.whole_box_match(&self.snapshot, key, &query);
+                if !whole_box {
+                    d.set_box_query(d.get_query());
+                }
+                d.set_covered_open(!query.is_empty() || d.get_protocol() != screen::PROTOCOLS[0]);
                 if d.get_protocol() != screen::PROTOCOLS[0] {
                     d.set_box_protocol(d.get_protocol());
                 }
