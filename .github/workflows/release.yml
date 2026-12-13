@@ -2,7 +2,7 @@ name: Подписанный выпуск R2W
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/release.yml', 'scripts/**', 'qa/compare_upstream.py', 'qa/replay.*']
+    paths: ['.github/workflows/release.yml', 'scripts/**', 'qa/compare_upstream.py', 'qa/replay.*', 'qa/portable_cleanup.py', 'qa/portable-fixture.rs', 'tests/portable.ps1']
   workflow_dispatch:
     inputs:
       notes:

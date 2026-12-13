@@ -196,6 +196,8 @@ struct Reply {
     index: Option<screen::Index>,
 }
 fn worker(rx: mpsc::Receiver<Job>) {
+    #[cfg(feature = "portable")]
+    portable::cleanup::retry();
     for job in rx {
         match job {
             Job::LoadWorkers(id) => {
@@ -501,6 +503,10 @@ fn instance(tray: bool, enable: bool, stop: bool) -> io::Result<bool> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
+    #[cfg(feature = "portable")]
+    if args.as_slice() == ["--portable-cleanup"] {
+        return Ok(portable::cleanup::watch()?);
+    }
     if flag("--self-test") {
         if engine::VERSION != env!("CARGO_PKG_VERSION") {
             std::process::exit(2)

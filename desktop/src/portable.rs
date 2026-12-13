@@ -1,12 +1,13 @@
 //! Переносной R2W запускается без установки и регистрации в SCM.
 //! UAC требуется только движку. Сохранением пользовательских данных занимается панель.
+pub(crate) mod cleanup;
 use engine::{
     Command, Config, Ipc, Snapshot, Storage, VERSION,
     win::{Disk, Local, request_session},
 };
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read},
     os::windows::{
         ffi::OsStrExt,
         fs::OpenOptionsExt,
@@ -74,6 +75,7 @@ pub fn preference(name: &str, value: Option<bool>) -> io::Result<bool> {
 struct Runtime {
     path: PathBuf,
     locks: Vec<File>,
+    guard: Option<cleanup::Guard>,
 }
 impl Runtime {
     fn unpack(c: &Config) -> io::Result<Self> {
@@ -88,6 +90,7 @@ impl Runtime {
         let mut rt = Self {
             path,
             locks: Vec::new(),
+            guard: None,
         };
         rt.locks.push(
             OpenOptions::new()
@@ -100,17 +103,12 @@ impl Runtime {
             rt.put(name, bytes)?;
         }
         rt.put("state.json", &serde_json::to_vec(c)?)?;
+        rt.guard = cleanup::Guard::arm(&rt).ok();
         Ok(rt)
     }
     fn put(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path.join(name);
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .share_mode(0)
-            .open(&path)?;
-        file.write_all(bytes)?;
-        drop(file);
+        drop(cleanup::create(&path, bytes)?);
         // До конца сеанса защищаем проверенные файлы от замены.
         let mut lock = OpenOptions::new()
             .read(true)
@@ -138,11 +136,18 @@ impl Runtime {
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
+        let n = self.locks.len().saturating_sub(1);
         self.locks.clear();
-        for &(name, _) in FILES {
+        if let Some(guard) = self.guard.take() {
+            guard.finish();
+            return;
+        }
+        for &(name, _) in FILES.iter().take(n) {
             let _ = fs::remove_file(self.path.join(name));
         }
-        let _ = fs::remove_file(self.path.join("state.json"));
+        if n > FILES.len() {
+            let _ = fs::remove_file(self.path.join("state.json"));
+        }
         // Windows может удерживать SYS до выгрузки драйвера.
         let _ = fs::remove_dir(&self.path);
     }
@@ -152,6 +157,7 @@ struct Session {
     pid: u32,
     rt: Runtime,
     revision: String,
+    stop_acknowledged: bool,
 }
 impl Session {
     fn start() -> io::Result<Self> {
@@ -195,6 +201,7 @@ impl Session {
             pid,
             rt,
             revision: String::new(),
+            stop_acknowledged: false,
         })
     }
     fn alive(&self) -> bool {
@@ -202,6 +209,7 @@ impl Session {
     }
     fn request(&mut self, op: Command) -> io::Result<Snapshot> {
         let s = request_session(self.pid, op.clone())?;
+        self.stop_acknowledged |= op == Command::Stop;
         self.rt.forget_bootstrap();
         if s.version != VERSION {
             return Err(io::Error::other("Версия движка отличается от версии R2W."));
@@ -232,7 +240,7 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.alive() {
+        if !self.stop_acknowledged && self.alive() {
             let _ = request_session(self.pid, Command::Stop);
         }
         unsafe {

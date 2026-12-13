@@ -21,6 +21,24 @@ function Start-Panel([bool]$Enable) {
     }
     throw "Missing portable window $($app.MainWindowTitle)"
 }
+function Get-SessionCleanupProcess {
+    $helpers=@(Get-Process -Name R2W -ErrorAction Stop | Where-Object { $_.Id -ne $app.Id -and $_.Path -eq $exe })
+    if ($helpers.Count -ne 1 -or $helpers[0].MainWindowHandle -ne 0) {throw 'Ожидается один помощник без окна'}
+    # Сохраняем дескриптор, чтобы ExitCode был доступен и после выхода процесса.
+    [void]$helpers[0].Handle
+    return $helpers[0]
+}
+function Test-SessionCleanup([string]$Path, [System.Diagnostics.Process]$Helper) {
+    if (!$Helper.WaitForExit(15000) -or $Helper.ExitCode -ne 0) {throw 'Помощник очистки не завершился штатно'}
+    $left=@()
+    if (Test-Path -LiteralPath $Path) {
+        $left=@(Get-ChildItem -LiteralPath $Path -Force | ForEach-Object { $_.Name })
+        if ($left.Count -ne 1 -or $left[0] -ne 'WinDivert64.sys') {throw "В папке сеанса остались файлы $left"}
+    }
+    $journal=Join-Path $base ("R2W.data\pending-"+(Split-Path -Leaf $Path)+".json")
+    if ((Test-Path -LiteralPath $journal) -ne ($left.Count -gt 0)) {throw 'Сведения об отложенной очистке не соответствуют файлам сеанса'}
+    [ordered]@{remaining=$left;driverPending=($left.Count -gt 0);helperExited=$true}
+}
 function Stop-Panel {
     $second=Start-Process $exe -ArgumentList '--shutdown-ui' -PassThru
     if (!$second.WaitForExit(15000) -or !$app.WaitForExit(15000)) {throw 'Portable exit timed out'}
@@ -40,14 +58,20 @@ try {
     Assert-Standalone
     if ((Split-Path (Split-Path $child.Path) -Leaf) -notlike "R2W-*") {throw "Unexpected worker path"}
     $runtime=Split-Path $child.Path
+    $helper=Get-SessionCleanupProcess
+    $helper.Refresh()
+    $cpu=$helper.TotalProcessorTime.TotalMilliseconds
+    $watch=[Diagnostics.Stopwatch]::StartNew()
     if ((Test-Path "$runtime\state.json") -or !(Test-Path $state)) {throw 'Worker did not complete IPC handshake'}
     Write-Host 'Portable worker connected'
     foreach ($hostName in 'discord.com','youtube.com','x.com') {
         & curl.exe -q -sS -o NUL --connect-timeout 4 --max-time 8 "https://$hostName/"
     }
     Start-Sleep 2
+    $helper.Refresh()
+    $cost=[ordered]@{workingSet=$helper.WorkingSet64;privateBytes=$helper.PrivateMemorySize64;cpuMs=($helper.TotalProcessorTime.TotalMilliseconds-$cpu);elapsedMs=$watch.ElapsedMilliseconds}
     Stop-Panel
-    if ((Test-Path "$runtime\R2W-Engine.exe") -or (Test-Path "$runtime\WinDivert.dll")) {throw 'Portable runtime cleanup failed'}
+    $normal=Test-SessionCleanup $runtime $helper
     $saved=Get-Content $state -Raw | ConvertFrom-Json
     $count=$saved.catalog.rows.Count
     $history=$saved.catalog.experience.Count
@@ -56,14 +80,18 @@ try {
     $app=Start-Panel $true
     Start-Sleep 6
     $child=Get-Process R2W-Engine -ErrorAction Stop
+    $crashPath=Split-Path $child.Path
+    if ($crashPath -eq $runtime -or (Split-Path -Leaf $crashPath) -notlike "R2W-$($app.Id)-*") {throw 'Нужна новая папка для второго сеанса'}
+    $helper=Get-SessionCleanupProcess
     if ((Get-Content $state -Raw|ConvertFrom-Json).catalog.rows.Count -lt $count) {throw 'Lost portable catalog'}
     if ((Get-Content $state -Raw|ConvertFrom-Json).catalog.experience.Count -lt $history) {throw 'Lost learning history'}
     $app.Kill()
     $app.WaitForExit()
     if (!$child.WaitForExit(10000)) {throw 'Portable worker did not exit after GUI loss'}
+    $crash=Test-SessionCleanup $crashPath $helper
     Assert-Standalone
     Write-Host "Portable catalog $count persisted, owner-loss shutdown passed"
-    [ordered]@{bindings=$count;experience=$history;size=(Get-Item $exe).Length;driverPending=(Test-Path "$runtime\WinDivert64.sys");service=$false} | ConvertTo-Json | Set-Content build/portable-test.json
+    [ordered]@{bindings=$count;experience=$history;size=(Get-Item $exe).Length;driverPending=($normal.driverPending -or $crash.driverPending);normal=$normal;crash=$crash;helper=$cost;service=$false} | ConvertTo-Json -Depth 4 | Set-Content build/portable-test.json
 } finally {
     if ($app -and !$app.HasExited) {Stop-Panel}
 }
