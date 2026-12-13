@@ -342,6 +342,10 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         let d = v.ui.global::<D>();
         assert!(!d.get_inspector().is_empty());
         assert!(d.get_plans().iter().any(|p| p.id == d.get_plan_key()));
+        let summaries = d.get_plans().iter().map(|p| {
+            serde_json::json!({"id": p.id.as_str(), "facts": p.facts.as_str(), "proof": p.proof.as_str()})
+        }).collect::<Vec<_>>();
+        std::fs::write(dir.join("plans.json"), serde_json::to_vec(&summaries)?)?;
         let total = d.get_targets().row_count();
         assert!(total > 0);
         let first = d.get_targets().row_data(0).unwrap();

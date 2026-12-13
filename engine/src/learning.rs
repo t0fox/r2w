@@ -24,10 +24,39 @@ pub struct Entry {
     #[serde(skip)]
     rejected_box: String,
     pub application: bool,
+    // У старых записей владелец неизвестен. Стоимость по-прежнему относится
+    // к рецепту, а серия подтверждений в панели — к конкретному плану.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::PlanRef>,
+    #[serde(default, skip_serializing_if = "crate::boxes::is_zero")]
+    pub plan_successes: u16,
     #[serde(default)]
     cost_fraction: u8,
 }
 impl Entry {
+    pub fn fresh(&self, now: u64) -> bool {
+        self.successes > 0 && fresh(self.success_at, now)
+    }
+
+    pub(crate) fn note_owner(&mut self, box_id: &str, plan_id: &str) {
+        if box_id.is_empty() || plan_id.is_empty() {
+            self.owner = None;
+            self.plan_successes = 0;
+            return;
+        }
+        if !self
+            .owner
+            .as_ref()
+            .is_some_and(|p| p.box_id == box_id && p.plan_id == plan_id)
+        {
+            self.owner = Some(crate::PlanRef {
+                box_id: box_id.to_owned(),
+                plan_id: plan_id.to_owned(),
+            });
+            self.plan_successes = 0;
+        }
+        self.plan_successes = self.plan_successes.saturating_add(1).min(self.successes);
+    }
     pub fn suspended(&self, now: u64) -> bool {
         self.successes > 0
             && self.rejected_at != 0
@@ -41,7 +70,7 @@ impl Entry {
         self.rejected_box.clear();
     }
     fn valid(&self, now: u64) -> bool {
-        self.recipe.compatible(&self.target) && self.successes > 0 && fresh(self.success_at, now)
+        self.recipe.compatible(&self.target) && self.fresh(now)
     }
     pub(crate) fn score(&self, now: u64) -> u32 {
         if self.successes == 0 || !fresh(self.success_at, now) || self.suspended(now) {
@@ -159,6 +188,8 @@ impl Catalog {
                 rejected_by: 0,
                 rejected_box: String::new(),
                 application: false,
+                owner: None,
+                plan_successes: 0,
                 cost_fraction: 0,
             }
         };
@@ -168,6 +199,7 @@ impl Catalog {
     }
     pub(crate) fn learn(&mut self, b: &Binding, attempt: usize) {
         let record = self.learn_cost(&b.target, b.recipe, b.ms, b.at, attempt);
+        record.note_owner(&b.report.box_id, &b.report.plan_id);
         record.application = b.evidence == Evidence::Application;
         record.clear_rejection();
     }

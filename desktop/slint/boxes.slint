@@ -169,6 +169,11 @@ component PlanTile inherits Rectangle {
             program := Mono {width: parent.width - 20px; font-size: 11px; text: root.data.source; color: D.sub; wrap: word-wrap; overflow: clip;}
             TouchArea {mouse-cursor: pointer; clicked => {D.action("copy-plan:" + root.data.id);}}
         }
+        VerticalLayout {
+            padding-left: 11px; padding-right: 11px; padding-bottom: 10px; spacing: 5px;
+            Label { text: "Опыт Discovery"; font-size: 13px; font-weight: 800; }
+            Label { text: root.data.facts; font-size: 12px; color: D.sub; wrap: word-wrap; overflow: clip; }
+        }
     }
 }
 

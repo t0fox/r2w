@@ -403,7 +403,8 @@ impl Catalog {
         row.report.confirmations = row.report.confirmations.max(1).saturating_add(1);
         // Сохраняем дату, задержку и владельца более нового соединения.
         // Для расчёта стоимости используем фактическое время позднего ответа.
-        self.learn_cost(t, recipe, ms, at, attempt);
+        self.learn_cost(t, recipe, ms, at, attempt)
+            .note_owner(&owner.box_id, &owner.plan_id);
         true
     }
 

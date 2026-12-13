@@ -763,8 +763,20 @@ impl Index {
                 .or_else(|| {
                     s.experience
                         .iter()
-                        .find(|r| r.target == *t && r.recipe == b.recipe)
-                        .map(|r| u32::from(r.successes))
+                        .find(|r| {
+                            r.target == *t
+                                && r.recipe == b.recipe
+                                && r.owner.as_ref().is_none_or(|p| {
+                                    p.plan_id == plan_id && p.box_id == b.report.box_id
+                                })
+                        })
+                        .map(|r| {
+                            u32::from(if r.owner.is_some() {
+                                r.plan_successes
+                            } else {
+                                r.successes
+                            })
+                        })
                 });
             search.push(Indexed {
                 family: name,

@@ -765,6 +765,42 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_only_the_confirmations_of_the_last_measured_owner() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("one.test", 100);
+        c.save(row.clone(), 1);
+        let owner = crate::PlanRef::from_binding(&c.rows[0]).unwrap();
+        row.at += 1;
+        c.repeat_success(row.clone(), 1);
+        assert!(c.count_parallel(&owner, &row.target, row.recipe, 102, 3, 1));
+        assert_eq!(c.experience[0].plan_successes, 3);
+        let raw = serde_json::to_value(&c.experience[0]).unwrap();
+        let restored: crate::Entry = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(restored.owner.as_ref(), Some(&owner));
+        assert_eq!(restored.plan_successes, 3);
+
+        let mut old = raw;
+        for field in ["owner", "plan_successes"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        c.experience[0] = serde_json::from_value(old).unwrap();
+        assert!(c.experience[0].owner.is_none());
+        row.at += 2;
+        c.repeat_success(row.clone(), 1);
+        assert_eq!(c.experience[0].successes, 4);
+        assert_eq!(c.experience[0].plan_successes, 1);
+        row.at += 1;
+        c.save_observed(row.clone(), 1, &rst(55));
+        let to = crate::PlanRef::from_binding(&c.rows[0]).unwrap();
+        assert_ne!(owner.box_id, to.box_id);
+        assert_eq!(c.experience[0].owner.as_ref(), Some(&to));
+        assert_eq!(c.experience[0].plan_successes, 1);
+        assert!(!c.count_parallel(&owner, &row.target, row.recipe, 105, 3, 1));
+        assert_eq!(c.experience[0].successes, 5);
+        assert_eq!(c.experience[0].plan_successes, 1);
+    }
+
+    #[test]
     fn measured_transfer_leaves_a_legacy_generic_box_even_with_a_matching_signal() {
         let mut c = crate::Catalog::default();
         let mut one = binding("one.test", 100);

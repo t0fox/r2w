@@ -236,7 +236,17 @@ fn verify_owners(dir: &std::path::Path, ipv6: bool) {
     let (status, _, _, _) = read_session(dir);
     assert_eq!(status.catalog.len(), 5);
     assert_eq!(status.boxes.len(), 3);
+    assert_eq!(status.experience.len(), 5);
     for expected in &engine.config.catalog.rows {
+        let entry = status
+            .experience
+            .iter()
+            .find(|e| e.target == expected.target && e.recipe == expected.recipe)
+            .unwrap();
+        let owner = entry.owner.as_ref().unwrap();
+        assert_eq!(owner.box_id, expected.report.box_id);
+        assert_eq!(owner.plan_id, expected.report.plan_id);
+        assert_eq!(entry.plan_successes, 1);
         let restored = status
             .catalog
             .iter()

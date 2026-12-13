@@ -223,9 +223,9 @@ assert [r[1:3] for r in family if r[1] in ("chat.example1.org", "cdn.example1.or
     ["cdn.example1.org", "Общий план не подошёл"], ["chat.example1.org", "Напрямую работает"]], family
 
 
-def large_box(name, rows, expected_plans, **extra):
+def large_box(name, rows, expected_plans, records=None, **extra):
     fixture = base / f"{name}.json"
-    state = dict(snapshot, catalog=rows, experience=[], **extra)
+    state = dict(snapshot, catalog=rows, experience=records or [], **extra)
     fixture.write_text(json.dumps(state), encoding="utf-8")
     shots = base / name
     subprocess.run([exe, "--ui-test", shots, fixture, "default"], cwd=base, timeout=60, check=True)
@@ -268,7 +268,23 @@ for i, row in enumerate(large_rows):
     programs[plan_id]["successes"] += wins
 layout_box = dict(id="box-без-приметы", network="ethernet", interface=7, backend=1,
                   created=now-78000, updated=now, plans=list(programs.values()))
-layout = large_box("layout-14", large_rows, 14, boxes=[layout_box])
+# В каждой паре записей общие план и сеть, но разные цели. Старые успехи
+# рецепта не входят в новую серию конкретного владельца.
+records = []
+for i, row in enumerate(large_rows[:28]):
+    records.append(dict(target=row["target"], recipe=row["recipe"], successes=100+i,
+                        success_at=row["at"], average_ms=42, average_probes=1, application=False,
+                        owner=dict(box_id=layout_box["id"], plan_id=row["report"]["plan_id"]),
+                        plan_successes=i+1, rejected_at=now if i == 1 else 0))
+records[2].pop("owner")
+records[2].pop("plan_successes")
+records[3]["recipe"] = "Header"
+layout = large_box("layout-14", large_rows, 14, records, boxes=[layout_box])
+summaries = json.loads((base / "layout-14/plans.json").read_bytes())
+assert len(summaries) == 14
+first_plan = next(p["facts"] for p in summaries if p["id"] == f"{1:032x}")
+assert "Повторные успехи · 14\n" in first_plan and "Записей в истории · 2\n" in first_plan
+assert "Клиентское соединение" in first_plan and "порт 443" in first_plan
 target = json.loads((base / "layout-14/catalog.json").read_text(encoding="utf-8"))
 assert target["targets"] == 683 and target["first"] == "node0.example0.org", target
 assert target["rechecking"] and target["evidence"] == "сервер ответил" and target["wins"] == "1", target
@@ -344,6 +360,7 @@ result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),coverage=cover
 print(base, result)
 if "--upstream" in sys.argv[2:]:
     upstream = Path(sys.argv[sys.argv.index("--upstream") + 1]).resolve(strict=True)
+    subprocess.run(["node", root / "qa/compare_plans.mjs", upstream, base], check=True, timeout=30)
     check = subprocess.run(["node", root / "qa/compare_families.mjs", upstream, exe,
                             base / "coverage-mixed.json"], check=True, stdout=subprocess.PIPE,
                            cwd=root, encoding="utf-8", timeout=180)

@@ -4,6 +4,7 @@ use super::*;
 use crate::{BoxInfo, PlanInfo, Proof};
 use engine::{Binding, Entry, Evidence};
 use std::cmp::Reverse;
+mod summary;
 
 pub(super) fn shape(t: &Target) -> String {
     shape_parts(t.shape, t.transport, u16::from(t.profile))
@@ -256,8 +257,10 @@ fn plan_rows(
     owner: Option<&engine::boxes::BoxRecord>,
     index: &Index,
     plans: &Plans<'_>,
+    now: u64,
 ) -> Vec<PlanInfo> {
     let mut left = Vec::new();
+    let history = summary::history(s, owner, now);
     for (&id, group) in plans {
         let saved = owner.and_then(|r| r.plans.iter().find(|p| p.id == id));
         let (recipe, protocol) = if let Some(p) = saved {
@@ -306,6 +309,7 @@ fn plan_rows(
             wins: wins.into(),
             explanation: how(recipe).into(),
             proof: format!("Цели с подтверждением · {confirmed}").into(),
+            facts: summary::facts(s, group, history.get(id)).into(),
             source: catalog::display_recipe(recipe, id).into(),
         };
         left.push((Reverse(successes), Reverse(group.len()), info))
@@ -325,7 +329,7 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
     if !d.get_plan_filter().is_empty() && !plans.contains_key(d.get_plan_filter().as_str()) {
         d.set_plan_filter("".into());
     }
-    sync(d.get_plans(), plan_rows(s, owner, index, plans), |m| {
+    sync(d.get_plans(), plan_rows(s, owner, index, plans, now), |m| {
         d.set_plans(m)
     });
     let mut ids = plans.values().flatten().copied().collect::<Vec<_>>();
@@ -466,7 +470,7 @@ fn surviving_plans_have_their_own_totals_and_no_synthetic_targets() {
     let card = describe(&s, &index, &index.groups[0], 1, &plans, 22);
     assert_eq!(card.count, "0 целей");
     assert_eq!(card.plans, "2 плана");
-    let list = plan_rows(&s, Some(owner), &index, &plans);
+    let list = plan_rows(&s, Some(owner), &index, &plans, 22);
     assert_eq!(list[0].wins, "≥ 82 успеха");
     assert_eq!(list[1].wins, "73 успеха");
     assert!(list[1].source.contains("sni_middle"));
@@ -624,20 +628,27 @@ pub fn toggle_covered(d: &D) {
     target_lines(d, closing);
 }
 
-// Движок ставит последнее подтверждение первым. В истории может быть
-// одна запись для нескольких коробок с одинаковым рецептом.
+// Старую запись без владельца связываем лишь с однозначной привязкой.
 fn latest_row<'a>(s: &Snapshot, index: &'a Index, entry: &Entry) -> Option<&'a str> {
-    let i = s
-        .catalog
-        .iter()
-        .position(|b| b.recipe == entry.recipe && b.target == entry.target)?;
+    let mut matching = s.catalog.iter().enumerate().filter(|(_, b)| {
+        b.recipe == entry.recipe
+            && b.target == entry.target
+            && entry
+                .owner
+                .as_ref()
+                .is_none_or(|p| b.report.box_id == p.box_id && b.report.plan_id == p.plan_id)
+    });
+    let (i, _) = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
     Some(&index.search.get(i)?.identity)
 }
 
 fn experience_text(entry: &Entry) -> String {
     let t = &entry.target;
     format!(
-        "{} {} {} {:?} {} {} {} {}",
+        "{} {} {} {:?} {} {} {} {} {} {}",
         t.host,
         t.endpoint,
         target(t),
@@ -645,7 +656,9 @@ fn experience_text(entry: &Entry) -> String {
         catalog::context(t),
         catalog::group(t),
         shape(t),
-        explanation(entry.recipe)
+        explanation(entry.recipe),
+        entry.owner.as_ref().map_or("", |p| &p.box_id),
+        entry.owner.as_ref().map_or("", |p| &p.plan_id)
     )
     .to_lowercase()
 }
@@ -715,6 +728,17 @@ fn history(
                     3,
                 )
             });
+            if let Some(p) = &r.owner {
+                rows.push(Item {
+                    depth: 1,
+                    ..row(
+                        "План при подтверждении",
+                        count(r.plan_successes as usize, ["успех", "успеха", "успехов"]),
+                        format!("{} · {}", p.box_id, p.plan_id),
+                        1,
+                    )
+                });
+            }
             if r.rejected_at != 0 {
                 rows.push(Item {
                     depth: 1,
