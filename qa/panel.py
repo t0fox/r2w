@@ -16,9 +16,16 @@ exe = Path(shutil.copyfile(src, base / "R2W.exe"))
 data = base / "R2W.data"
 data.mkdir()
 now = int(time.time())
-history = [dict(at=now - (5759-i)*15, system=5., engine=18000000+i*1024,
-                panel=23000000+200*(i%77), gui=(i%99)/40, service=(i%31)/4) for i in range(5760)]
-(data/"history.json").write_text(json.dumps(history), encoding="utf-8")
+
+
+def write_history():
+    # Через 15 секунд первая точка выйдет за сутки. У каждого запуска свои
+    # часы отсчёта, чтобы время отрисовки предыдущего окна не влияло на тест.
+    end = int(time.time())
+    history = [dict(at=end - (5759-i)*15, system=5., engine=18000000+i*1024,
+                    panel=23000000+200*(i%77), gui=(i%99)/40, service=(i%31)/4) for i in range(5760)]
+    (data/"history.json").write_text(json.dumps(history), encoding="utf-8")
+    return history
 
 
 def binding(i):
@@ -70,6 +77,7 @@ fixture.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
 runs = []
 for size in ("normal", "small", "large"):
     shots = base / size
+    history = write_history()
     result = subprocess.run([exe, "--ui-test", shots, fixture, size], cwd=base, timeout=60, stderr=subprocess.PIPE)
     assert result.returncode==0, (result.returncode, result.stderr.decode("utf8","replace"))
     records = json.loads((shots / "report.json").read_text())

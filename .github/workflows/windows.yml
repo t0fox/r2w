@@ -131,6 +131,10 @@ jobs:
         run: |
           python -X utf8 qa/panel.py build/portable/R2W.exe --session --upstream upstream
           if ($LASTEXITCODE) {throw 'Ошибка проверки Slint'}
+          $panel = Get-Content -LiteralPath build/slint-test.json -Raw | ConvertFrom-Json
+          if ($panel.history -ne 5760 -or $panel.frames -ne 60 -or $panel.sizes.Count -ne 3) {
+            throw 'Не проверен полный суточный график во всех трёх размерах окна'
+          }
           $refresh = Get-Content -LiteralPath build/catalog-refresh.json -Raw | ConvertFrom-Json
           if ($refresh.sha256 -ne (Get-FileHash -LiteralPath build/portable/R2W.exe -Algorithm SHA256).Hash) {
             throw 'Проверка обновлений каталога выполнена на другом файле'
