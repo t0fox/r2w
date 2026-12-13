@@ -28,6 +28,7 @@ def section(text, start, end):
 # Временный модуль не включает ввод-вывод и сетевую часть контроллера.
 catalog = source("catalog")
 discovery = source("discovery")
+live = source("live")
 reference = [
     "mod r2o_fallback {",
     section(source("r2o_fallback"), "pub fn tried_key(", "const FIXED_SEQOVL_LENGTHS"),
@@ -39,6 +40,24 @@ reference = [
     "}}",
     section(catalog, "impl Plan {", "#[derive"),
     section(catalog, "fn binding_merge_key(", "fn merge_binding("),
+    # Проверяем разрешение ссылок из истории после объединения. Берём обе
+    # ветви выбора из recipes_json вместе с проверкой исходного текста.
+    "use discovery::outcomes::{plan_key, program_key};",
+    "struct PanelPlan<'a> { text: &'a str }",
+    "impl PanelPlan<'_> {",
+    section(live, "    fn matches_program(", "\n}\n"),
+    "}",
+    "fn history_owner(record: &BoxRecord, snapshot: HistoryKeys) -> Option<&str> {",
+    "let mut plans = HashMap::new();",
+    "let mut by_program = HashMap::<u64, Option<u64>>::new();",
+    "for plan in &record.plans {",
+    "let key = plan_key(&plan.id);",
+    section(live, "                by_program\n                    .entry(program_key(&plan.text))", "\n            }"),
+    "plans.insert(key, plan); }",
+    section(live, "    let owner_key = |plan, program|", "\n"),
+    section(live, "            let key = if plans.contains_key(&snapshot.plan)", "            let mut plan ="),
+    "plans.get(&key).filter(|plan| PanelPlan { text: &plan.text }.matches_program(snapshot.program)).map(|plan| plan.id.as_str())",
+    "}",
 ]
 with (tests / "catalog_replay.rs").open("x", encoding="utf-8", newline="\n") as out:
     out.write((root / "qa/replay.catalog.rs").read_text(encoding="utf-8"))

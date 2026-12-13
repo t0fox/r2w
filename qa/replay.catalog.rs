@@ -28,6 +28,48 @@ struct BoxRecord {
     bindings: Vec<Binding>,
 }
 
+struct HistoryKeys {
+    plan: u64,
+    program: u64,
+}
+
+fn compare_history(reference: &BoxRecord, catalog: &win::Catalog, bits: u16, order: usize) {
+    use win::boxes::{HistoryIndex, HistoryMatch};
+    let index = HistoryIndex::new(&catalog.boxes);
+    let mut entry: win::Entry = serde_json::from_value(serde_json::json!({
+        "target": catalog.rows[0].target, "recipe": "Middle", "success_at": 101,
+        "successes": 11, "average_ms": 14, "average_probes": 1, "rejected_at": 0,
+        "application": false, "plan_successes": 4
+    }))
+    .unwrap();
+    // Первые четыре ID могут остаться, исчезнуть или поменять программу.
+    // Последний изначально отсутствует в каталоге.
+    for recipe in [win::Recipe::Middle, win::Recipe::Header] {
+        entry.recipe = recipe;
+        let program = program_key(&recipe.text().unwrap());
+        for n in 1..=5 {
+            let id = format!("{n:032x}");
+            let key = HistoryKeys {
+                plan: plan_key(&id),
+                program,
+            };
+            // Панель R2O не приписывает опыт неоднозначному ID.
+            let expected = history_owner(reference, key)
+                .filter(|wanted| reference.plans.iter().filter(|p| p.id == *wanted).count() == 1);
+            entry.owner = Some(win::PlanRef {
+                box_id: "local".into(),
+                plan_id: id.clone(),
+            });
+            let actual = match index.resolve(&entry) {
+                HistoryMatch::Exact => Some(id.as_str()),
+                HistoryMatch::Merged(p) => Some(p.id.as_str()),
+                _ => None,
+            };
+            assert_eq!(actual, expected, "{bits} {order} {recipe:?} {id}");
+        }
+    }
+}
+
 fn compare(bits: u16, order: usize) {
     let mut reference = BoxRecord::default();
     let mut catalog = win::Catalog::default();
@@ -158,6 +200,7 @@ fn compare(bits: u16, order: usize) {
     for (actual, expected) in catalog.rows.iter().zip(&reference.bindings) {
         assert_eq!(actual.report.plan_id, expected.plan_id, "{bits} {order}");
     }
+    compare_history(&reference, &catalog, bits, order);
     assert_eq!(catalog.fold_equivalent_plans(), 0, "{bits} {order}");
 }
 
@@ -169,4 +212,5 @@ fn parity_catalog_aliases() {
         }
     }
     println!("Объединение планов по эталону R2O: 8192");
+    println!("Владельцы записей истории после объединения: 81920");
 }
