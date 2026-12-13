@@ -234,4 +234,10 @@ jobs:
         working-directory: upstream
         run: |
           cargo +stable test --locked -p r2o-core
-          cargo +stable test --locked --lib --no-fail-fast -p r2o-datapath -p r2o-controller -p r2o-telegram -p r2o-manager -p r2o-panel
+          cargo +stable test --locked --lib --no-fail-fast -p r2o-datapath -p r2o-controller -p r2o-manager -p r2o-panel
+      - name: Проверить все тесты библиотеки Telegram R2O в отдельном процессе
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-upstream]')
+        working-directory: upstream
+        # Проверка повторного захвата блокировки делит процесс с тестами,
+        # которые запускают внешние программы. Исключаем их одновременный запуск.
+        run: cargo +stable test --locked --lib -p r2o-telegram -- --test-threads=1
