@@ -90,4 +90,81 @@ mod outcomes_replay {
         }
         eprintln!("Restored measurement ranks: {cases}");
     }
+
+    #[test]
+    fn parity_owner_cost_after_restart() {
+        let target = Target::new(
+            "network",
+            3,
+            "192.0.2.1:443".parse().unwrap(),
+            b"history.example",
+            SHAPE_MODERN,
+            1,
+        )
+        .unwrap();
+        let mut cases = 0;
+        for seed in 0u64..16 {
+            let mut catalog = Catalog::default();
+            let mut owners: [reference::Entry; 4] = std::array::from_fn(|_| Default::default());
+            let mut total = reference::Entry::default();
+            for step in 0u64..64 {
+                let at = 1_000_000 + step;
+                let ms = (seed * 3_319 + step * 937) % 65536;
+                let probes = 1 + (seed * 37 + step * 7) % 255;
+                // Сначала заполняем все четыре серии. Затем меняем и повторяем
+                // владельца, в том числе при одинаковом ID в разных коробках.
+                let n = (if step < 4 {
+                    step
+                } else {
+                    step + seed + step / 4
+                } % 4) as usize;
+                let key = format!("box-{}", n / 2);
+                let id = format!("{:032x}", 1 + n % 2);
+                owners[n].record(ms as u16, probes as u8, at);
+                total.record(ms as u16, probes as u8, at);
+                catalog.learn_sample(
+                    &target,
+                    Recipe::Middle,
+                    &key,
+                    &id,
+                    crate::PlanSample {
+                        ms,
+                        at,
+                        attempt: probes as usize,
+                        evidence: Evidence::Protocol,
+                    },
+                );
+                catalog = serde_json::from_slice(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+                catalog.prune_history(at);
+                let active = &catalog.experience[0];
+                assert_eq!(active.successes, total.successes);
+                assert_eq!(active.average_ms, total.average_ms);
+                assert_eq!(active.average_probes, total.average_probes);
+                assert_eq!(active.cost_fraction, total.cost_fraction);
+                assert_eq!(active.score(at), total.rank(at));
+                assert!(active.owns(&key, &id));
+                assert_eq!(catalog.prior_plans.len(), step.min(3) as usize);
+                for (i, expected) in owners.iter().enumerate().filter(|(_, o)| o.successes > 0) {
+                    let key = format!("box-{}", i / 2);
+                    let id = format!("{:032x}", 1 + i % 2);
+                    let entry = catalog
+                        .experience
+                        .iter()
+                        .chain(&catalog.prior_plans)
+                        .find(|e| e.owns(&key, &id))
+                        .unwrap();
+                    assert_eq!(entry.plan_successes, expected.successes);
+                    assert_eq!(entry.success_at, expected.success_at);
+                    assert_eq!(
+                        entry.plan_cost(),
+                        Some((expected.average_ms, expected.average_probes))
+                    );
+                    assert_eq!(entry.separate_cost().cost_fraction, expected.cost_fraction);
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 4000);
+        eprintln!("Замеры по отдельным планам после восстановления: {cases}");
+    }
 }

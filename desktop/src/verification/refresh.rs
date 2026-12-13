@@ -28,6 +28,7 @@ fn drain(v: &mut View, rx: &Receiver<Job>, state: &Snapshot) -> Vec<Command> {
             snapshot.boxes.clear();
             snapshot.domain_state = Default::default();
             snapshot.experience.clear();
+            snapshot.prior_plans.clear();
             snapshot.exclusions = None;
             if op != Command::Monitor {
                 snapshot.outcomes.truncate(1);

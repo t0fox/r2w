@@ -66,6 +66,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="catalog-session-") as work:
                             snapshot, shot], timeout=30, check=True)
         print(f"Цикл {n}, проверено отображение в Slint", info["distribution"],
               "обновлённых ссылок в истории", len(merged))
+    shot = session / "series"
+    subprocess.run([exe, "--ui-test", shot, session / "owners-history.json", "series"],
+                   cwd=session, timeout=30, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    shutil.copyfile(shot / "history-owners.png", build / "history-owners.png")
+    print("Смена плана и возврат, 2 перезапуска, две серии, раздельные замеры и переходы из истории")
     for family in (4, 6):
         shot = session / f"owners-{family}"
         snapshot = session / f"owners-{family}.json"

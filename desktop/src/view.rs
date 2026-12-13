@@ -251,6 +251,7 @@ impl View {
             snapshot.catalog = std::mem::take(&mut prev.catalog);
             snapshot.boxes = std::mem::take(&mut prev.boxes);
             snapshot.experience = std::mem::take(&mut prev.experience);
+            snapshot.prior_plans = std::mem::take(&mut prev.prior_plans);
             snapshot.domain_state = std::mem::take(&mut prev.domain_state);
         }
         if !op.query() {

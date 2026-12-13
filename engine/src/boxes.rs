@@ -672,6 +672,7 @@ impl crate::Catalog {
                 } else {
                     self.experience
                         .iter()
+                        .chain(&self.prior_plans)
                         .find_map(|e| e.binding_successes(b, &b.report.plan_id))
                         .unwrap_or(1)
                         .max(1)
@@ -738,6 +739,15 @@ fn first_seen(b: &Binding) -> u64 {
 mod tests {
     use super::*;
     use crate::{Evidence, Recipe};
+
+    fn sample(at: u64, ms: u64, attempt: usize) -> crate::PlanSample {
+        crate::PlanSample {
+            at,
+            ms,
+            attempt,
+            evidence: Evidence::Protocol,
+        }
+    }
 
     fn binding(host: &str, at: u64) -> Binding {
         Binding {
@@ -898,6 +908,144 @@ mod tests {
     }
 
     #[test]
+    fn history_recovers_the_exact_owner_after_return_and_restart() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("one.test", 100);
+        row.ms = 50;
+        c.save(row.clone(), 2);
+        let a = c.experience[0].owner.clone().unwrap();
+        row.at += 1;
+        row.ms = 90;
+        c.repeat_success(row.clone(), 4);
+        let mut second = row.clone();
+        second.report.box_id = "box-other".into();
+        second.report.plan_id = "b".repeat(32);
+        second.at += 2;
+        second.ms = 1200;
+        c.learn(&second, 9);
+        let raw = serde_json::to_vec(&c).unwrap();
+        let mut c: crate::Catalog = serde_json::from_slice(&raw).unwrap();
+        c.prune(105);
+        row.at = 106;
+        row.ms = 100;
+        c.repeat_success(row, 3);
+        assert_eq!(c.experience[0].owner.as_ref(), Some(&a));
+        assert_eq!(c.experience[0].successes, 4);
+        assert_eq!(c.experience[0].plan_successes, 3);
+        assert_eq!(c.experience[0].average_ms, 360);
+        assert_eq!(c.experience[0].plan_cost(), Some((80, 3)));
+        assert_eq!(c.prior_plans.len(), 1);
+        assert_eq!(c.prior_plans[0].plan_cost(), Some((1200, 9)));
+        assert_eq!(
+            c.prior_plans[0].owner.as_ref().unwrap().plan_id,
+            "b".repeat(32)
+        );
+        c.learn(
+            &Binding {
+                at: 107,
+                ms: 600,
+                ..second.clone()
+            },
+            5,
+        );
+        assert_eq!(c.experience[0].plan_successes, 2);
+        assert_eq!(c.experience[0].plan_cost(), Some((900, 7)));
+        assert_eq!(c.prior_plans[0].plan_cost(), Some((80, 3)));
+        assert_eq!(c.prior_plans[0].owner.as_ref(), Some(&a));
+        let raw = serde_json::to_vec(&c).unwrap();
+        let mut c: crate::Catalog = serde_json::from_slice(&raw).unwrap();
+        c.prune(107);
+        assert_eq!(serde_json::to_vec(&c).unwrap(), raw);
+        c.prune(107 + 7 * 86400);
+        assert!(c.prior_plans.is_empty());
+        assert_eq!(c.experience.len(), 1);
+        c.clear();
+        assert!(c.prior_plans.is_empty());
+        assert!(c.experience.is_empty());
+    }
+
+    #[test]
+    fn history_capacity_is_shared_without_affecting_ranking_or_other_interfaces() {
+        let mut c = crate::Catalog::default();
+        let mut old = binding("other.test", 100);
+        old.report.box_id = "box-a".into();
+        old.report.plan_id = "a".repeat(32);
+        c.learn(&old, 1);
+        let mut next = old.clone();
+        next.target.interface += 1;
+        for i in 0..65 {
+            next.report.plan_id = format!("{i:032x}");
+            next.at = 101 + i;
+            c.learn(&next, 1);
+        }
+        assert_eq!(c.experience.len(), 2);
+        assert_eq!(c.experience[0].successes, 65);
+        assert!(c.scores(&old.target, 170)[old.recipe as usize] > 0);
+        let snapshot = crate::Snapshot {
+            experience: c.experience.clone(),
+            prior_plans: c.prior_plans.clone(),
+            ..Default::default()
+        };
+        assert_eq!(snapshot.plan_history().count(), 64);
+        assert!(
+            snapshot
+                .plan_history()
+                .all(|r| r.target.interface == 2 && r.success_at >= 102)
+        );
+        old.at = 171;
+        c.learn(&old, 1);
+        assert_eq!(c.experience[0].plan_successes, 1);
+        assert_eq!(c.experience[0].successes, 2);
+        assert_eq!(c.prior_plans.len(), 62);
+        next.at = 171;
+        for i in 65..144 {
+            next.report.plan_id = format!("{i:032x}");
+            c.learn(&next, 1);
+            assert_eq!(
+                c.experience[0].owner.as_ref().unwrap().plan_id,
+                next.report.plan_id
+            );
+        }
+        let mut cfg = crate::Config {
+            catalog: c,
+            ..Default::default()
+        };
+        cfg.exclusions = crate::Exclusions::parse("192.0.2.1".into()).unwrap();
+        cfg.remove_excluded().unwrap();
+        assert!(cfg.catalog.experience.is_empty());
+        assert!(cfg.catalog.prior_plans.is_empty());
+    }
+
+    #[test]
+    fn history_separates_rejected_plan_and_keeps_parallel_outcomes_local() {
+        let mut c = crate::Catalog::default();
+        let mut b = binding("one.test", 100);
+        c.save(b.clone(), 1);
+        let a = c.experience[0].owner.clone().unwrap();
+        assert!(c.strike(&b.target, b.recipe, 101, 7));
+        b.at = 103;
+        b.evidence = Evidence::Application;
+        b.report.box_id = "box-b".into();
+        b.report.plan_id = "b".repeat(32);
+        c.learn(&b, 1);
+        assert!(!c.experience[0].suspended(104));
+        assert!(c.prior_plans[0].suspended(104));
+        assert_eq!(c.prior_plans[0].owner.as_ref(), Some(&a));
+        assert!(!c.recover(&b.target, b.recipe, 7));
+        // До перепроверки даже поздний ответ не обновляет привязку.
+        assert!(!c.count_parallel(&a, &b.target, b.recipe, sample(104, 19, 3)));
+        c.rows[0].report.clear_recheck();
+        assert!(c.count_parallel(&a, &b.target, b.recipe, sample(105, 19, 3)));
+        assert_eq!(c.experience[0].plan_successes, 2);
+        assert_eq!(c.experience[0].plan_cost(), Some((10, 2)));
+        assert!(!c.experience[0].application);
+        assert!(c.prior_plans[0].application);
+        assert_eq!(c.prior_plans[0].plan_successes, 1);
+        c.clear();
+        assert!(c.prior_plans.is_empty());
+    }
+
+    #[test]
     fn history_keeps_only_the_confirmations_of_the_last_measured_owner() {
         let mut c = crate::Catalog::default();
         let mut row = binding("one.test", 100);
@@ -905,7 +1053,7 @@ mod tests {
         let owner = crate::PlanRef::from_binding(&c.rows[0]).unwrap();
         row.at += 1;
         c.repeat_success(row.clone(), 1);
-        assert!(c.count_parallel(&owner, &row.target, row.recipe, 102, 3, 1));
+        assert!(c.count_parallel(&owner, &row.target, row.recipe, sample(102, 3, 1)));
         assert_eq!(c.experience[0].plan_successes, 3);
         let raw = serde_json::to_value(&c.experience[0]).unwrap();
         let restored: crate::Entry = serde_json::from_value(raw.clone()).unwrap();
@@ -928,7 +1076,7 @@ mod tests {
         assert_ne!(owner.box_id, to.box_id);
         assert_eq!(c.experience[0].owner.as_ref(), Some(&to));
         assert_eq!(c.experience[0].plan_successes, 1);
-        assert!(!c.count_parallel(&owner, &row.target, row.recipe, 105, 3, 1));
+        assert!(!c.count_parallel(&owner, &row.target, row.recipe, sample(105, 3, 1)));
         assert_eq!(c.experience[0].successes, 5);
         assert_eq!(c.experience[0].plan_successes, 1);
     }

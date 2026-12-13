@@ -701,8 +701,7 @@ fn history(
     now: u64,
 ) -> (usize, usize) {
     let mut entries: Vec<_> = s
-        .experience
-        .iter()
+        .plan_history()
         .filter(|r| matches(&r.target, &experience_text(r)))
         .collect();
     entries.sort_by_key(|r| Reverse(r.success_at.max(r.rejected_at)));
@@ -711,24 +710,43 @@ fn history(
     let plans = HistoryIndex::new(&s.boxes);
     for r in entries {
         let t = &r.target;
-        let identity = catalog::binding_id(t, r.recipe);
+        let identity = catalog::history_id(r);
         let held = r.suspended(now);
         let label = history_label(&plans, r, now);
         let key = format!("history:{identity}");
+        let (ms, probes, sample) = match r.plan_cost() {
+            Some((ms, probes)) => (ms, probes, "по плану"),
+            None => (r.average_ms, r.average_probes, "по рецепту"),
+        };
+        let wins = if let Some(p) = &r.owner
+            && r.plan_successes > 0
+        {
+            let code = p
+                .plan_id
+                .get(p.plan_id.len().saturating_sub(6)..)
+                .unwrap_or_default();
+            format!(
+                "{} · …{code} · {} по плану",
+                p.box_id,
+                count(r.plan_successes as usize, ["успех", "успеха", "успехов"])
+            )
+        } else {
+            format!(
+                "{} по рецепту",
+                count(r.successes as usize, ["успех", "успеха", "успехов"])
+            )
+        };
         if fold(
             rows,
             open,
             key,
             &t.host,
-            format!("{label} · {} мс", r.average_ms),
+            format!("{label} · {ms} мс {sample}"),
             format!(
                 "{} · {} · {} · {}",
                 explanation(r.recipe),
                 shape(t),
-                format!(
-                    "{} по рецепту",
-                    count(r.successes as usize, ["успех", "успеха", "успехов"])
-                ),
+                wins,
                 time(r.success_at)
             ),
             0,
@@ -743,7 +761,10 @@ fn history(
                             "План после объединения"
                         },
                         count(r.plan_successes as usize, ["успех", "успеха", "успехов"]),
-                        format!("{} · {}", p.box_id, p.plan_id),
+                        format!(
+                            "{} · {} · всего по рецепту на тот момент {}",
+                            p.box_id, p.plan_id, r.successes
+                        ),
                         1,
                     )
                 });
@@ -777,7 +798,7 @@ fn history(
                     "Последнее подтверждение",
                     time(r.success_at),
                     format!(
-                        "{} · {} · в среднем проб за проверку {}",
+                        "{} · {} · среднее число проб {sample} {}",
                         t.endpoint,
                         if r.application && t.shape == 5 {
                             "RTP в обе стороны"
@@ -786,7 +807,7 @@ fn history(
                         } else {
                             "Ответ протокола"
                         },
-                        r.average_probes
+                        probes
                     ),
                     3,
                 )
@@ -982,7 +1003,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             format!(
                 "История · {} из {}",
                 saved + recent,
-                s.experience.len() + index.history.len()
+                s.plan_history().count() + index.history.len()
             )
             .into(),
         );
@@ -1162,7 +1183,7 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             let action = if let Some(id) = latest_row(s, index, r) {
                 format!("focus:{id}")
             } else {
-                let key = catalog::binding_id(t, r.recipe);
+                let key = catalog::history_id(r);
                 format!("record:{key}:{} {}", t.host, t.endpoint)
             };
             let held = r.suspended(now);

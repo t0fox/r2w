@@ -63,11 +63,18 @@ fn scope(network: &str, interface: u32, backend: u16) -> String {
         .into()
 }
 
-// История считает опыт программы для цели во всех коробках.
-pub fn binding_id(t: &Target, recipe: engine::Recipe) -> String {
+// При возврате к плану раскрытая строка остаётся у своего владельца.
+// После объединения прежний ID различает независимые серии одной программы.
+pub fn history_id(entry: &engine::Entry) -> String {
+    let identity = (
+        &entry.target,
+        entry.recipe,
+        &entry.owner,
+        &entry.merged_from,
+    );
     format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(t, recipe)).unwrap())
+        Sha256::digest(serde_json::to_vec(&identity).unwrap())
     )
 }
 

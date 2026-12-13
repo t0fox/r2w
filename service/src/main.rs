@@ -352,6 +352,11 @@ impl Service {
             } else {
                 e.config.catalog.domain_state.clone()
             },
+            prior_plans: if cmd.partial() {
+                Vec::new()
+            } else {
+                e.config.catalog.prior_plans.clone()
+            },
             experience: if cmd.partial() {
                 Vec::new()
             } else {

@@ -41,7 +41,7 @@ pub(super) fn history<'a>(
             ..Default::default()
         };
         if !ambiguous {
-            for entry in &s.experience {
+            for entry in s.plan_history() {
                 let Some(source) = &entry.owner else { continue };
                 if source.box_id != owner.id
                     || source.plan_id != p.id

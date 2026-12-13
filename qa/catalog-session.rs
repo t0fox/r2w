@@ -148,8 +148,78 @@ fn transfer_and_restart() {
         baseline.catalog.boxes = status.boxes;
         file.store(&baseline).unwrap();
     }
+    verify_history(&dir, baseline);
     for ipv6 in [false, true] {
         verify_owners(&dir, ipv6);
+    }
+}
+
+// Две коробки обслуживали одну и ту же цель одним рецептом.
+// В первом плане три успеха, во втором два. Среднее по рецепту отличается от обоих.
+fn verify_history(dir: &std::path::Path, mut config: Config) {
+    let c = &mut config.catalog;
+    c.rows.truncate(1);
+    c.experience.retain(|e| e.target == c.rows[0].target);
+    c.domain_state = Default::default();
+    let a = &mut c.rows[0];
+    a.report.confirmations = 3;
+    a.report.recheck_since = None;
+    let mut b = a.clone();
+    b.report.box_id = "box-abcdef12".into();
+    b.report.plan_id = "b".repeat(32);
+    b.report.confirmations = 2;
+    b.at -= 5;
+    let original = &mut c.boxes[0];
+    original.plans.retain(|p| p.id == a.report.plan_id);
+    original.plans[0].successes = 3;
+    let mut other = original.clone();
+    other.id = b.report.box_id.clone();
+    other.plans[0].id = b.report.plan_id.clone();
+    other.plans[0].successes = 2;
+    let mut former = c.experience[0].clone();
+    former.owner = Some(r2w_engine::PlanRef {
+        box_id: b.report.box_id.clone(),
+        plan_id: b.report.plan_id.clone(),
+    });
+    former.successes = 2;
+    former.plan_successes = 2;
+    former.average_ms = 1200;
+    former.average_probes = 9;
+    former.success_at = b.at;
+    c.prior_plans.push(former);
+    let mut active = serde_json::to_value(&c.experience[0]).unwrap();
+    active["successes"] = 5.into();
+    active["plan_successes"] = 3.into();
+    active["average_ms"] = 500.into();
+    active["owner_cost"] =
+        serde_json::json!({"average_ms":80, "average_probes":3, "cost_fraction":0, "successes":3});
+    c.experience[0] = serde_json::from_value(active).unwrap();
+    c.rows.push(b);
+    c.boxes.push(other);
+    let disk = Disk(dir.join("state.json"));
+    for _ in 0..2 {
+        disk.store(&config).unwrap();
+        let (status, _, _, _) = read_session(dir);
+        assert_eq!(status.catalog.len(), 2);
+        assert_eq!(status.boxes.len(), 2);
+        assert_eq!(status.experience.len(), 1);
+        assert_eq!(status.experience[0].successes, 5);
+        assert_eq!(status.experience[0].average_ms, 500);
+        assert_eq!(status.prior_plans.len(), 1);
+        let costs = status
+            .plan_history()
+            .map(|e| (e.plan_successes, e.plan_cost()))
+            .collect::<Vec<_>>();
+        assert_eq!(costs, [(3, Some((80, 3))), (2, Some((1200, 9)))]);
+        fs::write(
+            dir.join("owners-history.json"),
+            serde_json::to_vec(&status).unwrap(),
+        )
+        .unwrap();
+        config.catalog.experience = status.experience;
+        config.catalog.prior_plans = status.prior_plans;
+        config.catalog.boxes = status.boxes;
+        config.catalog.rows = status.catalog;
     }
 }
 
@@ -194,6 +264,7 @@ fn read_session(dir: &std::path::Path) -> (Snapshot, Snapshot, Snapshot, u128) {
         assert_eq!(partial.network_epoch, status.network_epoch);
         assert!(partial.catalog.is_empty() && partial.boxes.is_empty());
         assert!(partial.experience.is_empty() && partial.domain_state.empty());
+        assert!(partial.prior_plans.is_empty());
         assert!(partial.exclusions.is_none());
     }
     if status.catalog.len() == 683 {

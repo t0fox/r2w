@@ -296,6 +296,14 @@ pub struct Binding {
     pub at: u64,
     pub ms: u64,
 }
+
+pub(crate) struct PlanSample {
+    pub at: u64,
+    pub ms: u64,
+    pub attempt: usize,
+    pub evidence: Evidence,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Catalog {
     pub rows: Vec<Binding>,
@@ -303,6 +311,8 @@ pub struct Catalog {
     pub boxes: Vec<crate::boxes::BoxRecord>,
     #[serde(default)]
     pub experience: Vec<crate::Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_plans: Vec<crate::Entry>,
     #[serde(
         default,
         skip_serializing_if = "crate::domain_state::DomainState::empty"
@@ -375,11 +385,9 @@ impl Catalog {
         owner: &crate::PlanRef,
         t: &Target,
         recipe: Recipe,
-        at: u64,
-        ms: u64,
-        attempt: usize,
+        sample: PlanSample,
     ) -> bool {
-        let Some(i) = self.best_row(t, |b| self.usable(b, t, at)) else {
+        let Some(i) = self.best_row(t, |b| self.usable(b, t, sample.at)) else {
             return false;
         };
         let row = &mut self.rows[i];
@@ -403,8 +411,7 @@ impl Catalog {
         row.report.confirmations = row.report.confirmations.max(1).saturating_add(1);
         // Сохраняем дату, задержку и владельца более нового соединения.
         // Для расчёта стоимости используем фактическое время позднего ответа.
-        self.learn_cost(t, recipe, ms, at, attempt)
-            .note_owner(&owner.box_id, &owner.plan_id);
+        self.learn_sample(t, recipe, &owner.box_id, &owner.plan_id, sample);
         true
     }
 

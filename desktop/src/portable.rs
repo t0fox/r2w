@@ -231,6 +231,7 @@ impl Session {
                     rows: s.catalog.clone(),
                     boxes: s.boxes.clone(),
                     experience: s.experience.clone(),
+                    prior_plans: s.prior_plans.clone(),
                     domain_state: s.domain_state.clone(),
                 },
             };
@@ -325,6 +326,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
     if !brief {
         snapshot.exclusions = Some(c.exclusions);
         snapshot.experience = c.catalog.experience;
+        snapshot.prior_plans = c.catalog.prior_plans;
         snapshot.domain_state = c.catalog.domain_state;
         snapshot.catalog = c.catalog.rows;
         snapshot.boxes = c.catalog.boxes;

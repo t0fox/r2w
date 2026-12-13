@@ -32,6 +32,10 @@ pub struct Entry {
     pub plan_successes: u16,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub merged_from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_cost: Option<PlanCost>,
+    #[serde(default, skip_serializing_if = "crate::boxes::is_zero")]
+    rank_only: bool,
     #[serde(default)]
     cost_fraction: u8,
 }
@@ -43,7 +47,7 @@ impl Entry {
     // Старые каталоги содержат только общий счётчик по рецепту.
     // При известном владельце учитываем исключительно его серию.
     pub fn binding_successes(&self, b: &Binding, plan_id: &str) -> Option<u32> {
-        if self.target != b.target || self.recipe != b.recipe {
+        if self.rank_only || self.target != b.target || self.recipe != b.recipe {
             return None;
         }
         let Some(p) = &self.owner else {
@@ -56,27 +60,51 @@ impl Entry {
             .then_some(self.plan_successes.into())
     }
 
-    pub(crate) fn note_owner(&mut self, box_id: &str, plan_id: &str) {
-        if box_id.is_empty() || plan_id.is_empty() {
-            self.owner = None;
-            self.merged_from.clear();
-            self.plan_successes = 0;
-            return;
+    pub fn plan_cost(&self) -> Option<(u16, u8)> {
+        if self.owner.is_none() || self.plan_successes == 0 || self.plan_successes > self.successes
+        {
+            return None;
         }
-        if !self
-            .owner
+        if let Some(cost) = &self.owner_cost {
+            return (cost.successes > 0 && cost.successes <= self.plan_successes)
+                .then_some((cost.average_ms, cost.average_probes));
+        }
+        (self.plan_successes == self.successes).then_some((self.average_ms, self.average_probes))
+    }
+
+    fn owns(&self, box_id: &str, plan_id: &str) -> bool {
+        self.owner
             .as_ref()
             .is_some_and(|p| p.box_id == box_id && p.plan_id == plan_id)
-        {
-            self.owner = Some(crate::PlanRef {
-                box_id: box_id.to_owned(),
-                plan_id: plan_id.to_owned(),
-            });
-            self.merged_from.clear();
-            self.plan_successes = 0;
-        }
-        self.plan_successes = self.plan_successes.saturating_add(1).min(self.successes);
     }
+
+    fn clear_series(&mut self) {
+        self.owner = None;
+        self.plan_successes = 0;
+        self.merged_from.clear();
+        self.owner_cost = None;
+    }
+
+    fn measured(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|p| !p.box_id.is_empty() && crate::boxes::valid_plan_id(&p.plan_id))
+            && self.plan_successes > 0
+            && self.plan_successes <= self.successes
+    }
+
+    fn separate_cost(&self) -> PlanCost {
+        match self.owner_cost {
+            Some(cost) if cost.successes <= self.plan_successes => PlanCost {
+                success_at: self.success_at,
+                ..cost
+            },
+            None if self.plan_successes == self.successes => self.total_cost(),
+            // Старый общий замер нельзя отнести к последней программе.
+            _ => PlanCost::default(),
+        }
+    }
+
     pub fn suspended(&self, now: u64) -> bool {
         self.successes > 0
             && self.rejected_at != 0
@@ -99,6 +127,41 @@ impl Entry {
             evidence_rank(self, now)
         }
     }
+    fn total_cost(&self) -> PlanCost {
+        PlanCost {
+            average_ms: self.average_ms,
+            average_probes: self.average_probes,
+            cost_fraction: self.cost_fraction,
+            successes: self.successes,
+            success_at: self.success_at,
+        }
+    }
+
+    fn record_total(&mut self, ms: u16, probes: u8, now: u64) {
+        let mut cost = self.total_cost();
+        cost.record_cost(ms, probes, now);
+        self.average_ms = cost.average_ms;
+        self.average_probes = cost.average_probes;
+        self.cost_fraction = cost.cost_fraction;
+        self.successes = cost.successes;
+        self.success_at = now;
+    }
+}
+
+// Отдельная оценка нужна только после смены владельца. В обычном случае
+// все измерения рецепта относятся к одной программе.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+struct PlanCost {
+    average_ms: u16,
+    average_probes: u8,
+    successes: u16,
+    cost_fraction: u8,
+    // Время последнего измерения хранится в самой записи истории.
+    #[serde(skip)]
+    success_at: u64,
+}
+
+impl PlanCost {
     fn record_cost(&mut self, ms: u16, probes: u8, now: u64) {
         if self.successes != 0 && fresh(self.success_at, now) {
             let previous_weight = i32::from(self.successes.min(3));
@@ -161,10 +224,72 @@ fn evidence_rank(entry: &Entry, now: u64) -> u32 {
     REPEATED_EVIDENCE_RANK * 2 - cost
 }
 
+impl crate::Snapshot {
+    pub fn plan_history(&self) -> impl Iterator<Item = &Entry> {
+        self.experience
+            .iter()
+            .chain(&self.prior_plans)
+            .filter(|r| !r.rank_only)
+    }
+}
+
 impl Catalog {
+    // Правило вытеснения из Outcomes. Активную оценку рецепта оставляем
+    // для подбора, даже если его прежняя серия уже не помещается в историю.
+    fn limit_history(&mut self, now: u64) {
+        if self.experience.len() + self.prior_plans.len() <= CAPACITY {
+            return;
+        }
+        let active = self.experience.iter().filter(|e| !e.rank_only).count();
+        let excess = (active + self.prior_plans.len()).saturating_sub(CAPACITY);
+        for _ in 0..excess {
+            let oldest = self
+                .experience
+                .iter()
+                .chain(&self.prior_plans)
+                .enumerate()
+                // Первой идёт только что записанная серия. При нескольких
+                // ответах за одну секунду сначала вытесняем более старую.
+                .filter(|(_, r)| !r.rank_only)
+                .min_by_key(|(i, r)| {
+                    (
+                        *i == 0,
+                        r.fresh(now),
+                        r.success_at.max(r.rejected_at),
+                        std::cmp::Reverse(*i),
+                    )
+                })
+                .map(|(i, _)| i)
+                .unwrap();
+            if oldest < self.experience.len() {
+                let r = &mut self.experience[oldest];
+                r.clear_series();
+                r.rank_only = true;
+            } else {
+                self.prior_plans.remove(oldest - self.experience.len());
+            }
+        }
+    }
+
     pub(crate) fn prune_history(&mut self, now: u64) {
         self.experience.retain(|entry| entry.valid(now));
         self.experience.truncate(CAPACITY);
+        self.prior_plans.truncate(CAPACITY);
+        for r in &mut self.experience {
+            if r.rank_only || r.plan_successes > r.successes {
+                r.clear_series();
+            }
+        }
+        self.prior_plans.retain(|e| {
+            !e.rank_only
+                && e.measured()
+                && e.valid(now)
+                && self
+                    .experience
+                    .iter()
+                    .any(|r| r.recipe == e.recipe && r.target == e.target)
+        });
+        self.limit_history(now);
         self.limit_strikes(now, STRIKE_CAPACITY);
     }
     fn limit_strikes(&mut self, now: u64, limit: usize) {
@@ -189,7 +314,7 @@ impl Catalog {
             active -= 1;
         }
     }
-    fn touch(&mut self, target: &Target, recipe: Recipe) -> &mut Entry {
+    fn touch(&mut self, target: &Target, recipe: Recipe) {
         let entries = &mut self.experience;
         let entry = if let Some(i) = entries
             .iter()
@@ -211,36 +336,101 @@ impl Catalog {
                 owner: None,
                 plan_successes: 0,
                 merged_from: String::new(),
+                owner_cost: None,
+                rank_only: false,
                 cost_fraction: 0,
             }
         };
         entries.insert(0, entry);
-        entries.truncate(CAPACITY);
-        &mut entries[0]
+        if entries.len() > CAPACITY
+            && let Some(old) = entries.pop()
+        {
+            self.prior_plans
+                .retain(|e| e.recipe != old.recipe || e.target != old.target);
+        }
     }
     pub(crate) fn learn(&mut self, b: &Binding, attempt: usize) {
-        let record = self.learn_cost(&b.target, b.recipe, b.ms, b.at, attempt);
-        record.note_owner(&b.report.box_id, &b.report.plan_id);
-        record.application = b.evidence == Evidence::Application;
-        record.clear_rejection();
+        self.learn_sample(
+            &b.target,
+            b.recipe,
+            &b.report.box_id,
+            &b.report.plan_id,
+            crate::PlanSample {
+                ms: b.ms,
+                at: b.at,
+                attempt,
+                evidence: b.evidence.clone(),
+            },
+        );
+        self.experience[0].clear_rejection();
     }
-    pub(crate) fn learn_cost(
+
+    pub(crate) fn learn_sample(
         &mut self,
         t: &Target,
         recipe: Recipe,
-        ms: u64,
-        at: u64,
-        attempt: usize,
-    ) -> &mut Entry {
-        let record = self.touch(t, recipe);
-        record.record_cost(
-            ms.min(u16::MAX as u64) as u16,
-            attempt.clamp(1, 255) as u8,
+        box_id: &str,
+        plan_id: &str,
+        sample: crate::PlanSample,
+    ) {
+        let crate::PlanSample {
+            ms,
             at,
-        );
-        record.success_at = at;
-        record
+            attempt,
+            evidence,
+        } = sample;
+        self.touch(t, recipe);
+        let record = &mut self.experience[0];
+        let ms = ms.min(u16::MAX as u64) as u16;
+        let probes = attempt.clamp(1, 255) as u8;
+        if !record.fresh(at) || record.rank_only {
+            record.clear_series();
+            record.rank_only = false;
+        }
+        let changed = !record.owns(box_id, plan_id);
+        let mut cost = record.separate_cost();
+        if changed {
+            // До изменения времени и стоимости сохраняем все измерения прежнего
+            // владельца. В очереди подбора по-прежнему одна оценка на рецепт.
+            let previous = self
+                .prior_plans
+                .iter()
+                .position(|old| {
+                    old.recipe == recipe
+                        && &old.target == t
+                        && old.owns(box_id, plan_id)
+                        && old.fresh(at)
+                })
+                .map(|i| self.prior_plans.remove(i));
+            if record.measured() {
+                self.prior_plans.insert(0, record.clone());
+            }
+            record.plan_successes = previous.as_ref().map_or(0, |p| p.plan_successes);
+            cost = previous
+                .as_ref()
+                .map(Entry::separate_cost)
+                .unwrap_or_default();
+            record.owner_cost = None;
+            record.merged_from = previous.map(|p| p.merged_from).unwrap_or_default();
+            record.owner = (!box_id.is_empty() && !plan_id.is_empty()).then(|| crate::PlanRef {
+                box_id: box_id.to_owned(),
+                plan_id: plan_id.to_owned(),
+            });
+        }
+        if record.owner.is_some() {
+            if record.owner_cost.is_some() || record.plan_successes != record.successes {
+                cost.record_cost(ms, probes, at);
+                record.owner_cost = Some(cost);
+            }
+            record.plan_successes = record.plan_successes.saturating_add(1);
+        }
+        record.application = evidence == Evidence::Application;
+        record.record_total(ms, probes, at);
+        if changed {
+            self.limit_history(at);
+        }
     }
+
     pub(crate) fn strike(&mut self, t: &Target, recipe: Recipe, at: u64, id: u64) -> bool {
         let Some(index) = self.experience.iter().position(|e| {
             &e.target == t && e.recipe == recipe && e.successes > 0 && fresh(e.success_at, at)
@@ -314,6 +504,7 @@ impl Catalog {
         self.rows.clear();
         self.boxes.clear();
         self.experience.clear();
+        self.prior_plans.clear();
         self.domain_state = Default::default();
     }
 }

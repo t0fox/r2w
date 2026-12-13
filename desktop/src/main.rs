@@ -130,6 +130,7 @@ fn redact(s: &mut Snapshot) {
     s.activity.clear();
     s.outcomes.clear();
     s.experience.clear();
+    s.prior_plans.clear();
     s.boxes.clear();
     s.path_checks.clear();
     s.domain_state = Default::default();

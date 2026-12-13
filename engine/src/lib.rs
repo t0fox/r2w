@@ -284,6 +284,8 @@ pub struct Snapshot {
     pub boxes: Vec<boxes::BoxRecord>,
     #[serde(default)]
     pub experience: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_plans: Vec<Entry>,
     #[serde(default, skip_serializing_if = "domain_state::DomainState::empty")]
     pub domain_state: domain_state::DomainState,
     pub log: Vec<String>,

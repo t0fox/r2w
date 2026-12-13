@@ -9,9 +9,9 @@ impl crate::Catalog {
     pub fn fold_equivalent_plans(&mut self) -> usize {
         let removed = self.fold_box_plans();
         // В том числе исправляем каталог, уже объединённый старой версией.
-        if self.experience.iter().any(|e| e.owner.is_some()) {
+        if !self.prior_plans.is_empty() || self.experience.iter().any(|e| e.owner.is_some()) {
             let index = HistoryIndex::new(&self.boxes);
-            for entry in &mut self.experience {
+            for entry in self.experience.iter_mut().chain(&mut self.prior_plans) {
                 if let HistoryMatch::Merged(plan) = index.resolve(entry)
                     && entry.plan_successes != 0
                     && entry.plan_successes <= entry.successes

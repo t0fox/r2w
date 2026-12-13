@@ -59,6 +59,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     v.ui.window()
         .set_size(slint::LogicalSize::new(size.0, size.1));
+    if args.get(3).is_some_and(|s| s == "series") {
+        return capture_series(v, &dir, &snapshot);
+    }
     if args.get(3).is_some_and(|s| s == "coverage") {
         return capture_coverage(v, &dir);
     }
@@ -970,6 +973,75 @@ fn check_box_refresh(
 
 // Режим проверяет только модель карточки и переходы по ней. Подготовленные
 // привязки и наблюдения поступают через тот же снимок, что при обычном запуске.
+fn capture_series(
+    mut v: View,
+    dir: &std::path::Path,
+    data: &Snapshot,
+) -> Result<(), Box<dyn std::error::Error>> {
+    v.navigate(2);
+    v.action("tab:5");
+    let items =
+        v.ui.global::<D>()
+            .get_rows()
+            .iter()
+            .filter(|r| r.id.starts_with("fold:history:"))
+            .collect::<Vec<_>>();
+    assert_eq!(items.len(), 2);
+    assert_ne!(items[0].id, items[1].id);
+    snapshot(&v, dir, "history-owners")?;
+    for (i, entry) in data.plan_history().enumerate() {
+        let owner = entry.owner.as_ref().unwrap();
+        let (ms, probes) = entry.plan_cost().unwrap();
+        assert!(items[i].value.contains(&format!("{ms} мс по плану")));
+        assert!(items[i].note.contains(owner.box_id.as_str()));
+        assert!(
+            items[i]
+                .note
+                .contains(&format!("{} успеха по плану", entry.plan_successes))
+        );
+        v.action(&items[i].id);
+        let rows = v.ui.global::<D>().get_rows();
+        let links = rows
+            .iter()
+            .filter(|r| r.id.starts_with("history-plan:"))
+            .collect::<Vec<_>>();
+        assert_eq!(links.len(), 1);
+        assert!(
+            rows.iter()
+                .any(|r| r.note.contains(&format!("по плану {probes}")))
+        );
+        v.action(&links[0].id);
+        let d = v.ui.global::<D>();
+        assert_eq!(d.get_plan_key(), owner.plan_id.as_str());
+        assert_eq!(d.get_box_info().code, owner.box_id.as_str());
+        assert_eq!(d.get_targets().row_count(), 1);
+        assert_eq!(
+            d.get_targets().row_data(0).unwrap().plan,
+            owner.plan_id.as_str()
+        );
+        assert!(d.get_plans().iter().any(|p| p.id == d.get_plan_key()
+            && p.facts.contains(&format!(
+                "Повторные успехи · {}\n",
+                entry.plan_successes - 1
+            ))));
+        v.action("back");
+        v.action(&items[i].id);
+    }
+    for item in items {
+        v.action(&item.id);
+    }
+    assert_eq!(
+        v.ui.global::<D>()
+            .get_rows()
+            .iter()
+            .filter(|r| r.id.starts_with("history-plan:"))
+            .count(),
+        2
+    );
+    snapshot(&v, dir, "history-expanded")?;
+    Ok(())
+}
+
 fn capture_coverage(mut v: View, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     v.navigate(2);
     v.action("tab:2");

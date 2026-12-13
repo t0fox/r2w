@@ -763,6 +763,7 @@ impl Index {
                 .or_else(|| {
                     s.experience
                         .iter()
+                        .chain(&s.prior_plans)
                         .find_map(|r| r.binding_successes(b, &plan_id))
                 });
             search.push(Indexed {

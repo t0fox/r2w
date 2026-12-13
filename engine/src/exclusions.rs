@@ -88,6 +88,7 @@ impl Config {
         }
         let c = &mut self.catalog;
         c.experience.retain(|entry| !list.matches(&entry.target));
+        c.prior_plans.retain(|entry| !list.matches(&entry.target));
         let before = c.rows.len();
         let mut removed = HashSet::new();
         c.rows.retain(|b| {

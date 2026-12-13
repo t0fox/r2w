@@ -373,5 +373,9 @@ if "--session" in sys.argv[2:]:
     subprocess.run([sys.executable, "-B", "-X", "utf8", root / "qa/catalog_session.py",
                     exe, base / "layout-14.json", *([upstream] if "--upstream" in sys.argv[2:] else [])],
                    check=True, timeout=300)
+    # Проверяем снимок после двух запусков движка с одной целью в двух коробках.
+    picture = (root / "build/history-owners.png").read_bytes()
+    assert picture.startswith(b"\x89PNG\r\n\x1a\n")
+    assert int.from_bytes(picture[16:20], "big") >= 720
 if "--scroll" in sys.argv[2:]:
     subprocess.run([sys.executable, "-B", root / "qa/scroll.py", exe, maximum], check=True, timeout=45)

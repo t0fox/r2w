@@ -341,12 +341,14 @@ impl Engine {
             let catalog = &mut self.config.catalog;
             let count = catalog.rows.len()
                 + catalog.experience.len()
+                + catalog.prior_plans.len()
                 + catalog.boxes.len()
                 + catalog.domain_state.observations.len();
             catalog.prune(now());
             if count
                 != catalog.rows.len()
                     + catalog.experience.len()
+                    + catalog.prior_plans.len()
                     + catalog.boxes.len()
                     + catalog.domain_state.observations.len()
             {
@@ -442,9 +444,12 @@ impl Engine {
                     &owner,
                     &f.target,
                     f.recipe,
-                    now(),
-                    ms,
-                    f.attempt,
+                    crate::PlanSample {
+                        at: now(),
+                        ms,
+                        attempt: f.attempt,
+                        evidence,
+                    },
                 )
             {
                 if let Some(execution) =
