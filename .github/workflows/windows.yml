@@ -102,6 +102,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build installer
         run: ./packaging/build.ps1
+      - name: Проверить переименование свободной и занятой папок установки
+        run: python -B -X utf8 qa/installer_rename.py "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
       - name: Сверить встроенные файлы с текущей сборкой Windows
         run: python -X utf8 qa/verify_portable.py
       - name: Check Windows packet selection with the packaged WinDivert DLL

@@ -1,6 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "rename.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
@@ -225,7 +226,7 @@ Section
   ; Восстанавливаем прежнюю папку при прерывании между переименованиями.
   IfFileExists "$Old\app\r2w-service.exe" haveApp
   IfFileExists "$Old\previous\r2w-service.exe" 0 haveApp
-  Rename "$Old\previous" "$Old\app"
+  !insertmacro RenameFolder "$Old\previous" "$Old\app" error
   haveApp:
   !insertmacro Retire stage
   IfFileExists "$INSTDIR\stage\*.*" error
@@ -257,9 +258,7 @@ Section
   StrCpy $StageCode 41
   !insertmacro Retire previous
   StrCpy $INSTDIR $R7
-  ClearErrors
-  Rename "$Old\app" "$Old\previous"
-  IfErrors resume
+  !insertmacro RenameFolder "$Old\app" "$Old\previous" resume
   StrCpy $StageCode 42
   IfFileExists "$Old\previous\state.json" 0 activate
   ClearErrors
@@ -271,10 +270,9 @@ Section
   Goto error
   activate:
   StrCpy $StageCode 50
+  StrCpy $Failure "Не удалось переместить проверенные файлы в папку приложения. Закройте R2W и повторите установку."
+  !insertmacro RenameFolder "$INSTDIR\stage" "$INSTDIR\app" restore
   StrCpy $Failure "Служба не прошла проверку запуска. Выполняется откат."
-  ClearErrors
-  Rename "$INSTDIR\stage" "$INSTDIR\app"
-  IfErrors restore
   ${If} $HadOld = 0
     StrCpy $StageCode 60
     !insertmacro SC 'create R2WDesktop binPath= "\"$INSTDIR\app\r2w-service.exe\"" start= auto DisplayName= "R2W Desktop"' rollback
@@ -334,12 +332,10 @@ Section
     nsExec::ExecToLog '"$SYSDIR\sc.exe" delete R2WDesktop'
     Pop $0
   ${EndIf}
-  ClearErrors
-  Rename "$INSTDIR\app" "$INSTDIR\stage"
-  IfErrors error
+  !insertmacro RenameFolder "$INSTDIR\app" "$INSTDIR\stage" error
   restore:
   ${If} $HadOld = 1
-    Rename "$Old\previous" "$Old\app"
+    !insertmacro RenameFolder "$Old\previous" "$Old\app" error
     ${If} $ChangedPath == 1
       !insertmacro SC 'config R2WDesktop binPath= "\"$Old\app\r2w-service.exe\""' error
     ${EndIf}
