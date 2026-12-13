@@ -166,10 +166,21 @@ domain_state = dict(observations=[
     observation("cdn.example1.org", 4), observation("chat.example1.org", 18, ""),
     observation("v6.example1.org", 1, "c", 6, 1)])
 shared = base / "shared.json"
+# Вторая коробка предложила план, а подтверждение осталось в первой.
+context = dict(network="ethernet", interface=7, backend=1, profile=2, prefix=False, source="saved",
+               picked=dict(box_id=alternate["id"], plan_id="c"*32),
+               saved=dict(box_id=first_box["id"], plan_id="a"*32))
+event = dict(activity[1], warm=False, stage="protocol", execution=context)
+other = dict(event, id=32, execution=dict(context, network="wifi", source="standard", picked=None, saved=None))
 shared.write_text(json.dumps(dict(snapshot, catalog=[bound, tentative], domain_state=domain_state,
-                                  boxes=[first_box, alternate], experience=[])), encoding="utf-8")
+                                  boxes=[first_box, alternate], experience=[], activity=[],
+                                  outcomes=[event, other], stats=dict(active=0, applied=2, protocol=2,
+                                                                    own_trials=1, own_replies=1))), encoding="utf-8")
 shots = base / "shared"
-subprocess.run([exe, "--ui-test", shots, shared, "default"], cwd=base, timeout=60, check=True)
+subprocess.run([exe, "--ui-test", shots, shared, "execution"], cwd=base, timeout=60, check=True)
+assert (shots / "execution.png").stat().st_size > 5000
+assert json.loads((shots / "execution.json").read_bytes()) == [
+    [alternate["id"], "c"*32], [first_box["id"], "a"*32]]
 owners = json.loads((shots / "filters.json").read_bytes())["distribution"]
 assert owners == [["box-00000001", 1, 2], ["box-00000002", 1, 1]], owners
 assert (shots / "provisional.png").stat().st_size > 5000

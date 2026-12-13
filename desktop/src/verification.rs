@@ -49,6 +49,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let size = match args.get(3).map(String::as_str) {
         Some("small") => (720., 520.),
         Some("default") => (1180., 780.),
+        Some("execution") => (1180., 1040.),
         Some("large") => (1440., 960.),
         _ => (1280., 832.),
     };
@@ -453,7 +454,93 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
     if let Some(flow) = flow {
         let n = v.ui.global::<D>().get_rows().row_count();
         v.action(flow.id.as_str());
-        assert_eq!(v.ui.global::<D>().get_rows().row_count(), n + 3);
+        let event = data
+            .activity
+            .first()
+            .or_else(|| data.outcomes.first())
+            .unwrap();
+        let execution = event.execution.as_ref();
+        let extra = execution.map_or(0, |x| 1 + usize::from(x.picked.is_some()));
+        assert_eq!(v.ui.global::<D>().get_rows().row_count(), n + 3 + extra);
+        if let Some(x) = execution
+            && let (Some(picked), Some(saved)) = (&x.picked, &x.saved)
+            && !picked.box_id.is_empty()
+        {
+            snapshot(&v, &dir, "execution")?;
+            let rows = v.ui.global::<D>().get_rows();
+            let origin = rows
+                .iter()
+                .find(|r| r.id.starts_with("origin:"))
+                .unwrap()
+                .id;
+            let focus = rows.iter().find(|r| r.id.starts_with("focus:")).unwrap().id;
+            let mut opened = Vec::new();
+            for (id, expected) in [(origin, picked), (focus, saved)] {
+                v.action(&id);
+                let d = v.ui.global::<D>();
+                assert_eq!(d.get_page(), 2);
+                let owner = catalog::code(&d.get_inspector()).to_owned();
+                assert_eq!(owner, expected.box_id);
+                assert_eq!(d.get_plan_key().as_str(), expected.plan_id);
+                if id.starts_with("focus:") {
+                    assert_eq!(d.get_targets().row_count(), 1);
+                }
+                opened.push((owner, d.get_plan_key().to_string()));
+                v.action("back");
+            }
+            serde_json::to_writer(
+                std::fs::File::create_new(dir.join("execution.json"))?,
+                &opened,
+            )?;
+            let common = engine::PlanRef {
+                box_id: String::new(),
+                plan_id: saved.plan_id.clone(),
+            };
+            v.action(&catalog::origin_link(x, &common));
+            let plan_links = |v: &View| {
+                v.ui.global::<D>()
+                    .get_rows()
+                    .iter()
+                    .filter(|r| r.id.starts_with("plan:"))
+                    .count()
+            };
+            assert_eq!(plan_links(&v), 1);
+            let mut other = x.clone();
+            other.network.push_str("-other");
+            v.action(&catalog::origin_link(&other, &common));
+            assert_eq!(plan_links(&v), 0);
+            v.navigate(2);
+            v.action("tab:5");
+            v.ui.global::<D>().set_network(true);
+            v.render();
+            let count = data
+                .outcomes
+                .iter()
+                .filter(|r| {
+                    r.execution
+                        .as_ref()
+                        .is_some_and(|x| x.network == data.network)
+                })
+                .count();
+            let head =
+                v.ui.global::<D>()
+                    .get_rows()
+                    .iter()
+                    .find(|r| r.label == "Последние замеры")
+                    .unwrap();
+            assert_eq!(head.value.as_str(), count.to_string());
+            v.navigate(1);
+            v.ui.global::<D>().set_query(picked.plan_id.as_str().into());
+            v.render();
+            let filtered =
+                v.ui.global::<D>()
+                    .get_rows()
+                    .iter()
+                    .filter(|r| r.id.starts_with("fold:event"))
+                    .count();
+            assert_eq!(filtered, 1);
+            v.navigate(1);
+        }
     }
     v.action("freeze");
     assert!(v.ui.global::<D>().get_frozen());

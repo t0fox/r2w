@@ -397,7 +397,12 @@ fn open() {
         with_view(|v| v.navigate(page));
         move_timer()
     });
-    d.on_filter_changed(|| with_view(View::render));
+    d.on_filter_changed(|| {
+        with_view(|v| {
+            v.ui.global::<D>().set_program_scope("".into());
+            v.render()
+        })
+    });
     d.on_filter_targets(|| with_view(|v| v.filter_targets()));
     track_motion(&ui);
     d.on_apply(|| with_view(View::apply));

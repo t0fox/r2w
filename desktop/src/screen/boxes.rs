@@ -613,29 +613,15 @@ fn history(
             rows.push(Item { depth: 1, ..item });
         }
     }
-    if network {
-        rows.push(row(
-            "Последние замеры",
-            "",
-            "Выберите «Все сети». Для замеров служба не передаёт идентификатор сети.",
-            0,
-        ));
-        return;
-    }
     let items: Vec<_> = index
         .history
         .iter()
         .filter(|r| {
-            (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
-                && format!(
-                    "{} {} {:?} {}",
-                    r.host,
-                    r.endpoint,
-                    r.recipe,
-                    stage(&r.stage)
-                )
-                .to_lowercase()
-                .contains(query)
+            (!network
+                || !s.network.is_empty()
+                    && r.execution.as_ref().is_some_and(|x| x.network == s.network))
+                && (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
+                && flow_matches(r, query)
         })
         .map(flow)
         .collect();
@@ -732,6 +718,14 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
     let mut boxes = BTreeMap::<&str, Plans>::new();
     let mut complete = BTreeMap::<&str, Plans>::new();
     let tab = d.get_filter();
+    let scope = d.get_program_scope();
+    let scoped = tab == 4 && !scope.is_empty();
+    let in_scope = |key: &str| {
+        !scoped
+            || key
+                .split_once('/')
+                .is_some_and(|(s, _)| s == scope.as_str())
+    };
     let focus = d.get_inspector();
     let filtered = !query.is_empty() || protocol != PROTOCOLS[0] || network;
     let mut matched = BTreeSet::new();
@@ -739,6 +733,9 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
         let Some(&i) = index.records.get(key) else {
             continue;
         };
+        if !in_scope(key) {
+            continue;
+        }
         let owner = &s.boxes[i];
         let found = (query.is_empty()
             || key.contains(&query)
@@ -761,6 +758,9 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 boxes.entry(key).or_default();
             }
             for plan in &owner.plans {
+                if scoped && plan.id != query {
+                    continue;
+                }
                 if protocol == PROTOCOLS[0] || protocol == proto(plan.shape, plan.transport()) {
                     boxes.entry(key).or_default().entry(&plan.id).or_default();
                 }
@@ -778,6 +778,9 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
                 .entry(&item.plan_id)
                 .or_default()
                 .push(i);
+        }
+        if scoped && (!in_scope(&item.group) || item.plan_id != query) {
+            continue;
         }
         if !matches(&b.target, &item.text)
             && !(matched.contains(item.group.as_str())
@@ -983,7 +986,9 @@ pub fn boxes(d: &D, s: &Snapshot, index: &Index, open: &BTreeSet<String>) -> Vec
             list.sort_by_key(|x| Reverse(x.5))
         }
         rows.push(head(
-            if tab == 4 {
+            if scoped {
+                "Владельцы плана в сети подключения"
+            } else if tab == 4 {
                 "Планы в коробках"
             } else {
                 "Привязки по планам"

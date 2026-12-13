@@ -221,6 +221,11 @@ impl View {
         if let Some(i) = index {
             self.index = i
         } else {
+            if op == Command::Monitor {
+                self.index.history.clone_from(&snapshot.outcomes);
+            } else if changed {
+                self.index.history.clear();
+            }
             snapshot.catalog = std::mem::take(&mut prev.catalog);
             snapshot.boxes = std::mem::take(&mut prev.boxes);
             snapshot.experience = std::mem::take(&mut prev.experience);
@@ -268,6 +273,7 @@ impl View {
         self.close_box();
         self.worker_request = None;
         d.set_worker_edit(false);
+        d.set_program_scope("".into());
         d.set_page(page);
         // Если ответ предыдущей страницы ещё в пути, запрашиваем отчёт
         // сразу после него. Повторные переходы не создают очередь запросов.
@@ -569,11 +575,38 @@ impl View {
                     if d.get_page() != 2 {
                         self.navigate(2)
                     }
+                    self.ui.global::<D>().set_program_scope("".into());
                     self.ui.global::<D>().set_filter(tab);
                     self.render()
                 }
             }
             "back" => self.close_box(),
+            "origin" => {
+                let Some((key, id)) = arg.split_once(':') else {
+                    return;
+                };
+                if !s
+                    .boxes
+                    .iter()
+                    .any(|b| b.plans.iter().any(|p| p.id == id) && catalog::box_key(b) == key)
+                {
+                    self.toast("План этой коробки изменился. Обновите каталог.");
+                    return;
+                }
+                self.navigate(2);
+                self.action(&format!("plan:{arg}"));
+            }
+            "program" => {
+                let Some((scope, plan)) = arg.split_once(':') else {
+                    return;
+                };
+                self.navigate(2);
+                let d = self.ui.global::<D>();
+                d.set_program_scope(scope.into());
+                d.set_query(plan.into());
+                d.set_filter(4);
+                self.render();
+            }
             "box" | "plan" => {
                 self.close_box();
                 let (key, plan) = arg.split_once(':').unwrap_or((arg, ""));
@@ -611,9 +644,9 @@ impl View {
                 d.set_proof_key(format!("binding:{arg}").into());
                 self.render()
             }
-            "lookup" => {
-                // У замера нет сети или профиля. При неоднозначном совпадении
-                // оставляем выбор привязки пользователю.
+            "lookup" | "matches" => {
+                // В старом снимке нет сети и профиля. У нового замера без
+                // подтверждения не приписываем успех совпавшей по имени цели.
                 let mut entries = s
                     .catalog
                     .iter()
@@ -621,7 +654,7 @@ impl View {
                     .filter(|(_, b)| format!("{} {}", b.target.host, b.target.endpoint) == arg);
                 let single = entries
                     .next()
-                    .filter(|_| entries.next().is_none())
+                    .filter(|_| cmd == "lookup" && entries.next().is_none())
                     .map(|(i, _)| self.index.search[i].identity.clone());
                 if let Some(identity) = single {
                     self.action(&format!("focus:{identity}"));

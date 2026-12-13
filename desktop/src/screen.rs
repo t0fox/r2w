@@ -196,7 +196,56 @@ fn stage(s: &str) -> &str {
         _ => s,
     }
 }
+fn source_name(r: &Observation) -> &'static str {
+    use engine::PlanSource::*;
+    match r.execution.as_ref().map(|x| x.source) {
+        Some(Exact) => "Точная привязка",
+        Some(Group) => "Группа доменов",
+        Some(Sibling) => "Родственное имя",
+        Some(Saved) => "План из коробки",
+        Some(DirectCheck) => "Прямая проверка",
+        Some(Standard) => "Штатный подбор",
+        None if r.warm => "Каталог",
+        None => "Новый",
+    }
+}
+
+fn flow_matches(r: &Observation, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    if let Some(x) = &r.execution {
+        if x.network.to_lowercase().contains(q)
+            || format!("интерфейс {} профиль {}", x.interface, x.profile).contains(q)
+            || x.picked
+                .iter()
+                .chain(&x.saved)
+                .any(|p| p.box_id.contains(q) || p.plan_id.contains(q))
+        {
+            return true;
+        }
+    }
+    let item = flow_row(r);
+    format!(
+        "{} {} {} {} {}",
+        item.label,
+        item.note,
+        item.value,
+        explanation(r.recipe),
+        if r.warm {
+            "Каталог"
+        } else {
+            "Новый"
+        }
+    )
+    .to_lowercase()
+    .contains(q)
+}
+
 fn flow(r: &Observation) -> Item {
+    link(flow_row(r), catalog::outcome_link(r))
+}
+fn flow_row(r: &Observation) -> Item {
     let (step, tone) = match r.stage.as_str() {
         "pending" => (if r.acked { 2 } else { 1 }, 1),
         "ACK" => (2, 2),
@@ -210,24 +259,17 @@ fn flow(r: &Observation) -> Item {
         r.endpoint,
         proto(r.shape, r.transport),
         r.recipe,
-        if r.warm {
-            "Каталог"
-        } else {
-            "Новый"
-        },
+        source_name(r),
         r.attempt,
         if r.acked { "ACK" } else { "—" }
     );
     Item {
         step,
-        ..link(
-            row(
-                &r.host,
-                format!("{} · {} мс", stage(&r.stage), r.ms),
-                note,
-                tone,
-            ),
-            format!("lookup:{} {}", r.host, r.endpoint),
+        ..row(
+            &r.host,
+            format!("{} · {} мс", stage(&r.stage), r.ms),
+            note,
+            tone,
         )
     }
 }
@@ -467,12 +509,8 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                 (d.get_filter() == 0 || (d.get_filter() == 2) == r.warm)
                     && (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
             })
-            .map(|r| (r, flow(r)))
-            .filter(|(_, r)| {
-                format!("{} {} {}", r.label, r.note, r.value)
-                    .to_lowercase()
-                    .contains(&q)
-            })
+            .filter(|r| flow_matches(r, &q))
+            .map(|r| (r, flow_row(r)))
             .collect::<Vec<_>>();
         rows.push(head(title, found.len()));
         for (r, mut item) in found {
@@ -495,20 +533,72 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                     depth: 1,
                     ..row("План", plan(r.recipe), explanation(r.recipe), 2)
                 });
+                if let Some(x) = &r.execution {
+                    rows.push(Item {
+                        depth: 1,
+                        ..row(
+                            "Источник",
+                            source_name(r),
+                            format!(
+                                "{} · интерфейс {} · профиль {} · {} · {}",
+                                x.network,
+                                x.interface,
+                                x.profile,
+                                if r.endpoint.is_ipv4() { "IPv4" } else { "IPv6" },
+                                if x.prefix {
+                                    "Префикс"
+                                } else {
+                                    "Целиком"
+                                }
+                            ),
+                            1,
+                        )
+                    });
+                    if let Some(p) = &x.picked {
+                        rows.push(Item {
+                            depth: 1,
+                            ..link(
+                                row(
+                                    if p.box_id.is_empty() {
+                                        "Владельцы плана".into()
+                                    } else {
+                                        format!("Выбран план · {}", p.box_id)
+                                    },
+                                    "Открыть →",
+                                    &p.plan_id,
+                                    1,
+                                ),
+                                catalog::origin_link(x, p),
+                            )
+                        });
+                    }
+                }
+                let action = catalog::outcome_link(r);
+                let note = if let Some(p) = r.execution.as_ref().and_then(|x| x.saved.as_ref()) {
+                    format!("Подтверждение · {} · {}", p.box_id, p.plan_id)
+                } else if action.starts_with("focus:") {
+                    "Открыть исходную привязку".into()
+                } else if action.starts_with("origin:") || action.starts_with("program:") {
+                    "Открыть предложенный план".into()
+                } else {
+                    "Открыть привязки цели в каталоге".into()
+                };
                 rows.push(Item {
                     depth: 1,
                     ..link(
                         row(
-                            if r.acked {
+                            if r.transport == 17 {
+                                "UDP"
+                            } else if r.acked {
                                 "Получен ACK"
                             } else {
                                 "Нет ACK"
                             },
                             stage(&r.stage),
-                            "Открыть привязки цели в каталоге",
+                            note,
                             5,
                         ),
-                        format!("lookup:{} {}", r.host, r.endpoint),
+                        action,
                     )
                 });
             }
@@ -735,14 +825,8 @@ pub fn logs(d: &D, s: &Snapshot) -> Vec<Item> {
         }
     }
     for r in &s.outcomes {
-        if k.is_empty() || k == r.stage {
-            let item = flow(r);
-            if format!("{} {} {}", item.label, item.value, item.note)
-                .to_lowercase()
-                .contains(&q)
-            {
-                all.push((r.at, item))
-            }
+        if (k.is_empty() || k == r.stage) && flow_matches(r, &q) {
+            all.push((r.at, flow(r)))
         }
     }
     all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
@@ -1176,7 +1260,12 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             ("Протокол  /  приложение", m.protocol, m.application),
             ("Тайм-ауты  /  повторы", m.timeouts, m.retries),
             ("Ранжирование  /  резерв", m.ranked, m.fallbacks),
-            ("Семейства  /  штрафы", m.family_trials, m.strikes),
+            ("Родственные имена  /  штрафы", m.family_trials, m.strikes),
+            (
+                "Планы коробок  /  ответы сервера",
+                m.own_trials,
+                m.own_replies,
+            ),
             (
                 "Группы доменов  /  наблюдения",
                 m.domain_groups as u64,

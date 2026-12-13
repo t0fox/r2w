@@ -74,10 +74,63 @@ pub fn binding_id(t: &Target, recipe: engine::Recipe) -> String {
 // Даже у одной программы могут остаться подтверждения в разных коробках.
 // Кнопки в таблице должны вести к конкретной строке после пересортировки.
 pub fn row_id(b: &Binding, group: &str, plan: &str) -> String {
+    row_key(&b.target, b.recipe, group, plan)
+}
+
+fn row_key(t: &Target, recipe: engine::Recipe, group: &str, plan: &str) -> String {
     format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(&b.target, b.recipe, group, plan)).unwrap())
+        Sha256::digest(serde_json::to_vec(&(t, recipe, group, plan)).unwrap())
     )
+}
+
+pub fn origin_link(x: &engine::Execution, p: &engine::PlanRef) -> String {
+    if p.box_id.is_empty() {
+        return format!(
+            "program:{}:{}",
+            scope(&x.network, x.interface, x.backend),
+            p.plan_id
+        );
+    }
+    format!(
+        "origin:{}/{}:{}",
+        scope(&x.network, x.interface, x.backend),
+        p.box_id,
+        p.plan_id
+    )
+}
+
+pub fn outcome_link(r: &engine::Observation) -> String {
+    let Some(x) = &r.execution else {
+        return format!("lookup:{} {}", r.host, r.endpoint);
+    };
+    // После измерения выбираем фактического владельца подтверждения. До ответа
+    // ссылка на привязку допустима только для точного попадания в каталог.
+    if let Some(p) = x.saved.as_ref().or_else(|| {
+        if x.source == engine::PlanSource::Exact {
+            x.picked.as_ref()
+        } else {
+            None
+        }
+    }) {
+        let t = Target {
+            network: x.network.clone(),
+            interface: x.interface,
+            backend: x.backend,
+            profile: x.profile,
+            prefix: x.prefix,
+            transport: r.transport,
+            shape: r.shape,
+            endpoint: r.endpoint,
+            host: r.host.clone(),
+        };
+        let key = format!("{}/{}", group(&t), p.box_id);
+        return format!("focus:{}", row_key(&t, r.recipe, &key, &p.plan_id));
+    }
+    if let Some(p) = &x.picked {
+        return origin_link(x, p);
+    }
+    format!("matches:{} {}", r.host, r.endpoint)
 }
 
 pub fn context(t: &Target) -> String {
