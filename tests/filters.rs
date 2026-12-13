@@ -12,6 +12,16 @@ unsafe extern "system" {
     ) -> i32;
 }
 fn matches(filter: &CStr, udp: bool, out: bool, port: u16, body: &[u8]) -> bool {
+    match_flags(
+        filter,
+        udp,
+        out,
+        port,
+        body,
+        if body.is_empty() { 0x10 } else { 0x18 },
+    )
+}
+fn match_flags(filter: &CStr, udp: bool, out: bool, port: u16, body: &[u8], flags: u8) -> bool {
     let l4 = if udp { 8 } else { 20 };
     let mut packet = vec![0; 20 + l4];
     packet.extend_from_slice(body);
@@ -28,7 +38,7 @@ fn matches(filter: &CStr, udp: bool, out: bool, port: u16, body: &[u8]) -> bool 
         packet[24..26].copy_from_slice(&(len - 20).to_be_bytes());
     } else {
         packet[32] = 0x50;
-        packet[33] = if body.is_empty() { 0x10 } else { 0x18 };
+        packet[33] = flags;
     }
     let address = Address {
         bits: u32::from(out) << 17,
@@ -95,4 +105,19 @@ fn discovery_diverted_once_media_sniffed_only() {
             0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]
     ));
+}
+
+#[test]
+fn tls_client_fin_is_observed_without_intercepting_media() {
+    assert!(match_flags(&WATCH, false, true, 443, &[], 0x11));
+    assert!(!match_flags(&WATCH, false, true, 443, &[], 0x10));
+    assert!(!match_flags(
+        &WATCH,
+        false,
+        true,
+        443,
+        &[23, 3, 3, 0, 1, 1],
+        0x18
+    ));
+    assert!(!match_flags(&ACTIVE, false, true, 443, &[], 0x11));
 }

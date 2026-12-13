@@ -53,6 +53,7 @@ struct Flow {
     reference_ttl: Option<u8>,
     repeated: bool,
     received_payload: bool,
+    client_fin: bool,
     signal: Option<BoxSignal>,
     id: u64,
     catalog_revision: u64,
@@ -374,6 +375,10 @@ impl Engine {
             .map(|(_, f)| f)
             .collect();
         for mut f in lost {
+            if f.client_fin {
+                self.observe(&f, at, "cancelled");
+                continue;
+            }
             if f.http.as_ref().is_some_and(|response| response.gap()) {
                 self.observe(&f, at, "incomplete");
                 continue;
@@ -651,8 +656,15 @@ impl Engine {
             }
             let evidence = if let Some(t) = tcp {
                 if t.flags & 4 != 0 {
-                    if t.sequence == f.next && (t.flags & 0x10 == 0 || t.acknowledgment == f.end) {
+                    let ack_matches = t.flags & 0x10 == 0
+                        || t.acknowledgment == f.end
+                        || (f.client_fin && t.acknowledgment == f.end.wrapping_add(1));
+                    if t.sequence == f.next && ack_matches {
                         let mut f = self.flows.remove(&k)?;
+                        if f.client_fin {
+                            self.observe(&f, at, "cancelled");
+                            return None;
+                        }
                         self.stats.client_tls.promote(
                             &mut f,
                             ClientTlsLevel::Recheck,
@@ -737,8 +749,12 @@ impl Engine {
                     if !reply.is_server_hello || reply.record_end.is_none() || data.len() < 47 {
                         if t.flags & 1 != 0 {
                             let f = self.flows.remove(&k)?;
-                            self.observe(&f, at, "closed");
-                            self.reject(&f, at);
+                            if f.client_fin {
+                                self.observe(&f, at, "cancelled");
+                            } else {
+                                self.observe(&f, at, "closed");
+                                self.reject(&f, at);
+                            }
                         }
                         return None;
                     }
@@ -756,10 +772,23 @@ impl Engine {
             return None;
         }
         if let Some(t) = &tcp {
+            // FIN клиента занимает один номер последовательности. Сервер ещё
+            // может прислать ответ, а сброс при закрытии не доказывает отказ.
+            if t.flags & 0x17 == 0x11 && data.is_empty() {
+                if let Some(f) = self.flows.get_mut(&k)
+                    && f.http.is_none()
+                    && t.sequence == f.end
+                    && t.acknowledgment == f.next
+                {
+                    f.client_fin = true;
+                }
+                return None;
+            }
             if t.flags & 4 != 0 {
                 // Прерывание со стороны клиента не даёт оснований штрафовать план.
-                if self.flows.get(&k).is_some_and(|f| f.end == t.sequence)
-                    && let Some(f) = self.flows.remove(&k)
+                if self.flows.get(&k).is_some_and(|f| {
+                    f.end == t.sequence || (f.client_fin && f.end.wrapping_add(1) == t.sequence)
+                }) && let Some(f) = self.flows.remove(&k)
                 {
                     self.observe(&f, at, "cancelled");
                 }
@@ -1163,6 +1192,7 @@ impl Engine {
             reference_ttl,
             repeated: false,
             received_payload: false,
+            client_fin: false,
             signal: None,
             id: self.next_id,
             catalog_revision: self.catalog_revision,

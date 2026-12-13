@@ -4,7 +4,7 @@ Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 
 Originally derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
 on 2026-12-12. The r2o-core and tg-ws-proxy-rs dependencies now use upstream
-commit 8c91218308303ba90f3b69a96021c8da7df44b93. Desktop adaptations
+commit 69cbd55cd0ca3cf46f8832cdf2eb8fdb55181b89. Desktop adaptations
 are in engine/src, service/src and desktop/slint and desktop/src. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 

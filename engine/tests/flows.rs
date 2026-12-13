@@ -54,6 +54,71 @@ fn address_only_hello_requires_clean_framing_and_never_promotes_server_hello() {
 }
 
 #[test]
+fn tls_client_half_close_does_not_penalize_reconnects() {
+    for v6 in [false, true] {
+        let ip = if v6 { 40 } else { 20 };
+        let end = (u32::MAX - 30).wrapping_add(HELLO.len() as u32);
+        let outgoing = frame(v6, true, 443, false, HELLO);
+        for case in [
+            "reset",
+            "ack-reset",
+            "closed",
+            "timeout",
+            "reply",
+            "stale",
+            "wrong-ack",
+        ] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            e.process(&outgoing, true, 2, &mut sink);
+            let mut fin = frame(v6, true, 443, false, &[]);
+            fin[ip + 13] = 0x11;
+            let seq = if case == "stale" {
+                end.wrapping_sub(1)
+            } else {
+                end
+            };
+            fin[ip + 4..ip + 8].copy_from_slice(&seq.to_be_bytes());
+            if case == "wrong-ack" {
+                fin[ip + 8..ip + 12].copy_from_slice(&43u32.to_be_bytes());
+            }
+            e.process(&fin, true, 2, &mut sink);
+            // FIN закрывает направление отправки. Отложенный ответ ещё возможен.
+            assert_eq!(e.latest().len(), 1);
+            if case != "timeout" {
+                let mut reply = frame(v6, false, 443, false, &[]);
+                reply[ip + 13] = match case {
+                    "reset" | "stale" | "wrong-ack" => 4,
+                    "ack-reset" => 0x14,
+                    "closed" => 0x11,
+                    "reply" => {
+                        reply = frame(v6, false, 443, false, &server());
+                        0x18
+                    }
+                    _ => unreachable!(),
+                };
+                reply[ip + 8..ip + 12].copy_from_slice(&end.wrapping_add(1).to_be_bytes());
+                e.process(&reply, false, 2, &mut sink);
+            }
+            e.tick(std::time::Instant::now() + std::time::Duration::from_secs(8));
+            let stale = matches!(case, "stale" | "wrong-ack");
+            let expected = if stale {
+                "reset"
+            } else if case == "reply" {
+                "protocol"
+            } else {
+                "cancelled"
+            };
+            assert_eq!(e.outcomes[0].stage, expected, "{v6} {case}");
+            assert_eq!(e.stats.timeouts, 0);
+            assert_eq!(e.stats.protocol, u64::from(case == "reply"));
+            e.process(&outgoing, true, 2, &mut sink);
+            assert_eq!(e.latest()[0].attempt, if stale { 2 } else { 1 });
+        }
+    }
+}
+
+#[test]
 fn local_abort_fin_and_complete_http_error_are_not_timeouts() {
     for v6 in [false, true] {
         let mut e = init();

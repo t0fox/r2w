@@ -27,10 +27,130 @@ def snapshot():
             "working_set": obj["memory"], "cpu": obj["cpu"]}
 
 
+def check_playback(page, row):
+    # Стартовый буфер может проигрываться даже при недоступном следующем узле.
+    # После перемотки измеряем только кадры, показанные уже на новом участке.
+    def segment():
+        read = """() => {
+            const v = document.querySelector("video.html5-main-video");
+            if (!v || v.error || v.seeking || v.paused ||
+                document.querySelector('.ad-showing')) return null;
+            const q = v.getVideoPlaybackQuality();
+            const t = v.currentTime;
+            const ranges = Array.from({length: v.buffered.length}, (_,i) =>
+                [v.buffered.start(i), v.buffered.end(i)]);
+            const end = ranges.find(([a,b]) => a <= t && t <= b)?.[1];
+            return {time:t, frames:q.totalVideoFrames-q.droppedVideoFrames,
+                    height:v.videoHeight, ahead:end ? end-t : 0};
+        }"""
+        before = page.evaluate(read)
+        page.wait_for_timeout(5500)
+        after = page.evaluate(read)
+        if not before or not after:
+            return dict(progress_s=0, decoded_frames=0, height=0, ahead_s=0)
+        return dict(progress_s=round(after["time"] - before["time"], 2),
+                    decoded_frames=after["frames"] - before["frames"],
+                    height=after["height"], ahead_s=round(after["ahead"], 2))
+
+    def advanced(s):
+        return 4 <= s["progress_s"] <= 8 and s["decoded_frames"] > 30 and s["height"] > 0
+
+    row.update(segment())
+    row["initial_playback"] = advanced(row)
+    if not row["initial_playback"]:
+        return
+    target = page.evaluate("""() => {
+        const v = document.querySelector('video.html5-main-video');
+        if (!v || !Number.isFinite(v.duration) || v.duration < 60) return null;
+        for (const fraction of [.48, .82, .25]) {
+            const t = v.duration * fraction;
+            if (Array.from({length: v.buffered.length}, (_,i) =>
+                v.buffered.start(i) <= t && t <= v.buffered.end(i)).some(Boolean)) continue;
+            v.currentTime = t;
+            return t;
+        }
+        return null;
+    }""")
+    if target is None:
+        row["seek"] = "Нет участка вне буфера"
+        return
+    row["seek_s"] = round(target, 2)
+    row["seek"] = "Ожидание данных"
+    start = time.monotonic()
+    page.wait_for_function("""t => {
+        const v = document.querySelector('video.html5-main-video');
+        return v && !v.seeking && !v.paused && v.readyState >= 3 &&
+               v.currentTime > t + .25 && v.currentTime < t + 10 &&
+               !document.querySelector('.ad-showing');
+    }""", arg=target, timeout=22000)
+    row["seek_wait_ms"] = round(1000 * (time.monotonic() - start))
+    row["seek"] = segment()
+    row["playback"] = advanced(row["seek"])
+
+
+def media_report(page):
+    # Считаем фактические данные браузера. Подписанные URL, заголовки
+    # и содержимое ответов в отчёт не записываются.
+    from urllib.parse import urlsplit
+    media = {}
+    responses = {}
+    session = page.context.new_cdp_session(page)
+    session.send("Network.enable")
+
+    def request(event):
+        key = event["requestId"]
+        responses.pop(key, None)
+        url = urlsplit(event["request"]["url"])
+        if not (url.hostname or "").endswith(".googlevideo.com") or url.path != "/videoplayback":
+            return
+        site = media.setdefault(url.hostname, dict(requests=0, protocols={}, failures={}, statuses={},
+                                                   bytes=0, completed=0, short_200=0))
+        site["requests"] += 1
+        responses[key] = dict(site=site, status=0, size=0)
+
+    def count(event, field, value):
+        stream = responses.get(event["requestId"])
+        if stream is not None:
+            counter = stream["site"][field]
+            counter[value] = counter.get(value, 0) + 1
+
+    def response(event):
+        data = event["response"]
+        if event["requestId"] in responses:
+            responses[event["requestId"]]["status"] = data["status"]
+        count(event, "statuses", str(data["status"]))
+        count(event, "protocols", data.get("protocol", "?"))
+
+    def payload(event):
+        stream = responses.get(event["requestId"])
+        if stream is not None:
+            stream["size"] += event["dataLength"]
+            stream["site"]["bytes"] += event["dataLength"]
+
+    def complete(event):
+        if "errorText" in event:
+            count(event, "failures", event["errorText"])
+        stream = responses.pop(event["requestId"], None)
+        if stream is not None and "errorText" not in event:
+            stream["site"]["completed"] += 1
+            # Маленький ответ может быть служебным. Это счётчик, не критерий отказа.
+            if stream["status"] == 200 and stream["size"] < 512:
+                stream["site"]["short_200"] += 1
+
+    session.on("Network.requestWillBeSent", request)
+    session.on("Network.responseReceived", response)
+    session.on("Network.dataReceived", payload)
+    session.on("Network.loadingFinished", complete)
+    session.on("Network.loadingFailed", complete)
+    return media
+
+
 def measure(page, name, url):
     clock = time.monotonic
     start = clock()
     row = {"domain": name, "http": None}
+    if name == "youtube.com":
+        row.update(playback=False, media=media_report(page))
     try:
         response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
         row["dom_ms"] = round(1000 * (clock() - start))
@@ -65,7 +185,6 @@ def measure(page, name, url):
         row["login_prompt"] = any(marker in text.lower() for marker in
                                   ["sign in", "log in", "войти", "авторизаци"])
         if name == "youtube.com":
-            row["playback"] = False
             if row["challenge"]:
                 return row
             page.wait_for_selector("video.html5-main-video", state="attached", timeout=7000)
@@ -80,16 +199,7 @@ def measure(page, name, url):
                   !document.querySelector('.ad-showing') && v.duration > 500;
             }""", timeout=13000)
             row["first_frame_observed_ms"] = round((clock() - start) * 1000)
-            read = """() => {
-              const v = document.querySelector('video.html5-main-video');
-              return [v.currentTime,v.getVideoPlaybackQuality().totalVideoFrames,v.videoHeight]
-            }"""
-            before = page.evaluate(read)
-            page.wait_for_timeout(5500)
-            after = page.evaluate(read)
-            row.update(progress_s=round(after[0] - before[0], 2),
-                       decoded_frames=after[1]-before[1], height=after[2])
-            row["playback"] = row["progress_s"] >= 4 and row["decoded_frames"] > 30
+            check_playback(page, row)
     except Error as error:
         row["error"] = str(error).splitlines()[0][:130]
     return row
