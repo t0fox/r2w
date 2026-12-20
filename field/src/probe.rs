@@ -48,6 +48,8 @@ pub fn browser(root: &Path) -> io::Result<[i64; 8]> {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
             "--disable-extensions",
             "--window-size=850,750",
         ])
@@ -94,6 +96,21 @@ pub fn browser(root: &Path) -> io::Result<[i64; 8]> {
             let _ = s.write_all(
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
+        }
+    }
+    if result[5] < 8000 && app.alive() {
+        println!(
+            "Встроенный плеер не подтвердил видео (код {}). Проверяю обычную страницу.",
+            result[3]
+        );
+        let dir = profile.clone();
+        let url = format!("http://{addr}/{token}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(watch::run(&dir, &url));
+        });
+        if let Ok(Some(report)) = rx.recv_timeout(Duration::from_secs(42)) {
+            result[2..].copy_from_slice(&report);
         }
     }
     drop(app);

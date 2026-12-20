@@ -7,6 +7,8 @@ mod probe;
 #[cfg(windows)]
 mod session;
 #[cfg(windows)]
+mod watch;
+#[cfg(windows)]
 mod win;
 fn random_id() -> io::Result<String> {
     let mut id = [0; 12];

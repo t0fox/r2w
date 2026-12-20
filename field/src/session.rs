@@ -142,7 +142,35 @@ fn trial(log: &Logger, hash: &str, bytes: &[u8], index: usize) -> io::Result<[us
             );
             results.push(metrics);
         }
-        Ok(scoring(&results))
+        let scores = scoring(&results);
+        println!(
+            "Три автоматические проверки завершены. Теперь 3 минуты для ручной проверки Discord и YouTube. Сборка {}.",
+            &hash[..12]
+        );
+        for i in 4..=9 {
+            for _ in 0..30 {
+                if !job.alive() {
+                    return Ok(scores);
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+            if let Some((stats, events)) = load(&dir) {
+                let rows: Vec<_> = events.into_iter().filter(|x| seen.insert(*x)).collect();
+                let mut sample = vec![-1; 43];
+                sample.extend(stats.map(|x| x.min(u32::MAX as u64) as i64));
+                sample.push(rows.len() as i64);
+                log.record(hash, "probe", i, &sample);
+                log.trace(hash, i, &rows);
+                println!(
+                    "Ручной тест • ещё {} с • пакетов в выборке {} • UDP {}/{}",
+                    (9 - i) * 30,
+                    rows.len(),
+                    stats[14],
+                    stats[15]
+                );
+            }
+        }
+        Ok(scores)
     })();
     job.shutdown();
     drop(job);
@@ -242,7 +270,7 @@ pub fn self_test() -> io::Result<()> {
 pub fn run() -> io::Result<()> {
     println!("R2W  /  Проверка Discord и YouTube  •  Windows x64");
     if !consent(
-        "Запустить тест на этом компьютере?\n\nКлиент откроет Edge с чистым профилем, проверит видео YouTube и Discord Gateway, запустит переносной R2W с WinDivert и проверит обновления из t0fox/r2w. Во время замеров обработка затронет сеть всего ПК.\n\nВладельцу проекта через r2w-field-lab-t0fox.generousgleam8.chatgpt.site уйдут коды, время, счётчики и выборка метаданных пакетов Discord и YouTube (направление, время, размер, TTL, флаги, относительные SEQ/ACK). В отчёте нет IP, имён сайтов и содержимого пакетов. Хостинг видит IP подключения.\n\nДо 3 часов, не более 3 новых сборок, каждую можно отклонить. Выход — закрыть консоль. Продолжить?",
+        "Запустить тест на этом компьютере?\n\nКлиент откроет Edge с чистым профилем и локальным портом DevTools для проверки проигрывателя, проверит видео YouTube и Discord Gateway, запустит переносной R2W с WinDivert и проверит обновления из t0fox/r2w. Во время замеров обработка затронет сеть всего ПК.\n\nВладельцу проекта через r2w-field-lab-t0fox.generousgleam8.chatgpt.site уйдут коды, время, счётчики и выборка метаданных пакетов Discord и YouTube (направление, время, размер, TTL, флаги, относительные SEQ/ACK). В отчёте нет IP, имён сайтов и содержимого пакетов. Хостинг видит IP подключения.\n\nПосле автотеста — 3 минуты для ручной проверки. До 3 часов, не более 3 новых сборок, каждую можно отклонить. Выход — закрыть консоль. Продолжить?",
     ) {
         return Ok(());
     }
@@ -310,6 +338,10 @@ mod tests {
         assert_eq!(report.len(), 43);
         assert!(report[0] >= 0, "Expected a local browser response");
         assert!(report[8] >= 0, "Expected Windows curl");
+        assert!(
+            report[5] >= 8000 || report[2] >= 10,
+            "No watch-page fallback"
+        );
         let outcome = net::available().unwrap_err().to_string();
         println!("Receiver rejection test: {outcome}");
         assert!(outcome.contains("403"));
