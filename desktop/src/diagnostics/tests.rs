@@ -89,6 +89,67 @@ fn binding(at: u64) -> engine::Binding {
 }
 
 #[test]
+fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_targets() {
+    let mut s = Snapshot::default();
+    for (transport, elapsed_ms, cancelled) in [
+        (6, Some(127), false),
+        (17, None, false),
+        (17, Some(22), true),
+    ] {
+        let mut target = binding(1).target;
+        target.transport = transport;
+        target.shape = if transport == 17 { 3 } else { 1 };
+        s.path_checks.push(engine::CheckStatus {
+            target,
+            wait_ms: 50,
+            elapsed_ms,
+            cancelled,
+            promoted: elapsed_ms.is_none(),
+        });
+    }
+    let m = &mut s.stats;
+    m.raw_started = 12;
+    m.raw_sent = 10;
+    m.raw_ack = 9;
+    m.raw_tls = 5;
+    m.raw_verified = 4;
+    m.synthesized = 27;
+    m.h3_started = 6;
+    m.h3_completed = 4;
+    m.h3_ok = 3;
+    m.h3_http_error = 1;
+    m.h3_last_status = Some(403);
+    m.h3_bytes = 32768;
+    let mut report = Report::capture(&Snapshot::default(), 0, false, &VecDeque::new(), None);
+    let (tx, rx) = mpsc::channel();
+    tx.send(s).unwrap();
+    report.refresh(Instant::now() + WAIT, rx);
+    let bytes = report.encode().unwrap();
+    for token in ["hidden-", "%369", "2001:db8"] {
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains(token));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json["probe_queue"],
+        serde_json::json!({
+            "raw_tls":{"waiting":0,"running":1,"cancelled":0},
+            "http3":{"waiting":1,"running":0,"cancelled":1}
+        })
+    );
+    let decoded: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    let m = decoded.stats;
+    assert_eq!(
+        (m.raw_sent, m.raw_ack, m.raw_tls, m.raw_verified),
+        (10, 9, 5, 4)
+    );
+    assert_eq!((m.synthesized, m.h3_ok, m.h3_http_error), (27, 3, 1));
+    assert_eq!((m.h3_last_status, m.h3_bytes), (Some(403), 32768));
+    let queued = &decoded.path_checks[1];
+    assert_eq!(queued.target.transport, 17);
+    assert!(queued.target.host.is_empty() && queued.promoted);
+}
+
+#[test]
 fn separate_ack_from_application_and_keep_only_typed_data() {
     let mut s = Snapshot {
         version: "0.1.45".into(),

@@ -163,13 +163,25 @@ prior_box = dict(first_box, id="box-00000002", updated=now-110, plans=[retained_
 saved = base / "retained.json"
 pending = [dict(target=binding(i)["target"], wait_ms=250*i, elapsed_ms=120 if i == 1 else None,
                 promoted=i == 2, cancelled=False) for i in [1, 2, 5]]
+for i, elapsed, cancelled in [(6, 74, False), (7, None, False), (8, 12, True)]:
+    target = dict(binding(i)["target"], transport=17, shape=3, profile=0)
+    pending.append(dict(target=target, wait_ms=50, elapsed_ms=elapsed, promoted=False, cancelled=cancelled))
+probes = dict(snapshot["stats"], pending_checks=6, running_checks=3, check_limit=4,
+              synthesized=17, raw_started=42, raw_syn_ack=40, raw_sent=39, raw_ack=35,
+              raw_tls=26, raw_verified=23, raw_local=1, h3_started=19, h3_completed=11,
+              h3_ok=8, h3_http_error=3, h3_timeout=4, h3_failed=1, h3_unknown=1,
+              h3_bytes=24576, h3_last_status=403)
+run = dict(network="ethernet", interface=7, backend=1, profile=1, prefix=False, source="synthesized")
+synthesized = dict(activity[0], recipe=dict(Synthesized=dict(anchor="start", order="mixed")), execution=run)
+after_probe = dict(activity[1], execution=dict(run, source="probe"))
 saved.write_text(json.dumps(dict(snapshot, catalog=[bound], boxes=[first_box, prior_box], experience=[],
-                                path_checks=pending, stats=dict(snapshot["stats"], pending_checks=3, running_checks=1,
-                                                              check_limit=2))), encoding="utf-8")
+                                activity=[synthesized, after_probe, *activity[2:]],
+                                path_checks=pending, stats=probes)), encoding="utf-8")
 shots = base / "retained"
 subprocess.run([exe, "--ui-test", shots, saved, "default"], cwd=base, timeout=60, check=True)
 saved_report = json.loads((shots / "report.json").read_text(encoding="utf-8"))
-assert (shots / "direct-checks.png").stat().st_size > 5000
+for image in ("direct-checks", "checks-QUIC", "checks-TLS", "synthesized"):
+    assert (shots / f"{image}.png").stat().st_size > 5000
 assert saved_report[2]["summary"] == ["0", "2", "3", "1"], saved_report[2]
 assert json.loads((shots / "catalog.json").read_text(encoding="utf-8"))["wins"] == "25"
 assert json.loads((shots / "filters.json").read_text(encoding="utf-8"))["distribution"] == [

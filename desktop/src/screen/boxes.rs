@@ -52,6 +52,9 @@ fn how(r: Recipe) -> &'static str {
         Recipe::Reverse => {
             "Граница сегментов проходит после первой буквы имени сервера. Сначала отправляется вторая часть. TCP восстанавливает исходное сообщение."
         }
+        Recipe::Synthesized(_) => {
+            "Движок вычисляет границы сегментов по имени из ClientHello и выбирает порядок их отправки. Данные и номера байтов сохраняются."
+        }
         Recipe::QuicSplit => {
             "Начальное сообщение QUIC делится на части. Сервер собирает из них исходное приветствие."
         }
@@ -315,7 +318,15 @@ fn plan_rows(
             explanation: how(recipe).into(),
             proof: format!("Цели с подтверждением · {confirmed}").into(),
             facts: summary::facts(s, recipe, group, history.get(id)).into(),
-            source: catalog::display_recipe(recipe, id).into(),
+            source: group
+                .iter()
+                .map(|&i| &s.catalog[i])
+                .find(|b| b.recipe == recipe)
+                .map_or_else(
+                    || catalog::display_recipe(recipe, id),
+                    |b| engine::boxes::display_plan(b, id),
+                )
+                .into(),
         };
         left.push((Reverse(successes), Reverse(group.len()), info))
     }
@@ -431,6 +442,46 @@ fn details(d: &D, s: &Snapshot, index: &Index, plans: &Plans<'_>, now: u64) {
     d.set_has_covered(right.iter().any(|r| !r.family.is_empty()));
     d.set_all_targets(model(right));
     filter_targets(d, index);
+}
+
+#[test]
+fn synthesized_plan_shows_the_scope_of_a_matching_binding() {
+    let recipe = Recipe::available().find(|r| r.is_synthesized()).unwrap();
+    let id = "c".repeat(32);
+    let s = Snapshot {
+        catalog: vec![Binding {
+            target: Target {
+                host: "node.example.org".into(),
+                endpoint: "192.0.2.1:443".parse().unwrap(),
+                network: "lan".into(),
+                interface: 7,
+                backend: 1,
+                transport: 6,
+                prefix: false,
+                profile: 1,
+                shape: 1,
+            },
+            recipe,
+            ms: 14,
+            at: 1,
+            evidence: Evidence::Protocol,
+            report: engine::BindingReport {
+                box_id: "box-00000001".into(),
+                plan_id: id.clone(),
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let plans = [(id.as_str(), vec![0])].into();
+    let list = plan_rows(&s, None, &Index::new(&s), &plans, 22);
+    assert!(
+        list[0]
+            .source
+            .contains("scope 192.0.2.1:443 node.example.org")
+    );
+    assert!(list[0].source.contains(&format!("id {id}")));
+    assert!(list[0].facts.contains("синтез TLS"));
 }
 
 #[test]

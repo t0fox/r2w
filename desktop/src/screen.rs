@@ -156,12 +156,16 @@ fn explanation(recipe: Recipe) -> &'static str {
         Recipe::Middle => "Разделение по середине SNI",
         Recipe::Reverse => "Обратный порядок сегментов",
         Recipe::Header => "Разделение заголовка",
+        Recipe::Synthesized(_) => "Синтез порядка сегментов TLS",
         Recipe::QuicSplit => "Разделение QUIC",
         Recipe::VoiceBinding => "STUN перед IP Discovery",
     }
 }
 fn plan(recipe: Recipe) -> String {
-    format!("{recipe:?}")
+    match recipe {
+        Recipe::Synthesized(_) => format!("Синтез TLS · вариант {}", recipe.index()),
+        _ => format!("{recipe:?}"),
+    }
 }
 fn target(t: &Target) -> String {
     format!(
@@ -205,7 +209,10 @@ fn source_name(r: &Observation) -> &'static str {
         Some(Group) => "Группа доменов",
         Some(Sibling) => "Родственное имя",
         Some(Saved) => "План из коробки",
+        Some(DirectCheck) if r.transport == 17 => "Проверка HTTP/3",
         Some(DirectCheck) => "Прямая проверка",
+        Some(Probe) => "Проверка RAW",
+        Some(Synthesized) => "Синтез",
         Some(Standard) => "Штатный подбор",
         None if r.warm => "Каталог",
         None => "Новый",
@@ -271,11 +278,11 @@ fn flow_row(r: &Observation) -> Item {
         _ => (4, 4),
     };
     let note = format!(
-        "{} · {} · {} · {:?} · {} · попытка {} · {}",
+        "{} · {} · {} · {} · {} · попытка {} · {}",
         time(r.at),
         r.endpoint,
         proto(r.shape, r.transport),
-        r.recipe,
+        plan(r.recipe),
         source_name(r),
         r.attempt,
         if r.acked { "ACK" } else { "—" }
@@ -529,7 +536,7 @@ pub fn overview(d: &D, s: &Snapshot) {
 }
 pub fn filters(page: i32) -> &'static [&'static str] {
     match page {
-        1 => &["Все замеры", "Новые", "Из каталога"],
+        1 => &["Все замеры", "Новые", "Из каталога", "Проверки", "Синтез"],
         2 => &[
             "Все",
             "Семейства",
@@ -554,37 +561,48 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
     let m = &s.stats;
     let q = d.get_query().trim().to_lowercase();
     let protocol = d.get_protocol();
+    let filter = d.get_filter();
     let scope = d.get_live_stage() as usize;
     let mut counts = [0usize; 4];
-    let mut rows = vec![head(
-        "Ранжирование",
-        format!(
-            "{} · резерв {} · проверки {} · успешные {}",
-            m.ranked, m.fallbacks, m.started, m.probe_ok
-        ),
-    )];
-    if d.get_filter() == 0
-        && (protocol == PROTOCOLS[0] || protocol == "TLS")
-        && !s.path_checks.is_empty()
-    {
+    let mut rows = Vec::new();
+    if filter == 4 {
+        rows.push(head("Синтез TLS", format!("Применено {}", m.synthesized)));
+    } else if filter != 3 {
+        rows.push(head(
+            "Ранжирование",
+            format!(
+                "{} · резерв {} · проверки {} · успешные {}",
+                m.ranked, m.fallbacks, m.started, m.probe_ok
+            ),
+        ));
+    }
+    if matches!(filter, 0 | 3) {
         let start = rows.len();
         for c in &s.path_checks {
             let t = &c.target;
-            let (state, tone) = match (c.cancelled, c.elapsed_ms, c.promoted) {
-                (true, _, _) => ("Отмена".to_owned(), 4),
-                (_, Some(elapsed), _) => (format!("Выполняется · {elapsed} мс"), 1),
-                (_, None, true) => (format!("Повтор · {} мс", c.wait_ms), 3),
-                (_, None, false) => (format!("Ожидает · {} мс", c.wait_ms), 2),
+            let (kind, name) = if t.transport == 17 {
+                ("QUIC", "HTTP/3")
+            } else {
+                ("TLS", "RAW · TLS")
             };
-            let mut note = format!(
-                "{} · интерфейс {} · профиль {}",
-                t.endpoint, t.interface, t.profile
-            );
+            if protocol != PROTOCOLS[0] && protocol != kind {
+                continue;
+            }
+            let (state, tone) = match (c.cancelled, c.elapsed_ms, c.promoted) {
+                (true, _, _) => ("Отменена".to_owned(), 0),
+                (_, Some(elapsed), _) => (format!("Выполняется · {elapsed} мс"), 1),
+                (_, None, true) => (format!("Повышен приоритет · {} мс", c.wait_ms), 2),
+                (_, None, false) => (format!("В очереди · {} мс", c.wait_ms), 2),
+            };
+            let mut note = format!("{name} · {} · интерфейс {}", t.endpoint, t.interface);
+            if t.transport != 17 {
+                note.push_str(&format!(" · профиль {}", t.profile));
+            }
             if c.elapsed_ms.is_some() {
                 note.push_str(&format!(" · ожидание {} мс", c.wait_ms));
             }
             if !q.is_empty()
-                && !format!("{} {} {state} {note} TLS", t.host, t.network)
+                && !format!("{} {} {state} {note} {kind}", t.host, t.network)
                     .to_lowercase()
                     .contains(&q)
             {
@@ -606,16 +624,14 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                 format!("matches:{} {}", t.host, t.endpoint),
             ));
         }
-        if rows.len() > start {
+        if rows.len() > start || filter == 3 {
             rows.insert(
                 start,
                 head(
-                    "Проверка прямого TLS",
+                    "Проверки соединения",
                     format!(
-                        "В работе {} из {} · в очереди {}",
-                        m.running_checks,
-                        m.check_limit,
-                        m.pending_checks.saturating_sub(m.running_checks)
+                        "В работе {} · в очереди {} · лимит {}",
+                        counts[1], counts[2], m.check_limit
                     ),
                 ),
             );
@@ -625,11 +641,19 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
         (1, "Активные поиски", &s.activity),
         (3, "Последние результаты", &s.outcomes),
     ] {
+        if filter == 3 {
+            break;
+        }
         let found = set
             .iter()
             .filter(|r| {
-                (d.get_filter() == 0 || (d.get_filter() == 2) == r.warm)
-                    && (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
+                (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
+                    && match filter {
+                        1 => !r.warm,
+                        2 => r.warm,
+                        4 => r.recipe.is_synthesized(),
+                        _ => true,
+                    }
             })
             .filter(|r| flow_matches(r, &q))
             .collect::<Vec<_>>();
@@ -661,6 +685,8 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                     depth: 1,
                     ..if r.stage == "quic-denied" {
                         row("Решение", "Перейти на TCP", "У видеосервера нет подтверждённого плана QUIC. Результат TCP проверяется отдельно.", 5)
+                    } else if r.recipe.is_synthesized() {
+                        row("План", plan(r.recipe), r.recipe.description().replace('\n', " · "), 2)
                     } else { row("План", plan(r.recipe), explanation(r.recipe), 2) }
                 });
                 if let Some(x) = &r.execution {
@@ -1442,6 +1468,45 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
             rows.push(row("Движок", d.get_ram_engine(), d.get_cpu_engine(), 1));
             rows.push(row("Панель", d.get_ram_gui(), d.get_cpu_gui(), 2));
         }
+        let queue = crate::diagnostics::ProbeQueue::from_snapshot(s);
+        let progress = |p: &crate::diagnostics::Progress| {
+            format!("В работе {} · в очереди {}", p.running, p.waiting).into()
+        };
+        if section(&mut rows, "raw", "RAW · TLS", progress(&queue.raw_tls)) {
+            for (title, first, second) in [
+                ("Запущено  /  получен SYN-ACK", m.raw_started, m.raw_syn_ack),
+                ("Отправлено  /  получен ACK", m.raw_sent, m.raw_ack),
+                ("Ответ TLS  /  проверено", m.raw_tls, m.raw_verified),
+            ] {
+                rows.push(row(title, format!("{first}  /  {second}"), "", 1));
+            }
+            rows.push(row(
+                "Локальные ошибки",
+                m.raw_local,
+                "Для подтверждения нужны исполнение плана и корректный ответ TLS.",
+                if m.raw_local > 0 { 2 } else { 0 },
+            ));
+        }
+        if section(&mut rows, "http3", "HTTP/3", progress(&queue.http3)) {
+            for (title, first, second) in [
+                ("Запущено  /  полных ответов", m.h3_started, m.h3_completed),
+                ("Успешные 2xx–3xx  /  ошибки HTTP", m.h3_ok, m.h3_http_error),
+                ("Тайм-ауты  /  сбои", m.h3_timeout, m.h3_failed),
+            ] {
+                rows.push(row(title, format!("{first}  /  {second}"), "", 1));
+            }
+            rows.push(row("Неопределённый результат", m.h3_unknown, "", 1));
+            rows.push(row(
+                "Последний код HTTP",
+                m.h3_last_status
+                    .map_or_else(|| "—".into(), |code| code.to_string()),
+                format!(
+                    "Суммарный объём тел полных ответов · {}",
+                    traffic(m.h3_bytes)
+                ),
+                1,
+            ));
+        }
         let video = crate::diagnostics::Video::from_snapshot(s);
         if section(
             &mut rows,
@@ -1519,6 +1584,12 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
                 rows.push(row(label, format!("{a}  /  {b}"), "", 1))
             }
             rows.push(row("Записи опыта", m.learned, "", 1));
+            rows.push(row(
+                "Применения синтезированных планов",
+                m.synthesized,
+                "Учтены фактические применения к ClientHello клиента.",
+                1,
+            ));
             if m.groups_disabled {
                 rows.push(row(
                     "Группы доменов",

@@ -94,7 +94,7 @@ impl Catalog {
                 || excluded & row.recipe.bit() != 0
                 || !matches!(
                     row.recipe,
-                    Recipe::Middle | Recipe::Reverse | Recipe::Header
+                    Recipe::Middle | Recipe::Reverse | Recipe::Header | Recipe::Synthesized(_)
                 )
                 || b.transport != 6
                 || b.profile != t.profile
@@ -117,12 +117,12 @@ impl Catalog {
             let key = (
                 row.report.box_id.as_str(),
                 row.report.plan_id.as_str(),
-                row.recipe as u8,
+                row.recipe.index(),
             );
             // Приоритет точной формы TLS выше совпадения видеокластера.
             let tier = 2 * u8::from(shape != want) + u8::from(cluster.is_some() && !same_cluster);
             let init = (tier, 0u32, row.at);
-            let (primary, totals) = first[row.recipe as usize].get_or_insert((key, init));
+            let (primary, totals) = first[row.recipe.index()].get_or_insert((key, init));
             let best = if *primary == key {
                 totals
             } else {
@@ -143,7 +143,7 @@ impl Catalog {
         let mut positions = HashMap::<_, usize>::new();
         for owner in self.boxes.iter().filter(|b| b.in_scope(t)) {
             for plan in &owner.plans {
-                let key = (owner.id.as_str(), plan.id.as_str(), plan.recipe as u8);
+                let key = (owner.id.as_str(), plan.id.as_str(), plan.recipe.index());
                 let Some(&(tier, compatible_successes, confirmed)) = by_plan.get(&key) else {
                     continue;
                 };
@@ -161,12 +161,12 @@ impl Catalog {
                     compatible_successes,
                     confirmed,
                     plan_successes: plan.successes,
-                    experience: scores[plan.recipe as usize],
+                    experience: scores[plan.recipe.index()],
                 };
                 // В скомпилированный план R2O входит идентификатор. Сохраняем
                 // разные ссылки до ранжирования. Одинаковый рецепт в одном
                 // подключении обработчик Windows всё равно исполняет один раз.
-                let program = (plan.recipe as u8, plan.id.as_str());
+                let program = (plan.recipe.index(), plan.id.as_str());
                 if let Some(&i) = positions.get(&program) {
                     let old = &mut ranked[i];
                     if candidate.rank() < old.rank() {

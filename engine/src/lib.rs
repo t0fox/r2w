@@ -8,7 +8,12 @@ mod exclusions;
 pub use exclusions::{ExclusionEdit, Exclusions};
 mod learning;
 mod selection;
+mod synthesis;
+pub use synthesis::Synthesis;
+mod probe_packets;
 pub use learning::Entry;
+pub use probe_packets::probe_packets;
+pub use r2o_core::packet::PacketView;
 mod path;
 mod protector;
 pub mod r2o_volume;
@@ -161,6 +166,23 @@ pub struct Stats {
     pub reassembled: u64,
     pub early: u64,
     pub retries: u64,
+    pub synthesized: u64,
+    pub raw_started: u64,
+    pub raw_syn_ack: u64,
+    pub raw_sent: u64,
+    pub raw_ack: u64,
+    pub raw_tls: u64,
+    pub raw_verified: u64,
+    pub raw_local: u64,
+    pub h3_started: u64,
+    pub h3_completed: u64,
+    pub h3_ok: u64,
+    pub h3_http_error: u64,
+    pub h3_timeout: u64,
+    pub h3_failed: u64,
+    pub h3_unknown: u64,
+    pub h3_bytes: u64,
+    pub h3_last_status: Option<u16>,
     pub started: u64,
     pub probe_ok: u64,
     pub probe_fail: u64,
@@ -352,6 +374,8 @@ pub enum PlanSource {
     Saved,
     DirectCheck,
     Standard,
+    Synthesized,
+    Probe,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

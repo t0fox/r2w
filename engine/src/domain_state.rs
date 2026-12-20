@@ -373,7 +373,8 @@ impl DomainState {
     }
 
     pub(crate) fn confirmed(&mut self, b: &crate::Binding) -> bool {
-        if b.recipe.text().is_none() || !crate::boxes::valid_plan_id(&b.report.plan_id) {
+        if b.recipe.text_for(&b.target).is_none() || !crate::boxes::valid_plan_id(&b.report.plan_id)
+        {
             return false;
         }
         self.record(&b.target, &b.report.plan_id, groups::BLOCKED, b.at)
@@ -483,7 +484,11 @@ impl DomainState {
             .flat_map(|b| &b.plans)
             .filter(|p| p.id == group.plan_id && p.transport() == group.key.transport)
         {
-            if recipe.is_some_and(|r| r != plan.recipe) || plan.recipe.text().is_none() {
+            // Для синтеза передаём только параметры. group_candidate проверит
+            // их для нового имени, а обработчик соберёт план с адресом и портом этой цели.
+            if recipe.is_some_and(|r| r != plan.recipe)
+                || (!plan.recipe.is_synthesized() && plan.recipe.text().is_none())
+            {
                 return None;
             }
             recipe = Some(plan.recipe);

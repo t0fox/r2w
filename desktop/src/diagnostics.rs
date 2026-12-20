@@ -209,6 +209,42 @@ fn sanitized(s: &Snapshot, catalog_current: bool) -> Snapshot {
     out
 }
 
+/// Состояние очереди в момент снимка. Отменённая задача ещё может
+/// занимать слот, но уже не относится к выполняемым проверкам.
+#[derive(Serialize, Default)]
+pub struct Progress {
+    pub waiting: usize,
+    pub running: usize,
+    pub cancelled: usize,
+}
+
+#[derive(Serialize, Default)]
+pub struct ProbeQueue {
+    pub raw_tls: Progress,
+    pub http3: Progress,
+}
+
+impl ProbeQueue {
+    pub fn from_snapshot(s: &Snapshot) -> Self {
+        let mut queue = Self::default();
+        for check in &s.path_checks {
+            let stage = if check.target.transport == 17 {
+                &mut queue.http3
+            } else {
+                &mut queue.raw_tls
+            };
+            if check.cancelled {
+                stage.cancelled += 1;
+            } else if check.elapsed_ms.is_some() {
+                stage.running += 1;
+            } else {
+                stage.waiting += 1;
+            }
+        }
+        queue
+    }
+}
+
 /// Сводка только по видимому окну событий. Локальный отказ, протокольный
 /// ответ и воспроизведение видео имеют разный смысл.
 #[derive(Serialize, Default)]
@@ -260,6 +296,7 @@ pub struct Report {
     catalog_current: bool,
     engine_error: bool,
     video: Video,
+    probe_queue: ProbeQueue,
     report_budget: Budget,
     // Самые новые точки идут первыми. Значения CPU в процентах, память в байтах.
     resources: Vec<Point>,
@@ -297,6 +334,7 @@ impl Report {
             catalog_current: current,
             engine_error: !s.error.is_empty(),
             video: Video::from_snapshot(s),
+            probe_queue: ProbeQueue::from_snapshot(s),
             report_budget: Budget {
                 max_bytes: MAX_BYTES,
                 omitted_bindings: 0,
@@ -316,6 +354,7 @@ impl Report {
                 self.catalog_current = true;
                 self.engine_error = !s.error.is_empty();
                 self.video = Video::from_snapshot(&s);
+                self.probe_queue = ProbeQueue::from_snapshot(&s);
                 self.snapshot = sanitized(&s, true);
                 self.report_budget.omitted_bindings = s.catalog.len() - self.snapshot.catalog.len();
                 "ok"

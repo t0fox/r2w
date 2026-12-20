@@ -1,7 +1,7 @@
 //! Исполнители проверок пути. Решение о запуске принимает движок. Сетевые
 //! операции идут вне блокировки движка и не задерживают обслуживание IPC.
 use crate::network;
-use engine::{Check, CheckResources, Engine};
+use engine::{Check, CheckOutcome, CheckResources, Engine};
 use std::{
     sync::{
         Arc, Mutex,
@@ -53,7 +53,7 @@ impl Control {
 struct Worker {
     check: Check,
     control: Arc<Control>,
-    handle: JoinHandle<Option<bool>>,
+    handle: JoinHandle<CheckOutcome>,
     deadline: Instant,
 }
 #[derive(Default)]
@@ -72,7 +72,7 @@ impl Workers {
         engine: &Arc<Mutex<Engine>>,
         enabled: bool,
         now: Instant,
-        run: fn(&Mutex<Engine>, &Check, &Control) -> Option<bool>,
+        run: fn(&Mutex<Engine>, &Check, &Control) -> CheckOutcome,
     ) {
         if !enabled && self.0.is_empty() {
             return;
@@ -92,9 +92,9 @@ impl Workers {
                 .handle
                 .join()
                 .ok()
-                .flatten()
-                .filter(|_| !w.control.stopped());
-            engine.lock().unwrap().finish_check(w.check, result);
+                .filter(|_| !w.control.stopped())
+                .unwrap_or(CheckOutcome::Unknown);
+            engine.lock().unwrap().complete_check(w.check, result);
         }
         if !enabled {
             return;
@@ -127,7 +127,10 @@ impl Workers {
                 }),
                 Err(_) => {
                     // Локальная ошибка запуска не свидетельствует об отказе сервера.
-                    engine.lock().unwrap().finish_check(job, None);
+                    engine
+                        .lock()
+                        .unwrap()
+                        .complete_check(job, CheckOutcome::Unknown);
                     break;
                 }
             }
@@ -138,7 +141,10 @@ impl Workers {
         self.cancel();
         for worker in self.0.drain(..) {
             let _ = worker.handle.join();
-            engine.lock().unwrap().finish_check(worker.check, None);
+            engine
+                .lock()
+                .unwrap()
+                .complete_check(worker.check, CheckOutcome::Unknown);
         }
     }
 }

@@ -15,15 +15,41 @@ const ADDRESS_LIMIT: usize = 32;
 pub struct Check {
     pub target: Target,
     generation: u64,
+    // Номер клиентского потока начинается с 1. Ноль оставлен для кнопки диагностики.
     request: u64,
+    recipe: Recipe,
     at: Instant,
 }
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawEvidence {
+    pub syn_ack: bool,
+    pub sent: bool,
+    pub ack: bool,
+    pub tls: bool,
+    pub local: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CheckOutcome {
+    Raw(RawEvidence),
+    Http3 { status: u16, body_bytes: u64 },
+    H3Timeout,
+    H3Failed,
+    Unknown,
+}
+
 impl Check {
+    pub fn recipe(&self) -> Recipe {
+        self.recipe
+    }
     pub fn deadline(&self) -> Instant {
         self.at + RETAIN
     }
     fn same(&self, c: &Check) -> bool {
-        self.generation == c.generation && self.request == c.request && self.target == c.target
+        self.recipe == c.recipe
+            && self.generation == c.generation
+            && self.request == c.request
+            && self.target == c.target
     }
 }
 
@@ -60,8 +86,10 @@ pub struct CheckStatus {
 pub(super) struct Followup {
     queue: Vec<Queued>,
     event_sequence: u64,
-    recent: HashMap<SocketAddr, Instant>,
-    direct: HashMap<Target, Instant>,
+    // Прямое измерение и одна проба с синтезом стоят по одному запуску.
+    recent: HashMap<(u8, SocketAddr, bool), Instant>,
+    hints: HashMap<Target, (Recipe, Instant)>,
+    last_quic: Option<(Target, Instant)>,
     running: Vec<Active>,
     gate: limit::Gate,
     expired: u64,
@@ -70,29 +98,40 @@ pub(super) struct Followup {
 }
 
 impl Followup {
+    fn eligible(t: &Target) -> bool {
+        matches!(
+            (t.transport, t.shape),
+            (6, SHAPE_MODERN | SHAPE_LEGACY) | (17, SHAPE_QUIC)
+        ) && t.endpoint.port() == 443
+            && (t.transport == 17 || !t.prefix)
+            && public(t.endpoint.ip())
+            && Exclusions::valid_domain(&t.host)
+            && t.interface != 0
+            && !t.network.is_empty()
+            && t.host.contains('.')
+            && !t.host.ends_with('.')
+            && !t.host.ends_with(".local")
+            && !t.host.ends_with(".internal")
+            && (t.transport != 17 || !video_host(&t.host))
+    }
+    pub(super) fn confirmed(&mut self, t: &Target, at: Instant) {
+        self.cancel(t);
+        if t.transport == 17 && Self::eligible(t) {
+            self.last_quic = Some((t.clone(), at));
+        }
+    }
     pub(super) fn schedule(&mut self, f: &Flow, at: Instant) {
         let t = &f.target;
-        if f.recipe == Recipe::Direct {
-            self.cancel(t);
-            return;
-        }
-        if t.transport != 6
-            || t.endpoint.port() != 443
-            || !matches!(t.shape, SHAPE_MODERN | SHAPE_LEGACY)
-            || t.prefix
-            || !public(t.endpoint.ip())
-            || t.host.parse::<std::net::IpAddr>().is_ok()
-            || !t.host.contains('.')
-            || t.host.ends_with('.')
-            || t.host.ends_with(".local")
-            || t.host.ends_with(".internal")
-        {
+        self.hints.remove(t);
+        if !Self::eligible(t) {
             return;
         }
         self.enqueue(Check {
             target: t.clone(),
             generation: f.generation,
             request: f.id,
+            // До извлечения из очереди это последний неудачный план клиента.
+            recipe: f.recipe,
             at,
         });
     }
@@ -107,17 +146,23 @@ impl Followup {
             self.event_sequence = self.event_sequence.wrapping_add(1);
             entry.hot_event = self.event_sequence;
             entry.check.request = c.request;
+            entry.check.recipe = c.recipe;
             return;
         }
-        let peer = c.target.endpoint;
-        if self.recent.contains_key(&peer)
+        let peer = (c.target.transport, c.target.endpoint);
+        if [true, false]
+            .iter()
+            .any(|&direct| self.recent.contains_key(&(peer.0, peer.1, direct)))
             || self
                 .queue
                 .iter()
-                .any(|entry| entry.check.target.endpoint == peer)
+                .any(|entry| (entry.check.target.transport, entry.check.target.endpoint) == peer)
         {
             return;
         }
+        self.push(c);
+    }
+    fn push(&mut self, c: Check) {
         if self.queue.len() >= LIMIT {
             self.deferred += 1;
             return;
@@ -133,13 +178,13 @@ impl Followup {
         let n = self.queue.len();
         self.queue.retain(|c| &c.check.target != target);
         self.cancelled += (n - self.queue.len()) as u64;
-        self.direct.remove(target);
+        self.hints.remove(target);
     }
     fn prune(&mut self, at: Instant) {
         self.recent
             .retain(|_, t| at.saturating_duration_since(*t) < REFRESH);
-        self.direct
-            .retain(|_, t| at.saturating_duration_since(*t) < RETAIN);
+        self.hints
+            .retain(|_, (_, t)| at.saturating_duration_since(*t) < RETAIN);
         let n = self.queue.len();
         self.queue.retain(|entry| at <= entry.check.deadline());
         self.expired += (n - self.queue.len()) as u64;
@@ -156,10 +201,9 @@ impl Followup {
         stats.cancelled_checks = self.cancelled;
         stats.dropped_checks = self.deferred;
     }
-    pub(super) fn prefer_direct(&self, t: &Target, at: Instant) -> bool {
-        self.direct
-            .get(t)
-            .is_some_and(|time| at.saturating_duration_since(*time) < RETAIN)
+    pub(super) fn preferred(&self, t: &Target, at: Instant) -> Option<Recipe> {
+        let &(recipe, time) = self.hints.get(t)?;
+        (at.saturating_duration_since(time) < RETAIN).then_some(recipe)
     }
     fn pop(&mut self, at: Instant) -> Option<Check> {
         let i = self
@@ -224,6 +268,56 @@ impl Engine {
             }))
             .collect()
     }
+    /// Явная проверка недавнего QUIC-соединения использует тот же бюджет.
+    pub fn request_http3(&mut self, at: Instant) -> bool {
+        let Some((t, last)) = &self.checks.last_quic else {
+            return false;
+        };
+        if at.saturating_duration_since(*last) >= REFRESH
+            || self.failed.contains_key(t)
+            || self.config.exclusions.matches(t)
+            || t.network != self.network
+        {
+            return false;
+        }
+        let target = t.clone();
+        self.checks.enqueue(Check {
+            target: target.clone(),
+            generation: self.generation,
+            request: 0,
+            recipe: Recipe::Direct,
+            at,
+        });
+        self.checks
+            .queue
+            .iter()
+            .any(|q| q.check.target == target && q.check.request == 0)
+    }
+
+    fn check_plan(&self, c: &Check) -> Option<Recipe> {
+        if c.target.transport == 17 {
+            return Some(Recipe::Direct);
+        }
+        let catalog = &self.config.catalog;
+        let wall = now();
+        if c.recipe != Recipe::Direct
+            && !self
+                .checks
+                .recent
+                .contains_key(&(6, c.target.endpoint, true))
+            && !catalog.paused(&c.target, Recipe::Direct, wall)
+        {
+            return Some(Recipe::Direct);
+        }
+        let mut tried = self.failed.get(&c.target)?.tried;
+        while let Some(recipe) = Recipe::synthesize(&c.target, tried) {
+            if !catalog.paused(&c.target, recipe, wall) {
+                return Some(recipe);
+            }
+            tried |= recipe.bit();
+        }
+        None
+    }
     pub fn next_check(&mut self, at: Instant) -> Option<Check> {
         self.next_check_with_workers(at, 0)
     }
@@ -239,11 +333,26 @@ impl Engine {
         {
             return None;
         }
-        while let Some(c) = self.checks.pop(at) {
-            if self.check_matches(&c) {
+        while let Some(mut c) = self.checks.pop(at) {
+            if self.check_matches(&c)
+                && let Some(recipe) = self.check_plan(&c)
+            {
+                c.recipe = recipe;
+                if c.target.transport == 17 {
+                    self.stats.h3_started += 1;
+                } else {
+                    self.stats.raw_started += 1;
+                }
                 // Частоту считаем от реального старта. Отменённая до запуска
                 // задача не расходует бюджет обращений к серверу.
-                self.checks.recent.insert(c.target.endpoint, at);
+                self.checks.recent.insert(
+                    (
+                        c.target.transport,
+                        c.target.endpoint,
+                        c.recipe == Recipe::Direct,
+                    ),
+                    at,
+                );
                 self.checks.running.push(Active {
                     check: c.clone(),
                     started: at,
@@ -258,10 +367,11 @@ impl Engine {
     }
     fn check_matches(&self, c: &Check) -> bool {
         self.generation == c.generation
+            && !self.config.exclusions.matches(&c.target)
             && self
                 .failed
                 .get(&c.target)
-                .is_some_and(|trial| trial.last_flow == c.request)
+                .map_or(c.request == 0, |trial| trial.last_flow == c.request)
             && c.target.network == self.network
     }
     pub fn check_current(&self, c: &Check) -> bool {
@@ -269,10 +379,46 @@ impl Engine {
             && Instant::now() <= c.deadline()
             && self.checks.running.iter().any(|a| a.check.same(c))
     }
+    pub fn register_http3(&mut self, c: &Check, port: u16) -> bool {
+        if port == 0 || c.target.transport != 17 || !self.check_current(c) {
+            return false;
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            self.own_udp.entry((port, c.target.endpoint))
+        {
+            slot.insert((c.generation, c.request));
+            return true;
+        }
+        false
+    }
+    pub fn unregister_http3(&mut self, c: &Check, port: u16) {
+        let key = (port, c.target.endpoint);
+        if self.own_udp.get(&key) == Some(&(c.generation, c.request)) {
+            self.own_udp.remove(&key);
+        }
+    }
     pub fn end_check(&mut self, c: Check, ok: bool) {
         self.finish_check(c, Some(ok))
     }
+    // Совместимость с проверками прямого TLS на записях. Такой ответ не может
+    // подтвердить синтезированную программу или обмен HTTP/3.
     pub fn finish_check(&mut self, c: Check, result: Option<bool>) {
+        let result = if c.target.transport == 6 && c.recipe == Recipe::Direct {
+            result
+        } else {
+            None
+        };
+        self.finish(c, result, None);
+    }
+    pub fn complete_check(&mut self, c: Check, outcome: CheckOutcome) {
+        self.finish(c, None, Some(outcome));
+    }
+    fn finish(&mut self, c: Check, mut result: Option<bool>, outcome: Option<CheckOutcome>) {
+        if c.target.transport == 17 {
+            self.own_udp.retain(|(_, peer), id| {
+                *peer != c.target.endpoint || *id != (c.generation, c.request)
+            });
+        }
         let Some(i) = self.checks.running.iter().position(|a| a.check.same(&c)) else {
             return;
         };
@@ -285,9 +431,71 @@ impl Engine {
             self.checks.expired += 1;
             return;
         }
+        if let Some(outcome) = outcome {
+            use CheckOutcome::*;
+            let s = &mut self.stats;
+            result = match (c.target.transport, outcome) {
+                (6, Raw(p)) => {
+                    s.raw_syn_ack += u64::from(p.syn_ack);
+                    s.raw_sent += u64::from(p.sent);
+                    s.raw_ack += u64::from(p.ack);
+                    s.raw_tls += u64::from(p.tls);
+                    if p.local {
+                        s.raw_local += 1;
+                        None
+                    } else if p.syn_ack && p.sent && p.ack && p.tls {
+                        s.raw_verified += 1;
+                        Some(true)
+                    } else if p.tls {
+                        None
+                    } else {
+                        Some(false)
+                    }
+                }
+                (
+                    17,
+                    Http3 {
+                        status: status @ 200..=599,
+                        body_bytes,
+                    },
+                ) if body_bytes <= 65536 && status != 304 => {
+                    s.h3_completed += 1;
+                    s.h3_last_status = Some(status);
+                    s.h3_bytes += body_bytes;
+                    if status < 400 {
+                        s.h3_ok += 1;
+                        Some(true)
+                    } else {
+                        s.h3_http_error += 1;
+                        None
+                    }
+                }
+                (17, H3Timeout) => {
+                    s.h3_timeout += 1;
+                    Some(false)
+                }
+                (17, H3Failed) => {
+                    s.h3_failed += 1;
+                    Some(false)
+                }
+                (17, _) => {
+                    s.h3_unknown += 1;
+                    None
+                }
+                _ => None,
+            };
+        }
         match result {
             Some(true) => {
                 self.stats.probe_ok += 1;
+                if c.request == 0 {
+                    return;
+                }
+                let mono = Instant::now();
+                self.checks.hints.insert(c.target.clone(), (c.recipe, mono));
+                if c.target.transport != 6 || c.recipe != Recipe::Direct {
+                    return;
+                }
                 // Верифицированный прямой ответ отменяет предшествующий
                 // разрыв. Более поздний ответ по плану уже не даёт пары.
                 if let Some(trial) = self.failed.get_mut(&c.target) {
@@ -296,17 +504,79 @@ impl Engine {
                 // Выполнено прямое рукопожатие TLS на том же интерфейсе.
                 // Для группы это исключение, точная привязка здесь не создаётся.
                 let wall = now();
-                let mono = Instant::now();
+
                 let catalog = &mut self.config.catalog;
                 let changed = catalog.update_direct_clear_bindings(&c.target, wall, mono);
                 if catalog.domain_state.direct_clear(&c.target, wall) || changed {
                     self.catalog_revision += 1;
                     self.dirty = true;
                 }
-                self.checks.direct.insert(c.target, mono);
             }
-            Some(false) => self.stats.probe_fail += 1,
+            Some(false) => {
+                self.stats.probe_fail += 1;
+                // После подтверждённой отправки и неудачи прямого TLS измеряем
+                // одну альтернативу на новом сокете. Дедлайн и бюджет общие.
+                if c.recipe == Recipe::Direct
+                    && matches!(
+                        outcome,
+                        Some(CheckOutcome::Raw(RawEvidence {
+                            syn_ack: true,
+                            sent: true,
+                            local: false,
+                            tls: false,
+                            ..
+                        }))
+                    )
+                    && c.target.transport == 6
+                    && self.check_plan(&c).is_some()
+                {
+                    self.checks.push(c);
+                }
+            }
             None => self.stats.probe_unknown += 1,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manual_http3_uses_only_recent_quic_and_does_not_promote_a_plan() {
+        let at = Instant::now();
+        let mut e = Engine::default();
+        e.reset("A".into());
+        let mut t = Target::new(
+            "A",
+            1,
+            "93.184.216.34:443".parse().unwrap(),
+            b"example.org",
+            SHAPE_QUIC,
+            0,
+        )
+        .unwrap();
+        t.prefix = true;
+        assert!(!e.request_http3(at));
+        e.checks.confirmed(&t, at);
+        assert!(e.request_http3(at));
+        assert!(e.request_http3(at));
+        let c = e.next_check(at).unwrap();
+        assert_eq!(e.live_stats().pending_checks, 1);
+        e.complete_check(
+            c,
+            CheckOutcome::Http3 {
+                status: 200,
+                body_bytes: 17,
+            },
+        );
+        assert_eq!(e.stats.h3_ok, 1);
+        assert_eq!(e.checks.preferred(&t, at), None);
+        assert!(e.config.catalog.rows.is_empty());
+        assert!(!e.request_http3(at + Duration::from_secs(1)));
+        assert!(!e.request_http3(at + REFRESH));
+        e.checks.confirmed(&t, at + REFRESH);
+        assert!(e.request_http3(at + REFRESH));
+        e.reset("A".into());
+        assert!(!e.request_http3(at + REFRESH));
     }
 }

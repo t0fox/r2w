@@ -132,6 +132,7 @@ fn parity_scheduler_queue() {
         original.push(t.clone(), at);
         ours.enqueue(Check {
             target: t,
+            recipe: Recipe::Direct,
             at,
             generation: 0,
             request: i,

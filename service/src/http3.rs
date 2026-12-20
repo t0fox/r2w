@@ -1,0 +1,254 @@
+//! Одиночная проверка HTTP/3 по ранее наблюдавшемуся адресу. Параметры
+//! транспорта и порядок чтения ответа адаптированы из r2o_quic_http3.rs (R2O af00613, AGPL-3.0-only).
+//! Допуск, проверку DNS и защиту исходного порта выполняет вызывающая сторона.
+mod budget;
+
+use bytes::{Buf, Bytes};
+use http::{Request, StatusCode, header};
+use quinn::{
+    Endpoint, TokioRuntime,
+    crypto::rustls::{HandshakeData, QuicClientConfig},
+};
+use rustls::{RootCertStore, crypto::ring, version::TLS13};
+use std::{
+    future::poll_fn,
+    net::{SocketAddr, UdpSocket},
+    sync::Arc,
+    time::Duration,
+};
+
+const TIME_LIMIT: Duration = Duration::from_secs(5);
+const HEADER_LIMIT: u64 = 65_536;
+const BODY_LIMIT: u64 = 65_536;
+const RANGE_END: u64 = 16_383;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reply {
+    pub status: u16,
+    pub body_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Local,
+    Handshake,
+    Protocol,
+    Timeout,
+    Limit,
+}
+
+pub(crate) async fn probe(
+    socket: UdpSocket,
+    target: SocketAddr,
+    host: &str,
+) -> Result<Reply, Failure> {
+    if target.port() != 443 || !engine::public_endpoint(target.ip()) {
+        return Err(Failure::Local);
+    }
+    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    exchange(socket, target, host, roots, TIME_LIMIT).await
+}
+
+fn request(host: &str) -> Result<Request<()>, Failure> {
+    if !engine::Exclusions::valid_domain(host)
+        || host.starts_with(['.', '*'])
+        || host.ends_with('.')
+    {
+        return Err(Failure::Local);
+    }
+    let uri = http::Uri::builder()
+        .scheme("https")
+        .authority(host)
+        .path_and_query("/")
+        .build()
+        .map_err(|_| Failure::Local)?;
+    Request::get(uri)
+        .header(header::RANGE, format!("bytes=0-{RANGE_END}"))
+        .header(header::ACCEPT_ENCODING, "identity")
+        .body(())
+        .map_err(|_| Failure::Local)
+}
+
+// В R2W и общей библиотеке SOCKS используется один поставщик ring.
+#[allow(deprecated)]
+fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(ring::default_provider())
+}
+
+fn client_config(roots: RootCertStore) -> Result<quinn::ClientConfig, Failure> {
+    let mut tls = rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_protocol_versions(&[&TLS13])
+        .map_err(|_| Failure::Local)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let crypto = QuicClientConfig::try_from(tls).map_err(|_| Failure::Local)?;
+    let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+    let mut transport = quinn::TransportConfig::default();
+    transport
+        .receive_window(1_048_576u32.into())
+        .stream_receive_window(262_144u32.into())
+        .max_concurrent_bidi_streams(16u32.into())
+        .max_concurrent_uni_streams(16u32.into())
+        .datagram_receive_buffer_size(None);
+    config.transport_config(Arc::new(transport));
+    Ok(config)
+}
+
+// Отмена внешнего задания также закрывает Endpoint, в том числе до конца TLS.
+struct Session(Endpoint);
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.0.close(0u32.into(), b"");
+    }
+}
+
+async fn exchange(
+    socket: UdpSocket,
+    target: SocketAddr,
+    host: &str,
+    roots: RootCertStore,
+    limit: Duration,
+) -> Result<Reply, Failure> {
+    let request = request(host)?;
+    if socket.local_addr().map_err(|_| Failure::Local)?.is_ipv4() != target.is_ipv4()
+        || socket.peer_addr().is_ok_and(|peer| peer != target)
+    {
+        return Err(Failure::Local);
+    }
+    let client = client_config(roots)?;
+    let mut config = quinn::EndpointConfig::default();
+    config
+        .max_udp_payload_size(1452)
+        .map_err(|_| Failure::Local)?;
+    let udp = budget::Socket::new(socket, target).map_err(|_| Failure::Local)?;
+    let endpoint = Session(
+        Endpoint::new_with_abstract_socket(config, None, udp.clone(), Arc::new(TokioRuntime))
+            .map_err(|_| Failure::Local)?,
+    );
+    let handshake = endpoint
+        .0
+        .connect_with(client, target, host)
+        .map_err(|_| Failure::Local)?;
+    tokio::select! {
+        biased;
+        _ = udp.exhausted.notified() => Err(Failure::Limit),
+        _ = tokio::time::sleep(limit) => Err(Failure::Timeout),
+        result = async {
+            let conn = handshake.await.map_err(|_| Failure::Handshake)?;
+            let alpn = conn.handshake_data()
+                .and_then(|data| data.downcast::<HandshakeData>().ok())
+                .and_then(|data| data.protocol);
+            if alpn.as_deref() != Some(b"h3") {
+                return Err(Failure::Handshake);
+            }
+            get(conn, request).await
+        } => result,
+    }
+}
+
+async fn get(conn: quinn::Connection, request: Request<()>) -> Result<Reply, Failure> {
+    let (mut driver, mut client) = h3::client::builder()
+        .max_field_section_size(HEADER_LIMIT)
+        .build::<_, _, Bytes>(h3_quinn::Connection::new(conn))
+        .await
+        .map_err(|_| Failure::Protocol)?;
+
+    // Драйвер управляющих потоков живёт ровно столько же, сколько запрос.
+    let response = async {
+        let mut stream = client.send_request(request).await.map_err(stream_error)?;
+        stream.finish().await.map_err(stream_error)?;
+        let mut response = stream.recv_response().await.map_err(stream_error)?;
+        while response.status().is_informational() {
+            if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+                return Err(Failure::Protocol);
+            }
+            response = stream.recv_response().await.map_err(stream_error)?;
+        }
+        let status = response.status().as_u16();
+        let length = expected_length(&response)?;
+        let mut body_bytes = 0;
+        while let Some(data) = stream.recv_data().await.map_err(stream_error)? {
+            body_bytes += data.remaining() as u64;
+            if body_bytes > BODY_LIMIT {
+                return Err(Failure::Limit);
+            }
+        }
+        // После DATA ещё возможны трейлеры или сброс потока до FIN.
+        let trailers = stream.recv_trailers().await.map_err(stream_error)?;
+        if length.is_some_and(|n| n != body_bytes)
+            || trailers.is_some_and(|h| h.contains_key(header::CONTENT_LENGTH))
+        {
+            return Err(Failure::Protocol);
+        }
+        Ok(Reply { status, body_bytes })
+    };
+    tokio::select! {
+        biased;
+        result = response => result,
+        _ = poll_fn(|cx| driver.poll_close(cx)) => Err(Failure::Protocol),
+    }
+}
+
+fn stream_error(err: h3::error::StreamError) -> Failure {
+    match err {
+        h3::error::StreamError::HeaderTooBig { .. } => Failure::Limit,
+        _ => Failure::Protocol,
+    }
+}
+
+fn expected_length(response: &http::Response<()>) -> Result<Option<u64>, Failure> {
+    let headers = response.headers();
+    if headers.contains_key(header::TRANSFER_ENCODING) {
+        return Err(Failure::Protocol);
+    }
+    let mut values = headers.get_all(header::CONTENT_LENGTH).iter();
+    let length = values
+        .next()
+        .map(|value| decimal(value.to_str().map_err(|_| Failure::Protocol)?))
+        .transpose()?;
+    if values.next().is_some() {
+        return Err(Failure::Protocol);
+    }
+    // Проба не отправляет валидаторы кеша. Подтвердить ответом 304 её нельзя.
+    match response.status().as_u16() {
+        204 | 205 if length.unwrap_or_default() != 0 => Err(Failure::Protocol),
+        304 => Err(Failure::Protocol),
+        204 | 205 => Ok(Some(0)),
+        200..=599 if length.is_some_and(|size| size > BODY_LIMIT) => Err(Failure::Limit),
+        206 => {
+            // Запрошен один диапазон от нуля. Даже без Content-Length
+            // последний байт Content-Range задаёт точный размер тела.
+            let mut ranges = headers.get_all(header::CONTENT_RANGE).iter();
+            let (last, total) = ranges
+                .next()
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split_once(' '))
+                .filter(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
+                .and_then(|(_, s)| s.strip_prefix("0-"))
+                .and_then(|s| s.split_once('/'))
+                .ok_or(Failure::Protocol)?;
+            let end = decimal(last)?;
+            if ranges.next().is_some()
+                || end > RANGE_END
+                || (total != "*" && decimal(total)? <= end)
+                || length.is_some_and(|n| n != end + 1)
+            {
+                return Err(Failure::Protocol);
+            }
+            Ok(Some(end + 1))
+        }
+        200..=599 => Ok(length),
+        _ => Err(Failure::Protocol),
+    }
+}
+
+fn decimal(value: &str) -> Result<u64, Failure> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Failure::Protocol);
+    }
+    value.parse().map_err(|_| Failure::Protocol)
+}
+
+#[cfg(test)]
+mod tests;

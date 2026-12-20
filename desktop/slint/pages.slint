@@ -283,7 +283,7 @@ component Toolbar inherits Card {
             clicked => {D.live-stage = i; D.filter-changed();} }
         Rectangle {horizontal-stretch: 1;}
         Btn {text: D.filters[D.filter]; size: 12px; selected: D.filter != 0; clicked => {
-            D.filter = mod(D.filter + 1, 3); D.filter-changed();
+            D.filter = mod(D.filter + 1, D.filters.length); D.filter-changed();
         }}
     }
     if D.page == 8: HorizontalLayout {x: 10px; y: 55px; height: 37px; width: parent.width - 20px; alignment: start; spacing: 4px;

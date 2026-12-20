@@ -8,6 +8,11 @@ commit af00613a41c21dc8fcad30deb5d4d78cc0955945. Desktop adaptations
 are in engine/src, service/src and desktop/slint and desktop/src. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
+- TCP order synthesis, probe scheduling and HTTP/3 verification adapt
+  r2o-controller/src/{tcp_order,raw_probe,raw_discovery,r2o_quic_http3}.rs at
+  af00613a41c21dc8fcad30deb5d4d78cc0955945 under AGPL-3.0-only. The Windows
+  adapter uses the OS TCP stack and WinDivert. HTTP/3 uses crates.io releases
+  of quinn 0.11.12, h3 0.0.8 and h3-quinn 0.0.10 (see Cargo.lock).
 - The video cluster ranking, domain exclusions and storage, Telegram media
   routing, response handling, diagnostic summaries and panel layout draw on
   r2o-controller, r2o-core, r2o-datapath, r2o-telegram and r2o-panel at

@@ -116,7 +116,9 @@ pub use client_tls::ClientDiagnostics;
 mod followup;
 mod http;
 mod volume;
-pub use followup::{Check, CheckResources, CheckStatus, public as public_endpoint};
+pub use followup::{
+    Check, CheckOutcome, CheckResources, CheckStatus, RawEvidence, public as public_endpoint,
+};
 mod voice;
 struct Opening {
     reference_ttl: Option<u8>,
@@ -159,6 +161,9 @@ pub struct Engine {
     pub(crate) protector: Protector,
     media: HashMap<Key, Media>,
     own: HashMap<(u16, SocketAddr), Instant>,
+    // Порт UDP не связан с одноимённым портом TCP. Старый исполнитель
+    // не должен снимать защиту нового сокета после сброса сети.
+    own_udp: HashMap<(u16, SocketAddr), (u64, u64)>,
     pub outcomes: std::collections::VecDeque<Observation>,
     pub log: std::collections::VecDeque<String>,
 }
@@ -234,6 +239,8 @@ impl Engine {
         self.media.clear();
         self.failed.clear();
         self.own.clear();
+        // До завершения исполнителя Quinn ещё может передать Initial после
+        // сброса. Порт освобождает его владелец, в том числе при отмене.
         self.latest_rtc = 0;
         self.stats = Stats::default();
         self.generation += 1;
@@ -256,6 +263,9 @@ impl Engine {
     }
     pub fn exclude_probe(&mut self, local_port: u16, peer: SocketAddr) {
         self.own.insert((local_port, peer), Instant::now());
+    }
+    pub fn probe_registered(&self, port: u16, peer: SocketAddr) -> bool {
+        self.own.contains_key(&(port, peer))
     }
     fn reject(&mut self, f: &Flow, at: Instant) {
         if f.resource.is_some() && !f.superseded && f.generation == self.generation {
@@ -500,7 +510,7 @@ impl Engine {
                 signals: vec![measured],
             });
         }
-        self.checks.cancel(&f.target);
+        self.checks.confirmed(&f.target, at);
         let wall = now();
         // После восьми свежих подтверждений объединяем уведомления панели.
         // Сам снимок содержит все ответы, в том числе при немедленном выходе.
@@ -611,7 +621,9 @@ impl Engine {
             interface,
             client_cid: [0; 21],
         };
-        if v.protocol == 6 && self.own.contains_key(&(local.port(), peer)) {
+        if (v.protocol == 6 && self.probe_registered(local.port(), peer))
+            || (v.protocol == 17 && self.own_udp.contains_key(&(local.port(), peer)))
+        {
             return None;
         }
         let tcp = v.tcp_segment(p);
@@ -1108,27 +1120,44 @@ impl Engine {
             .or_else(|| sibling.map(|b| b.recipe));
         let step = self.failed.get(&target).map_or(0, |f| f.attempt);
         let mut saved = Vec::new();
-        let mut direct_check = false;
+        let mut probe = None;
         let choices = choices.unwrap_or_else(|| {
             let mut list = candidates(&target, candidate, 0);
-            list.retain(|r| !catalog.paused(&target, *r, timestamp));
+            let preferred = self.checks.preferred(&target, at);
+            if let Some(r) = preferred
+                .filter(|r| r.is_synthesized() && r.compatible(&target) && !list.contains(r))
+            {
+                list.push(r);
+            }
+            list.retain(|r| {
+                r.fits_input(&target, &input) && !catalog.paused(&target, *r, timestamp)
+            });
             let tried = if let Some(state) = self.failed.get_mut(&target) {
                 if list.iter().all(|r| r.bit() & state.tried != 0) {
-                    state.tried = 0;
+                    // После быстрого прохода расширяем поиск. Не компилируем
+                    // варианты, пока не поступил следующий клиентский запрос.
+                    let mut excluded = state.tried;
+                    while let Some(r) = Recipe::synthesize(&target, excluded) {
+                        excluded |= r.bit();
+                        if r.fits_input(&target, &input) && !catalog.paused(&target, r, timestamp) {
+                            list.push(r);
+                        }
+                    }
+                    if list.iter().all(|r| r.bit() & state.tried != 0) {
+                        state.tried = 0;
+                    }
                 }
                 state.tried
             } else {
                 0
             };
             let before = list.first().copied();
-            direct_check = self.checks.prefer_direct(&target, at)
-                && tried & Recipe::Direct.bit() == 0
-                && list.contains(&Recipe::Direct);
+            probe = preferred.filter(|r| tried & r.bit() == 0 && list.contains(r));
             // Точный ответ и подсказки для конкретного имени имеют приоритет.
             // Когда их нет или попытка уже была, перебираем совместимые планы
             // коробок в порядке R2O, затем оставшиеся штатные варианты Windows.
-            if direct_check {
-                if let Some(i) = list.iter().position(|v| *v == Recipe::Direct) {
+            if let Some(checked) = probe {
+                if let Some(i) = list.iter().position(|v| *v == checked) {
                     list[..=i].rotate_right(1);
                 }
             } else if candidate.is_none_or(|r| tried & r.bit() != 0 || !list.contains(&r)) {
@@ -1142,6 +1171,10 @@ impl Engine {
                 for entry in saved.iter().rev() {
                     if let Some(i) = list.iter().position(|r| *r == entry.plan.recipe) {
                         list[..=i].rotate_right(1);
+                    } else if entry.plan.recipe.is_synthesized()
+                        && entry.plan.recipe.fits_input(&target, &input)
+                    {
+                        list.insert(0, entry.plan.recipe);
                     }
                 }
             }
@@ -1158,7 +1191,7 @@ impl Engine {
             if recipe == Recipe::Direct {
                 break;
             }
-            if let Some(batch) = recipe.packets(p, &input) {
+            if let Some(batch) = recipe.packets(p, &input, &target) {
                 for frame in &batch {
                     if io.send(frame).is_err() {
                         self.stats.local_errors += 1;
@@ -1183,8 +1216,18 @@ impl Engine {
             self.stats.local_errors += 1;
             return Some(true);
         }
-        let (source, picked) = if direct_check && chosen == Recipe::Direct {
-            (PlanSource::DirectCheck, None)
+        if chosen.is_synthesized() {
+            self.stats.synthesized += 1;
+        }
+        let (source, picked) = if probe == Some(chosen) {
+            (
+                if chosen == Recipe::Direct {
+                    PlanSource::DirectCheck
+                } else {
+                    PlanSource::Probe
+                },
+                None,
+            )
         } else if let Some(b) = bound.filter(|b| b.recipe == chosen) {
             self.stats.cached += 1;
             (PlanSource::Exact, PlanRef::from_binding(b))
@@ -1216,6 +1259,8 @@ impl Engine {
                     plan_id: entry.plan.id.clone(),
                 }),
             )
+        } else if chosen.is_synthesized() {
+            (PlanSource::Synthesized, None)
         } else {
             (PlanSource::Standard, None)
         };

@@ -1,7 +1,9 @@
 mod checks;
 mod divert;
+mod http3;
 mod network;
 mod protector;
+mod raw_probe;
 mod telegram;
 mod tg_check;
 use engine::{
@@ -64,10 +66,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some(
-            cmd @ ("--status" | "--enable" | "--disable" | "--clear" | "--telegram-on"
+            cmd @ ("--status" | "--probe" | "--enable" | "--disable" | "--clear" | "--telegram-on"
             | "--telegram-check" | "--telegram-off" | "--meta-on" | "--meta-off" | "--stop"),
         ) => {
             let op = match cmd {
+                "--probe" => Command::Probe,
                 "--enable" => Command::Enable,
                 "--disable" => Command::Disable,
                 "--clear" => Command::Clear,

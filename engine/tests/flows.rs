@@ -2266,8 +2266,20 @@ fn client_group_requires_a_direct_comparison_and_never_promotes_a_neighbour() {
         assert!(direct);
         e.process(&request, true, 1, &mut sink);
         let chosen = e.latest()[0].recipe;
-        assert_eq!(chosen, Recipe::Reverse);
+        // После четырёх штатных вариантов и первого измеренного порядка
+        // проверяется обратный порядок двух разрезов того же имени.
+        assert!(chosen.is_synthesized());
+        assert_eq!(
+            e.latest()[0].execution.as_ref().unwrap().source,
+            PlanSource::Synthesized
+        );
         e.process(&response, false, 1, &mut sink);
+        assert!(
+            chosen
+                .text_for(&e.config.catalog.rows[0].target)
+                .unwrap()
+                .contains("order 3,2,1")
+        );
         let state = &e.config.catalog.domain_state;
         assert_eq!(state.groups.len(), usize::from(confirmed));
         if !confirmed {
@@ -2522,5 +2534,223 @@ fn exclusion_change_retires_pending_running_and_late_checks() {
         assert!(e.check_status(Instant::now()).is_empty());
         fail_for_check(&mut e, 2, !v6);
         assert_eq!(e.check_status(Instant::now()).len(), 1);
+    }
+}
+
+fn probe_frame(v6: bool, udp: bool, out: bool, data: &[u8]) -> Vec<u8> {
+    let mut packet = frame(v6, out, 443, udp, data);
+    if v6 {
+        let start = if out { 24 } else { 8 };
+        packet[start..start + 16]
+            .copy_from_slice(&[0x26, 6, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34]);
+    } else {
+        let start = if out { 16 } else { 12 };
+        packet[start..start + 4].copy_from_slice(&[93, 184, 216, 34]);
+    }
+    packet
+}
+
+#[test]
+fn raw_synthesis_needs_all_four_stages_and_real_client_confirmation() {
+    use std::time::Instant;
+    for v6 in [false, true] {
+        for missing in 0..=5 {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let request = probe_frame(v6, false, true, &hello_named("video.example.org"));
+            let reply = probe_frame(v6, false, false, &server());
+            e.process(&request, true, 1, &mut sink);
+            e.process(&reply, false, 1, &mut sink);
+            e.config.catalog.rows[0].recipe = Recipe::Direct;
+            e.process(&request, true, 1, &mut sink);
+            assert_eq!(e.latest()[0].recipe, Recipe::Direct);
+            let mut rst = probe_frame(v6, false, false, &[]);
+            rst[if v6 { 53 } else { 33 }] = 4;
+            e.process(&rst, false, 1, &mut sink);
+            let check = e.next_check(Instant::now()).unwrap();
+            let r = check.recipe();
+            assert!(r.is_synthesized());
+            assert!(!e.register_http3(&check, 32100));
+            let evidence = RawEvidence {
+                syn_ack: missing != 1,
+                sent: missing != 2,
+                ack: missing != 3,
+                tls: missing != 4,
+                local: missing == 5,
+            };
+            e.complete_check(check.clone(), CheckOutcome::Raw(evidence));
+            e.complete_check(check, CheckOutcome::Raw(evidence));
+            assert_eq!(e.stats.raw_verified, u64::from(missing == 0));
+            assert_eq!(e.stats.raw_started, 1);
+            assert_eq!(e.stats.probe_ok, e.stats.raw_verified);
+            assert_eq!(e.stats.raw_local, u64::from(missing == 5));
+            assert!(e.config.catalog.rows.iter().all(|b| b.recipe != r));
+            e.process(&request, true, 1, &mut sink);
+            assert_eq!(e.latest()[0].recipe == r, missing == 0);
+            if missing == 0 {
+                let execution = e.latest()[0].execution.clone().unwrap();
+                assert_eq!(execution.source, PlanSource::Probe);
+                e.process(&reply, false, 1, &mut sink);
+                assert!(e.config.catalog.rows.iter().any(|b| b.recipe == r));
+                e.reset("A".into());
+                e.process(&request, true, 1, &mut sink);
+                assert_eq!(e.latest()[0].recipe, r);
+                assert!(e.latest()[0].warm);
+            }
+        }
+    }
+}
+
+#[test]
+fn http3_result_stays_separate_from_client_and_other_socket_proofs() {
+    use CheckOutcome::*;
+    use std::time::{Duration, Instant};
+    for v6 in [false, true] {
+        for outcome in [
+            Http3 {
+                status: 206,
+                body_bytes: 777,
+            },
+            Http3 {
+                status: 403,
+                body_bytes: 15,
+            },
+            H3Failed,
+            H3Timeout,
+            Unknown,
+            Raw(Default::default()),
+        ] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let datagram = probe_frame(v6, true, true, &quic_named("quic.example.org"));
+            e.process(&datagram, true, 1, &mut sink);
+            assert_eq!(e.latest()[0].recipe, Recipe::QuicSplit);
+            let at = Instant::now() + Duration::from_secs(6);
+            e.tick(at);
+            let c = e.next_check(at).unwrap();
+            assert_eq!(c.target.transport, 17);
+            assert!(!e.register_http3(&c, 0));
+            assert!(e.register_http3(&c, 32100));
+            assert!(!e.register_http3(&c, 32100));
+            e.process(&datagram, true, 1, &mut sink);
+            assert!(e.activity().is_empty());
+            fail_for_check(&mut e, 34, v6);
+            assert_eq!(e.live_stats().pending_checks, 2);
+            e.unregister_http3(&c, 32100);
+            e.complete_check(c.clone(), outcome);
+            e.complete_check(c, outcome);
+            assert_eq!(e.stats.h3_started, 1);
+            assert_eq!(e.stats.protocol, 0);
+            assert!(e.config.catalog.rows.is_empty());
+            assert_eq!(e.stats.raw_started, 0);
+            let ok = matches!(outcome, Http3 { status: 206, .. });
+            assert_eq!(e.stats.probe_ok, u64::from(ok));
+            assert_eq!(e.stats.h3_ok, u64::from(ok));
+            match outcome {
+                Http3 { status, body_bytes } => {
+                    assert_eq!(e.stats.h3_completed, 1);
+                    assert_eq!(e.stats.h3_last_status, Some(status));
+                    assert_eq!(e.stats.h3_bytes, body_bytes);
+                    assert_eq!(e.stats.h3_http_error, u64::from(!ok));
+                    assert_eq!(e.stats.probe_fail, 0);
+                }
+                H3Timeout => assert_eq!(e.stats.h3_timeout, 1),
+                H3Failed => assert_eq!(e.stats.h3_failed, 1),
+                _ => assert_eq!(e.stats.h3_unknown, 1),
+            }
+            e.process(&datagram, true, 1, &mut sink);
+            assert_eq!(e.latest()[0].recipe, Recipe::Direct);
+            assert_eq!(
+                e.latest()[0].execution.as_ref().unwrap().source == PlanSource::DirectCheck,
+                ok
+            );
+        }
+    }
+}
+
+#[test]
+fn http3_registration_is_scoped_to_network_generation_and_filters() {
+    use std::time::{Duration, Instant};
+    let mut e = init();
+    let mut sink = Capture::default();
+    let datagram = probe_frame(false, true, true, &quic_named("quic.example.org"));
+    let at = Instant::now() + Duration::from_secs(6);
+    let start = |e: &mut Engine| {
+        e.process(&datagram, true, 1, &mut Capture::default());
+        e.tick(at);
+        let c = e.next_check(at).unwrap();
+        assert!(e.register_http3(&c, 32100));
+        c
+    };
+    let old = start(&mut e);
+    e.reset("A".into());
+    // Даже после сброса запросы закрывающегося исполнителя не становятся клиентскими.
+    e.process(&datagram, true, 1, &mut sink);
+    assert!(e.activity().is_empty());
+    e.unregister_http3(&old, 32100);
+    let new = start(&mut e);
+    e.unregister_http3(&old, 32100);
+    e.complete_check(
+        old,
+        CheckOutcome::Http3 {
+            status: 200,
+            body_bytes: 33,
+        },
+    );
+    assert!(e.check_current(&new));
+    e.process(&datagram, true, 1, &mut sink);
+    assert!(e.activity().is_empty());
+    assert_eq!(e.stats.h3_ok, 0);
+    e.config.exclusions = Exclusions::parse("quic.example.org".into()).unwrap();
+    assert!(!e.check_current(&new));
+    e.complete_check(
+        new,
+        CheckOutcome::Http3 {
+            status: 200,
+            body_bytes: 33,
+        },
+    );
+    assert_eq!(e.stats.h3_ok, 0);
+    for host in ["quic.example.org", "r2.googlevideo.com", "intranet.local"] {
+        e.process(
+            &probe_frame(false, true, true, &quic_named(host)),
+            true,
+            1,
+            &mut sink,
+        );
+        e.tick(at);
+        assert!(e.next_check(at).is_none());
+    }
+}
+
+#[test]
+fn raw_alternative_is_limited_and_only_follows_a_sent_direct_hello() {
+    use std::time::{Duration, Instant};
+    for local in [true, false] {
+        let mut e = init();
+        fail_for_check(&mut e, 34, false);
+        let at = Instant::now();
+        let direct = e.next_check(at).unwrap();
+        assert_eq!(direct.recipe(), Recipe::Direct);
+        let failure = CheckOutcome::Raw(RawEvidence {
+            syn_ack: true,
+            sent: true,
+            ack: false,
+            tls: false,
+            local,
+        });
+        e.complete_check(direct, failure);
+        let next = at + Duration::from_secs(1);
+        let Some(alternative) = e.next_check(next) else {
+            assert!(local);
+            continue;
+        };
+        assert!(!local);
+        assert!(alternative.recipe().is_synthesized());
+        e.complete_check(alternative, failure);
+        fail_for_check(&mut e, 34, false);
+        assert!(e.next_check(next + Duration::from_secs(2)).is_none());
+        assert_eq!(e.stats.raw_started, 2);
+        assert!(e.config.catalog.rows.is_empty());
     }
 }

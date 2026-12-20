@@ -27,6 +27,30 @@ def snapshot():
             "working_set": obj["memory"], "cpu": obj["cpu"]}
 
 
+def measure_probe():
+    # После матрицы Chrome проверяем тот же IPC, что использует кнопка панели.
+    # Из снимка не публикуем каталог, адреса и журнал службы.
+    def read(command):
+        return json.loads(subprocess.check_output([str(SERVICE), command], timeout=10))
+
+    state = read("--probe")
+    deadline = time.monotonic() + 16
+    while state["probe"] == "Проверка…" or state["stats"]["pending_checks"]:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+        state = read("--status")
+    if not state["enabled"] or state["probe"] == "Проверка…":
+        raise RuntimeError("Service failed to complete the network check")
+    stats = state["stats"]
+    counters = {k: v for k, v in stats.items() if k.startswith(("raw_", "h3_"))}
+    assert counters["raw_verified"] <= min(counters[k] for k in
+        ("raw_started", "raw_sent", "raw_syn_ack", "raw_ack", "raw_tls"))
+    assert counters["h3_ok"] + counters["h3_http_error"] == counters["h3_completed"]
+    assert counters["h3_completed"] <= counters["h3_started"]
+    return dict(result=state["probe"], counters=counters, synthesized=stats["synthesized"])
+
+
 def check_playback(page, row):
     # Стартовый буфер может проигрываться даже при недоступном следующем узле.
     # После перемотки измеряем только кадры, показанные уже на новом участке.
@@ -224,3 +248,6 @@ if __name__ == "__main__":
                 OUT.write_text(json.dumps({**results, "partial": current}, indent=2), encoding="utf-8")
             results["rounds"].append(current)
             OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    results["network_check"] = measure_probe()
+    print("Network check", results["network_check"], flush=True)
+    OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")

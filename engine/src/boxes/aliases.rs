@@ -78,7 +78,10 @@ impl<'a> HistoryIndex<'a> {
                     .or_insert(candidate);
                 // В одной версии обработчика рецепт однозначно задаёт
                 // программу. Прямой путь и подготовка голоса её не имеют.
-                if !matches!(p.recipe, Recipe::Direct | Recipe::VoiceBinding) {
+                if !matches!(
+                    p.recipe,
+                    Recipe::Direct | Recipe::VoiceBinding | Recipe::Synthesized(_)
+                ) {
                     index
                         .programs
                         .entry((&b.network, b.interface, b.backend, p.recipe))

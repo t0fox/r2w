@@ -213,7 +213,43 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 assert!(d.get_update_version().is_empty() && d.get_update_hash().is_empty());
             }
             if page == 7 {
+                let d = v.ui.global::<D>();
+                let value = |label: &str| {
+                    d.get_rows()
+                        .iter()
+                        .find(|row| row.label == label)
+                        .unwrap()
+                        .value
+                        .to_string()
+                };
+                let m = &data.stats;
+                assert_eq!(
+                    value("Отправлено  /  получен ACK"),
+                    format!("{}  /  {}", m.raw_sent, m.raw_ack)
+                );
+                assert_eq!(
+                    value("Ответ TLS  /  проверено"),
+                    format!("{}  /  {}", m.raw_tls, m.raw_verified)
+                );
+                assert_eq!(
+                    value("Успешные 2xx–3xx  /  ошибки HTTP"),
+                    format!("{}  /  {}", m.h3_ok, m.h3_http_error)
+                );
+                assert_eq!(
+                    value("Последний код HTTP"),
+                    m.h3_last_status
+                        .map_or_else(|| "—".to_owned(), |v| v.to_string())
+                );
+                assert_eq!(
+                    value("Применения синтезированных планов"),
+                    m.synthesized.to_string()
+                );
                 let before = v.ui.global::<D>().get_rows().row_count();
+                v.action("fold:system:raw");
+                let rows = v.ui.global::<D>().get_rows();
+                assert!(rows.iter().any(|r| r.id == "fold:system:http3"));
+                assert!(!rows.iter().any(|r| r.label == "Ответ TLS  /  проверено"));
+                v.action("fold:system:raw");
                 v.action("fold:system:discovery");
                 let rows = v.ui.global::<D>().get_rows();
                 assert!(rows.row_count() < before);
@@ -733,14 +769,63 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         snapshot(&v, &dir, "direct-checks")?;
         v.action("freeze");
         assert_eq!(checks().len(), current.len());
-        d.set_protocol("QUIC".into());
+        d.set_filter(3);
+        for (protocol, transport, label) in [("QUIC", 17, "HTTP/3"), ("TLS", 6, "RAW · TLS")] {
+            d.set_protocol(protocol.into());
+            v.render();
+            let expected = data
+                .path_checks
+                .iter()
+                .filter(|c| c.target.transport == transport)
+                .count();
+            let shown = checks();
+            assert_eq!(shown.len(), expected);
+            assert!(shown.iter().all(|r| r.note.starts_with(label)));
+            assert!(!d.get_rows().iter().any(|r| r.id.starts_with("fold:event:")));
+            assert_eq!(
+                d.get_live_tabs().row_data(0).unwrap().as_str(),
+                format!("Все  {expected}")
+            );
+            if expected > 0 {
+                snapshot(&v, &dir, &format!("checks-{protocol}"))?;
+            }
+        }
+        d.set_protocol(screen::PROTOCOLS[0].into());
+        d.set_query("HTTP/3".into());
         v.render();
-        assert!(checks().is_empty());
-        d.set_protocol("TLS".into());
+        assert_eq!(
+            checks().len(),
+            data.path_checks
+                .iter()
+                .filter(|c| c.target.transport == 17)
+                .count()
+        );
+        d.set_query("".into());
+        for filter in [1, 2, 4] {
+            d.set_filter(filter);
+            v.render();
+            assert!(checks().is_empty());
+        }
+        let generated = data
+            .activity
+            .iter()
+            .chain(&data.outcomes)
+            .filter(|r| r.recipe.is_synthesized())
+            .count();
+        assert_eq!(
+            d.get_rows()
+                .iter()
+                .filter(|r| r.id.starts_with("fold:event:"))
+                .count(),
+            generated
+        );
+        if generated > 0 {
+            snapshot(&v, &dir, "synthesized")?;
+        }
+        d.set_filter(0);
         d.set_query(first.target.host.clone().into());
         v.render();
-        assert_eq!(checks().len(), 1);
-        d.set_protocol(screen::PROTOCOLS[0].into());
+        assert!(checks().iter().any(|r| r.id == current[0].id));
         d.set_query("".into());
         v.action("freeze");
         v.action(current[0].id.as_str());

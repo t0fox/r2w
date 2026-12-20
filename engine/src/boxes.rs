@@ -405,6 +405,11 @@ fn plan_text(canonical: &str, id: &str) -> String {
 }
 
 pub fn display_plan(b: &Binding, id: &str) -> String {
+    if b.recipe.is_synthesized()
+        && let Some(text) = b.recipe.text_for(&b.target)
+    {
+        return format!("# {id}\n{}", plan_text(&text, id).trim());
+    }
     display_recipe(b.recipe, id)
 }
 
@@ -466,6 +471,74 @@ impl crate::Catalog {
             .or(Some(first))
     }
 
+    // Область и лимит из tcp_order::save. В Windows одновременно работают
+    // разные профили одного адреса, поэтому в ID включаем форму с профилем.
+    fn assign_order(&mut self, row: &mut Binding, program: &str) {
+        use r2o_core::control::{r2o_link_shape_tcp_context, tcp_order_plan_key};
+        let t = &row.target;
+        let family = if t.endpoint.is_ipv6() { 6 } else { 4 };
+        let shape = r2o_link_shape_tcp_context(t.shape, t.profile);
+        let Some(key) = tcp_order_plan_key(t.endpoint, t.host.as_bytes()) else {
+            return;
+        };
+        let box_id = format!("order-{}", stable_plan_id(family, shape, &key));
+        let plan_id = stable_plan_id(family, shape, program);
+        if let Some(owner) = self
+            .boxes
+            .iter_mut()
+            .find(|b| b.id == box_id && b.in_scope(t))
+        {
+            owner
+                .plans
+                .retain(|p| p.id == plan_id && p.recipe == row.recipe);
+            owner.updated = owner.updated.max(row.at);
+        } else {
+            self.boxes.push(BoxRecord {
+                network: t.network.clone(),
+                interface: t.interface,
+                backend: t.backend,
+                id: box_id.clone(),
+                created: first_seen(row),
+                updated: row.at,
+                ..Default::default()
+            });
+        }
+        row.report.box_id = box_id;
+        row.report.plan_id = plan_id;
+    }
+
+    pub(crate) fn limit_orders(&mut self, just_confirmed: bool) {
+        use std::cmp::Reverse;
+        const LIMIT: usize = 64;
+        if self.rows.len() <= LIMIT {
+            return;
+        }
+        // Учитываем только действующие привязки. Программы, на которые ещё
+        // ссылаются доменные наблюдения, остаются подсказками без привязки.
+        let mut orders = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.recipe.is_synthesized())
+            .map(|(index, row)| (just_confirmed && index == 0, row.at, Reverse(index)))
+            .collect::<Vec<_>>();
+        if orders.len() <= LIMIT {
+            return;
+        }
+        orders.sort_unstable();
+        let expired = orders[..orders.len() - LIMIT]
+            .iter()
+            .map(|&(_, _, Reverse(index))| index)
+            .collect::<std::collections::HashSet<_>>();
+        let mut index = 0;
+        self.rows.retain(|_| {
+            let keep = !expired.contains(&index);
+            index += 1;
+            keep
+        });
+        self.discard_empty_boxes(None);
+    }
+
     // Обновление не затрагивает соседние профили, адреса, порты и формы запроса.
     pub(crate) fn assign(
         &mut self,
@@ -473,6 +546,12 @@ impl crate::Catalog {
         observed: &Fingerprint,
     ) -> (Option<usize>, bool) {
         let t = &row.target;
+        if row.recipe.is_synthesized()
+            && let Some(text) = row.recipe.text_for(t)
+        {
+            self.assign_order(row, &text);
+            return (None, false);
+        }
         let canonical = program(row.recipe);
         let family = if t.endpoint.is_ipv6() { 6 } else { 4 };
         let measured = (t.transport == 6 && !observed.signals.is_empty()).then_some(observed);
@@ -710,7 +789,13 @@ impl crate::Catalog {
         // порядок строк, чтобы не менять очередь точных кандидатов.
         let mut rows = std::mem::take(&mut self.rows);
         let mut order: Vec<_> = (0..rows.len()).collect();
-        order.sort_by_key(|&i| (first_seen(&rows[i]), &rows[i].target, rows[i].recipe as u8));
+        order.sort_by_key(|&i| {
+            (
+                first_seen(&rows[i]),
+                &rows[i].target,
+                rows[i].recipe.index(),
+            )
+        });
         for i in order {
             let b = &mut rows[i];
             if !valid_plan_id(&b.report.plan_id) || !self.boxes.iter().any(|owner| owner.owns(b)) {
@@ -777,6 +862,41 @@ mod tests {
             ipid: 11,
         }
         .into()
+    }
+
+    #[test]
+    fn scoped_orders_have_distinct_ids_and_bounded_live_bindings() {
+        let mut c = crate::Catalog::default();
+        c.save(binding("fixed.test", 100), 1);
+        for i in 0..65 {
+            let mut row = binding(&format!("host{i}.test"), 101);
+            row.recipe = Recipe::synthesize(&row.target, 0).unwrap();
+            c.save(row, 5);
+        }
+        assert_eq!(c.rows.len(), 65);
+        assert_eq!(c.boxes.len(), 65);
+        assert!(c.rows.iter().all(|b| b.target.host != "host0.test"));
+        assert!(c.rows.iter().any(|b| b.target.host == "fixed.test"));
+        let mut next = c.rows[0].clone();
+        let first = next.report.clone();
+        let initial = next.recipe;
+        c.save(next.clone(), 5);
+        assert_eq!(c.rows[0].report.confirmations, 2);
+        next.recipe = Recipe::synthesize(&next.target, initial.bit()).unwrap();
+        c.save(next, 6);
+        assert_eq!(c.rows[0].report.confirmations, 1);
+        assert_eq!(c.rows[0].report.box_id, first.box_id);
+        assert_ne!(c.rows[0].report.plan_id, first.plan_id);
+        let mut profile = c.rows[0].clone();
+        profile.target.profile = 2;
+        c.save(profile, 6);
+        assert_ne!(c.rows[0].report.box_id, first.box_id);
+        assert_eq!(c.rows.len(), 65);
+        let mut restored: crate::Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        restored.prune(102);
+        assert_eq!(restored.rows.len(), 65);
+        assert_eq!(restored.fold_equivalent_plans(), 0);
     }
 
     #[test]
@@ -1151,7 +1271,7 @@ mod tests {
         }
         assert_eq!(c.experience.len(), 2);
         assert_eq!(c.experience[0].successes, 65);
-        assert!(c.scores(&old.target, 170)[old.recipe as usize] > 0);
+        assert!(c.scores(&old.target, 170)[old.recipe.index()] > 0);
         let snapshot = crate::Snapshot {
             experience: c.experience.clone(),
             prior_plans: c.prior_plans.clone(),

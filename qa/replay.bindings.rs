@@ -70,7 +70,7 @@ fn check_queue(
             if mask & plan.recipe.bit() != 0 {
                 tried.push(reference::r2o_fallback::tried_key(&saved.text));
             }
-            let score = scores[plan.recipe as usize];
+            let score = scores[plan.recipe.index()];
             if score != 0 {
                 entries.push((
                     reference::outcomes::plan_key(&saved.id),

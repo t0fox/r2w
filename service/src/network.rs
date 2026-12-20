@@ -1,6 +1,6 @@
 pub(crate) mod interruptible;
 mod resolve;
-use engine::{Engine, Routing};
+use engine::{CheckOutcome, Engine, Routing};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
@@ -128,9 +128,20 @@ impl Adapters {
         Ok(Network::from_parts(names, local))
     }
 }
-// По кнопке диагностики проверяем только ранее наблюдавшийся путь TLS.
-// Повторно разрешаем SNI в Windows и изолируем сокет до соединения.
+// Для кнопки используем только недавно подтверждённый QUIC и каталог этой сети.
 pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
+    let h3 = engine
+        .lock()
+        .unwrap()
+        .request_http3(std::time::Instant::now());
+    match (probe_tcp(&engine), h3) {
+        (Ok(s), true) => Ok(format!("{s} · HTTP/3 · см. результаты в «Системе»")),
+        (Err(e), true) => Ok(format!("HTTP/3 · см. результаты в «Системе» · TLS · {e}")),
+        (tls, false) => tls,
+    }
+}
+
+fn probe_tcp(engine: &Mutex<Engine>) -> io::Result<String> {
     let t = {
         let e = engine.lock().unwrap();
         e.config
@@ -141,12 +152,25 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
                 b.target.transport == 6
                     && b.target.endpoint.port() == 443
                     && b.target.network == e.network
+                    && !b.target.prefix
+                    && b.target.interface != 0
+                    && engine::public_endpoint(b.target.endpoint.ip())
+                    && engine::Exclusions::valid_domain(&b.target.host)
+                    && !e.config.exclusions.matches(&b.target)
             })
             .map(|b| b.target.clone())
             .ok_or_else(|| io::Error::other("Сначала откройте HTTPS-сайт"))?
     };
     let mut attempted = false;
-    let mut stream = session(&engine, &t, None, &mut attempted, TcpStream::from)?;
+    let mut proof = None;
+    let mut stream = session(
+        engine,
+        &t,
+        None,
+        &mut attempted,
+        &mut proof,
+        TcpStream::from,
+    )?;
     // Пользователь мог изменить правила или сеть, пока шло рукопожатие.
     {
         let state = engine.lock().unwrap();
@@ -155,7 +179,8 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
         }
     }
     let status = head_status(&mut stream, &t.host)?;
-    Ok(format!("Отдельная проба · TLS · HTTP {status}"))
+    let proof = proof.ok_or(io::ErrorKind::InvalidData)?;
+    Ok(format!("{proof} · HTTP {status}"))
 }
 
 // Из r2o-telegram/src/meta_edge.rs. Строка статуса подтверждает только ответ
@@ -203,22 +228,109 @@ pub fn head_status(stream: &mut native_tls::TlsStream<TcpStream>, host: &str) ->
     status_line(&buffer[..used]).ok_or_else(|| io::Error::other("Нет HTTP-статуса"))
 }
 
-// Проверяем прямое рукопожатие TLS с тем же сервером. Не воспроизводим
-// файлы cookie, пути, данные приложений и учётные данные клиентских сертификатов.
+// Результат пробы относится только к сокету исполнителя. В проверку не
+// передаются заголовки приложения, cookies, URL и данные клиентских сертификатов.
 pub fn recheck(
     engine: &Mutex<Engine>,
     job: &engine::Check,
     stop: &crate::checks::Control,
-) -> Option<bool> {
+) -> CheckOutcome {
+    if job.target.transport == 17 {
+        return h3_recheck(engine, job, stop).unwrap_or(CheckOutcome::Unknown);
+    }
     let mut attempted = false;
-    let result = session(
+    let mut proof = None;
+    let _ = session(
         engine,
         &job.target,
         Some((job, stop)),
         &mut attempted,
+        &mut proof,
         |s| interruptible::Stream::new(s, stop, Duration::from_secs(3)),
     );
-    attempted.then_some(result.is_ok())
+    let Some(p) = proof else {
+        return CheckOutcome::Raw(engine::RawEvidence {
+            local: !attempted,
+            ..Default::default()
+        });
+    };
+    CheckOutcome::Raw(engine::RawEvidence {
+        syn_ack: p.syn_ack,
+        sent: p.sent > 0 && !p.failed,
+        ack: p.ack,
+        tls: p.tls,
+        local: !attempted || p.failed || p.tls && !p.verified(),
+    })
+}
+
+fn same_path(t: &engine::Target) -> io::Result<()> {
+    let destination = socket2::SockAddr::from(t.endpoint);
+    let mut interface = 0;
+    // Адрес IPv4/IPv6 в destination и выходной индекс живут до возврата Windows.
+    let error = unsafe { GetBestInterfaceEx(destination.as_ptr().cast(), &mut interface) };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    if interface != t.interface {
+        return Err(io::Error::other("Изменился сетевой интерфейс"));
+    }
+    Ok(())
+}
+
+fn any_address(addr: SocketAddr) -> SocketAddr {
+    if addr.is_ipv4() {
+        SocketAddr::from(([0; 4], 0))
+    } else {
+        SocketAddr::from(([0; 16], 0))
+    }
+}
+
+fn h3_recheck(
+    engine: &Mutex<Engine>,
+    job: &engine::Check,
+    stop: &crate::checks::Control,
+) -> io::Result<CheckOutcome> {
+    use crate::http3::{self, Failure};
+    let t = &job.target;
+    let current = || !stop.stopped() && engine.lock().unwrap().check_current(job);
+    if !current() || !resolve::matches(&t.host, t.endpoint.ip(), stop)? {
+        return Ok(CheckOutcome::Unknown);
+    }
+    same_path(t)?;
+    let socket = std::net::UdpSocket::bind(any_address(t.endpoint))?;
+    socket.set_nonblocking(true)?;
+    let port = socket.local_addr()?.port();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    if stop.stopped() || !engine.lock().unwrap().register_http3(job, port) {
+        return Ok(CheckOutcome::Unknown);
+    }
+    let result = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _=async {
+                while current() {
+                   tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+            }=>CheckOutcome::Unknown,
+            reply=http3::probe(socket,t.endpoint,&t.host)=>match reply {
+                Ok(r)=>CheckOutcome::Http3{status:r.status,body_bytes:r.body_bytes},
+                Err(Failure::Timeout)=>CheckOutcome::H3Timeout,
+                Err(Failure::Handshake|Failure::Protocol)=>CheckOutcome::H3Failed,
+                Err(Failure::Local|Failure::Limit)=>CheckOutcome::Unknown,
+            }
+        }
+    });
+    // Завершаем фоновые задачи Quinn до снятия исключения сокета.
+    drop(runtime);
+    engine.lock().unwrap().unregister_http3(job, port);
+    same_path(t)?;
+    Ok(if current() {
+        result
+    } else {
+        CheckOutcome::Unknown
+    })
 }
 
 fn session<S: Read + Write>(
@@ -226,6 +338,7 @@ fn session<S: Read + Write>(
     t: &engine::Target,
     job: Option<(&engine::Check, &crate::checks::Control)>,
     attempted: &mut bool,
+    proof: &mut Option<crate::raw_probe::Proof>,
     wrap: impl FnOnce(socket2::Socket) -> S,
 ) -> io::Result<native_tls::TlsStream<S>> {
     use socket2::{Domain, Socket, Type};
@@ -249,28 +362,9 @@ fn session<S: Read + Write>(
     // VPN или изменение маршрута могут переключить интерфейс при том же наборе
     // подключённых адаптеров. Результат с другого пути не учитываем при выборе.
     let destination = socket2::SockAddr::from(addr);
-    let same_path = || {
-        let mut interface = 0;
-        // Безопасность вызова обеспечена временем жизни и инициализацией адреса IPv4 или IPv6 в destination.
-        let error = unsafe { GetBestInterfaceEx(destination.as_ptr().cast(), &mut interface) };
-        if error != 0 {
-            return Err(io::Error::from_raw_os_error(error as i32));
-        }
-        if interface != t.interface {
-            return Err(io::Error::other("Изменился сетевой интерфейс"));
-        }
-        Ok(())
-    };
-    same_path()?;
+    same_path(t)?;
     let s = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
-    let any: SocketAddr = if addr.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
-    }
-    .parse()
-    .unwrap();
-    s.bind(&any.into())?;
+    s.bind(&any_address(addr).into())?;
     let port = s.local_addr()?.as_socket().unwrap().port();
     {
         let mut e = engine.lock().unwrap();
@@ -286,6 +380,8 @@ fn session<S: Read + Write>(
     }
     let deadline = Duration::from_secs(3);
     let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+    let recipe = job.map_or(engine::Recipe::Direct, |(job, _)| job.recipe());
+    let trace = crate::raw_probe::Trace::start(port, t, recipe)?;
     let connected = if let Some((_, stop)) = job {
         interruptible::Stream::connect(s, &destination, stop, deadline)
     } else {
@@ -296,7 +392,7 @@ fn session<S: Read + Write>(
     let s = match connected {
         Ok(s) => s,
         Err(error) => {
-            same_path()?;
+            same_path(t)?;
             *attempted = matches!(
                 error.kind(),
                 io::ErrorKind::ConnectionReset
@@ -311,11 +407,18 @@ fn session<S: Read + Write>(
     {
         return Err(io::ErrorKind::Interrupted.into());
     }
+    trace.connected(
+        s.local_addr()?
+            .as_socket()
+            .ok_or(io::ErrorKind::InvalidData)?,
+    )?;
     let stream = tls.connect(&t.host, wrap(s)).map_err(|e| match e {
         native_tls::HandshakeError::Failure(error) => io::Error::other(error),
         native_tls::HandshakeError::WouldBlock(_) => io::ErrorKind::WouldBlock.into(),
     });
-    same_path()?;
+    let observed = trace.finish(stream.is_ok());
+    same_path(t)?;
+    *proof = Some(observed);
     *attempted = true;
     stream
 }

@@ -1,5 +1,6 @@
 //! Адаптация r2o-controller/{discovery, catalog, discovery/outcomes} для Windows.
 //! Компилируем только декларативные планы, сохраняющие содержимое потока.
+use crate::Synthesis;
 use r2o_core::{
     control::*,
     packet::PacketView,
@@ -154,8 +155,21 @@ pub enum Recipe {
     Header,
     QuicSplit,
     VoiceBinding,
+    Synthesized(Synthesis),
 }
 impl Recipe {
+    // Первые шесть индексов совпадают с прежним порядком Recipe.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Direct => 0,
+            Self::Middle => 1,
+            Self::Reverse => 2,
+            Self::Header => 3,
+            Self::QuicSplit => 4,
+            Self::VoiceBinding => 5,
+            Self::Synthesized(s) => s.index(),
+        }
+    }
     pub fn available() -> impl Iterator<Item = Self> {
         [
             Self::Middle,
@@ -167,8 +181,12 @@ impl Recipe {
         ]
         .into_iter()
         .filter(|r| matches!(*r, Self::Direct | Self::VoiceBinding) || r.plan().is_some())
+        .chain(Synthesis::all())
     }
     pub fn description(self) -> String {
+        if let Self::Synthesized(s) = self {
+            return s.description();
+        }
         if self == Self::VoiceBinding {
             return "udp voice\nSTUN Binding → 15 ms → IP Discovery".into();
         }
@@ -185,14 +203,14 @@ impl Recipe {
             Self::Reverse => "tcp tls\nsplit sni_start +1\norder reverse",
             Self::Header => "tcp tls\nsplit payload_start +1\norder forward",
             Self::QuicSplit => "udp quic\nquicsplit 1",
-            Self::Direct | Self::VoiceBinding => return None,
+            Self::Direct | Self::VoiceBinding | Self::Synthesized(_) => return None,
         };
         Some(format!(
             "r2o-plan 1 11\nid 00000000000000000000000000000000\nproto {body}\n"
         ))
     }
     fn plan(self) -> Option<&'static Plan> {
-        if self == Self::VoiceBinding {
+        if self == Self::VoiceBinding || self.is_synthesized() {
             return None;
         }
         static PLANS: OnceLock<[Option<Plan>; 5]> = OnceLock::new();
@@ -205,8 +223,8 @@ impl Recipe {
                 Self::QuicSplit,
             ]
             .map(|r| Some(plan_text::compile_plan(&r.text()?).ok()?.into_parts().1))
-        })[self as usize]
-            .as_ref()
+        })[self.index()]
+        .as_ref()
     }
     pub fn compatible(self, t: &Target) -> bool {
         if t.backend != BACKEND {
@@ -224,14 +242,28 @@ impl Recipe {
                     || t.transport == 6 && t.shape == SHAPE_HTTP
             }
             Self::QuicSplit => quic && !t.prefix && self.plan().is_some(),
+            Self::Synthesized(s) => tcp && matches!(t.profile, 1 | 2) && s.fits(t),
             _ => tcp && matches!(t.profile, 1 | 2) && self.plan().is_some(),
         }
     }
     // Готовим всю серию до замены оригинала. Исключаем сырые пакеты, задержки,
     // вставки данных, перекрытия и некорректные директивы.
-    pub(crate) fn packets(self, packet: &[u8], input: &PacketInput<'_>) -> Option<Vec<Vec<u8>>> {
-        let actions = self.plan()?.apply(input).ok()?;
-        if actions.fate != OriginalFate::Drop || !(1..=4).contains(&actions.emits.len()) {
+    pub(crate) fn packets(
+        self,
+        packet: &[u8],
+        input: &PacketInput<'_>,
+        target: &Target,
+    ) -> Option<Vec<Vec<u8>>> {
+        let actions = match self {
+            Self::Synthesized(s) => s.compile(packet, input, target)?.apply(input).ok()?,
+            _ => self.plan()?.apply(input).ok()?,
+        };
+        if actions.fate != OriginalFate::Drop
+            || !(1..=crate::synthesis::MAX_BATCH).contains(&actions.emits.len())
+        {
+            return None;
+        }
+        if self.is_synthesized() && !crate::synthesis::preserves_stream(input, &actions.emits) {
             return None;
         }
         let mut packets = Vec::new();
@@ -244,6 +276,12 @@ impl Recipe {
                 || emit.seq_shift != 0
                 || emit.ipfrag != 0
                 || emit.urgent
+                || emit.urgent_ptr != 0
+                || emit.ack.is_some()
+                || emit.ack_corrupt
+                || emit.tcp_window.is_some()
+                || emit.ip_len.is_some()
+                || emit.dataofs != 0
             {
                 return None;
             }
@@ -375,6 +413,7 @@ impl Catalog {
         self.rows
             .retain(|b| b.recipe.compatible(&b.target) && b.fresh(now));
         self.restore_boxes_at(Some(now));
+        self.limit_orders(false);
     }
     pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
         &b.target == t
@@ -654,6 +693,9 @@ impl Catalog {
             }
             let history = (b.report.first, b.at, b.report.confirmations, b.report.level);
             if b.report.box_id == row.report.box_id {
+                if row.recipe.is_synthesized() && b.recipe != row.recipe {
+                    return false;
+                }
                 row.report.signal = row.report.signal.or(b.report.signal);
                 destination.get_or_insert(history);
             } else if source == Some(index) {
@@ -675,7 +717,11 @@ impl Catalog {
             row.report.confirmations = successes.max(1).saturating_add(1);
             row.report.level = level.max(3);
         }
+        let order = row.recipe.is_synthesized();
         self.rows.insert(0, row);
+        if order {
+            self.limit_orders(true);
+        }
         if transferred.is_some() || stale_direct {
             self.discard_empty_boxes(None);
         }
@@ -733,6 +779,9 @@ pub(crate) fn candidates(t: &Target, cached: Option<Recipe>, step: usize) -> Vec
     use Recipe::*;
     let mut list = vec![Middle, Reverse, Header, QuicSplit, Direct];
     list.retain(|r| r.compatible(t));
+    if let Some(r) = cached.filter(|r| r.is_synthesized() && r.compatible(t)) {
+        list.insert(0, r);
+    }
     if let Some(pos) = list.iter().position(|&r| Some(r) == cached) {
         list.swap(0, pos)
     }

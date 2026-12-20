@@ -1,4 +1,4 @@
-"""Сборка эталона объединения планов из закреплённой ревизии для тестов."""
+"""Сборка эталонов каталога, синтеза и очереди из закреплённой ревизии для тестов."""
 from pathlib import Path
 import re
 import subprocess
@@ -22,6 +22,26 @@ def source(name):
 def section(text, start, end):
     begin = text.index(start)
     return text[begin:text.index(end, begin)]
+
+
+# Два независимых способа построения одного TCP-плана. Эталон R2O также
+# вычисляет абсолютные позиции разрезов для конкретной записи ClientHello.
+tcp_order = source("tcp_order")
+with (tests / "replay.rs").open("x", encoding="utf-8", newline="\n") as out:
+    out.write((root / "qa/replay.rs").read_text(encoding="utf-8"))
+    out.write("\nmod synthesis {\n")
+    out.write((root / "qa/replay.synthesis.rs").read_text(encoding="utf-8"))
+    out.write("\nmod upstream {\n")
+    out.write("\n".join([
+        "use std::{fmt::Write, net::SocketAddr};",
+        "use r2o_core::plan::{TCP_ORDER_EXEC, TCP_ORDER_MAX_PARTS, WIRE_BATCH_MAX};",
+        section(tcp_order, "const MULTICUT_MAX_CUTS:", "impl MultiCutOrder {"),
+        "impl MultiCutOrder {",
+        section(tcp_order, "    pub fn new(pace:", "    pub fn pace_us("),
+        section(tcp_order, "    pub fn materialize(", "impl Serialize for MultiCutOrder"),
+        section(tcp_order, "fn anchor_position(", "\n}") + "\n}",
+        "}}\n",
+    ]))
 
 
 # Эталон получает те же программы и ключи привязок, что и каталог Windows.

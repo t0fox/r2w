@@ -199,6 +199,16 @@ impl Worker {
                             continue;
                         }
                         let out = tx.address.bits & (1 << 17) != 0;
+                        if crate::raw_probe::handle(
+                            packet,
+                            out,
+                            tx.address.interface,
+                            sniff,
+                            &engine,
+                            &mut tx,
+                        ) {
+                            continue;
+                        }
                         let paced = {
                             let mut engine = engine.lock().unwrap();
                             engine.process(packet, out, tx.address.interface, &mut tx);

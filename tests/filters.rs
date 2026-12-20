@@ -121,3 +121,14 @@ fn tls_client_fin_is_observed_without_intercepting_media() {
     ));
     assert!(!match_flags(&ACTIVE, false, true, 443, &[], 0x11));
 }
+
+#[test]
+fn raw_https_uses_existing_watch_and_active_without_double_interception() {
+    for (out, flags) in [(true, 2), (false, 0x12), (false, 0x10)] {
+        assert!(match_flags(&WATCH, false, out, 443, &[], flags));
+        assert!(!match_flags(&ACTIVE, false, out, 443, &[], flags));
+    }
+    let hello = include_bytes!("../engine/tests/fixtures/client.bin");
+    assert!(matches(&ACTIVE, false, true, 443, hello));
+    assert!(!matches(&WATCH, false, true, 443, hello));
+}

@@ -34,9 +34,16 @@ fn pending(n: u8) -> Arc<Mutex<Engine>> {
     Arc::new(Mutex::new(e))
 }
 
-fn controlled(_: &Mutex<Engine>, job: &Check, stop: &Control) -> Option<bool> {
+fn controlled(_: &Mutex<Engine>, job: &Check, stop: &Control) -> CheckOutcome {
+    let success = CheckOutcome::Raw(engine::RawEvidence {
+        syn_ack: true,
+        sent: true,
+        ack: true,
+        tls: true,
+        local: false,
+    });
     if job.target.host == "n01.example" {
-        return Some(true);
+        return success;
     }
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let socket = Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
@@ -55,7 +62,7 @@ fn controlled(_: &Mutex<Engine>, job: &Check, stop: &Control) -> Option<bool> {
         io::ErrorKind::ConnectionAborted
     );
     // Проверяем, что даже поздний положительный ответ не попадёт в новую сеть.
-    Some(true)
+    success
 }
 
 fn wait_until(mut condition: impl FnMut() -> bool) {

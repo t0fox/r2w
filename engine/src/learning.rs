@@ -502,7 +502,7 @@ impl Catalog {
     pub(crate) fn scores(&self, t: &Target, at: u64) -> [u32; 16] {
         let mut scores = [0; 16];
         for entry in self.experience.iter().filter(|v| &v.target == t) {
-            scores[entry.recipe as usize] = entry.score(at);
+            scores[entry.recipe.index()] = entry.score(at);
         }
         scores
     }
@@ -522,7 +522,7 @@ impl Catalog {
             (
                 tried & r.bit() != 0,
                 cache != Some(*r),
-                std::cmp::Reverse(scores[*r as usize]),
+                std::cmp::Reverse(scores[r.index()]),
             )
         });
     }
@@ -535,7 +535,7 @@ impl Catalog {
     }
 }
 impl Recipe {
-    pub(crate) fn bit(self) -> u16 {
-        1 << (self as u8)
+    pub fn bit(self) -> u16 {
+        1 << self.index()
     }
 }

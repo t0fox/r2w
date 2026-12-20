@@ -8,7 +8,6 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cp -R Cargo.toml Cargo.lock engine service desktop "$work/"
-cp qa/replay.rs "$work/engine/tests/replay.rs"
 rev=$(python3 -c 'import tomllib; print(tomllib.load(open("engine/Cargo.toml","rb"))["dependencies"]["r2o-core"]["rev"])')
 for fixture in quic_v2_initial.bin quic_v1_initial_no_sni.bin; do
     git -C "$upstream" show "$rev:crates/r2o-core/tests/fixtures/$fixture" > "$work/engine/tests/fixtures/$fixture"
