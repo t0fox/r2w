@@ -50,6 +50,34 @@ fn match_flags(filter: &CStr, udp: bool, out: bool, port: u16, body: &[u8], flag
 }
 #[test]
 fn rtc_filter_follows_upstream_signaling_ports() {
+    for (name, f) in [
+        ("ACTIVE", ACTIVE.as_c_str()),
+        ("WATCH", WATCH.as_c_str()),
+        ("VOICE", VOICE),
+        ("META", META),
+    ] {
+        let mut pos = 0;
+        let mut error = std::ptr::null();
+        let valid = unsafe {
+            WinDivertHelperCompileFilter(
+                f.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut error,
+                &mut pos,
+            )
+        };
+        if valid == 0 {
+            let reason = if error.is_null() {
+                "нет сообщения".into()
+            } else {
+                // Указатель на статическую C-строку возвращает библиотека.
+                unsafe { CStr::from_ptr(error) }.to_string_lossy()
+            };
+            panic!("{name}, позиция {pos}, {reason}, {f:?}");
+        }
+    }
     assert!(check());
     for port in [
         443, 2048, 2049, 2050, 2051, 2052, 2053, 2083, 2087, 2096, 8443, 4443, 2054,
@@ -147,10 +175,29 @@ fn first_syn_uses_only_active_for_unmodified_client_handshake() {
     }
     for flags in [0x12, 0x06, 0x03] {
         assert!(!match_flags(&ACTIVE, false, true, 443, &[], flags));
+        assert!(match_flags(&WATCH, false, true, 443, &[], flags));
     }
     assert!(!match_flags(&ACTIVE, false, true, 80, &[], 2));
     assert!(!match_flags(&ACTIVE, false, false, 443, &[], 2));
     let hello = include_bytes!("../engine/tests/fixtures/client.bin");
     assert!(!match_flags(&ACTIVE, false, true, 443, hello, 2));
     assert!(match_flags(&WATCH, false, true, 443, hello, 2));
+}
+
+#[test]
+fn outbound_opening_filters_do_not_overlap_on_any_flags() {
+    for flags in 0u8..=255 {
+        for data in [&[][..], &[1u8][..]] {
+            let syn = flags & 2 != 0;
+            let start = syn && flags & 0x15 == 0 && data.is_empty();
+            let event = syn || flags & 4 != 0 || flags & 1 != 0 && data.is_empty();
+            let active = match_flags(&ACTIVE, false, true, 443, data, flags);
+            let watch = match_flags(&WATCH, false, true, 443, data, flags);
+            assert_eq!(
+                (active, watch),
+                (start, event && !start),
+                "flags {flags:x}, data {data:?}"
+            );
+        }
+    }
 }

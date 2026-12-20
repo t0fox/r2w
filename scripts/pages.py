@@ -9,13 +9,14 @@ import sys
 import tempfile
 
 import release as r
+import preview as builds
 
 ROOT = Path("website/dist/pages")
 PIN = Path("website/preview.json")
 STAGE = Path("site-preview")
-BUNDLE = "R2W.sigstore.json"
+BUNDLE = builds.BUNDLE
 PREDICATE = r.SITE + "/preview/v1"
-NAMES = (r.PORTABLE, r.EXE, r.SOURCE, "SHA256SUMS")
+NAMES = builds.NAMES
 
 
 def preview(releases):
@@ -24,11 +25,12 @@ def preview(releases):
         return None, None
     r.require(re.fullmatch(r"v\d+\.\d+\.\d+-preview\.\d+", pin["tag"])
               and r.HEX.fullmatch(pin["commit"]) and type(pin["run"]) is int
-              and set(pin["sha256"]) == set(NAMES), "Invalid preview pin")
+              and set(pin["sha256"]) == set(NAMES)
+              and all(re.fullmatch("[0-9a-f]{64}", h) for h in pin["sha256"].values()), "Invalid preview pin")
     matches = [item for page in releases for item in page
                if item["tag_name"] == pin["tag"] and not item["draft"] and item["published_at"]]
     if not matches:
-        return None, None
+        return (pin, None) if builds.requested(pin, releases) else (None, None)
     r.require(len(matches) == 1, "Ambiguous preview")
     item = matches[0]
     for name in NAMES:
@@ -44,8 +46,7 @@ def check_files(folder, pin):
         path = folder / name
         r.require(not path.is_symlink() and r.sha(path.read_bytes()) == pin["sha256"][name],
                   "Preview digest mismatch: " + name)
-    sums = "".join(f'{pin["sha256"][name]}  {name}\n' for name in NAMES[:-1])
-    r.require((folder / "SHA256SUMS").read_bytes() == sums.encode(), "Bad preview sums")
+    r.require((folder / "SHA256SUMS").read_bytes() == builds.sums(pin), "Bad preview sums")
 
 
 def prepare():
@@ -53,7 +54,7 @@ def prepare():
     if stable:
         return
     pin, item = preview(releases)
-    if not item:
+    if not pin:
         return
     run = r.api(f'actions/runs/{pin["run"]}')
     r.require(run["head_sha"] == pin["commit"] and run["conclusion"] == "success"
@@ -61,10 +62,14 @@ def prepare():
               and run["path"] == ".github/workflows/windows.yml"
               and run["head_repository"]["full_name"] == r.REPO, "Unexpected Windows CI")
     STAGE.mkdir()
-    r.download_assets(item, STAGE, NAMES)
+    if item:
+        r.download_assets(item, STAGE, NAMES)
+    else:
+        builds.stage_package(pin, STAGE)
     check_files(STAGE, pin)
     Path("preview-predicate.json").write_bytes(r.encode({
-        "release": item["html_url"], "windows_build": run["html_url"],
+        "release": f'https://github.com/{r.REPO}/releases/tag/{pin["tag"]}',
+        "windows_build": run["html_url"],
         "commit": pin["commit"], "sha256": pin["sha256"]
     }))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -118,7 +123,7 @@ def build(root):
         return
     r.require(not (root / "latest").exists(), "Unverified download directory")
     pin, item = preview(releases)
-    if not item:
+    if not pin:
         (root / "release.json").write_bytes(b"null")
         return
     check_files(STAGE, pin)
@@ -128,12 +133,13 @@ def build(root):
     for name in (*NAMES, BUNDLE):
         shutil.copyfile(STAGE / name, dest / name)
     render(root, {
-        "channel": "preview", "release_id": pin["tag"], "date": item["published_at"],
+        "channel": "preview", "release_id": pin["tag"],
+        "date": item["published_at"] if item else r.git("log", "-1", "--format=%cI"),
         "version": pin["tag"][1:].split("-")[0], "notes": pin["notes"],
         "portable_size": (dest / r.PORTABLE).stat().st_size,
         "portable_sha256": pin["sha256"][r.PORTABLE]
     })
-    return item["id"]
+    return item["id"] if item else pin["tag"] + "." + r.sha((dest/BUNDLE).read_bytes())
 
 
 def mark_latest(release_id):
@@ -144,8 +150,20 @@ def mark_latest(release_id):
     if stable:
         return
     pin, item = preview(releases)
+    tag, _, digest = release_id.rpartition(".")
+    if pin and not item and tag == pin["tag"] and re.fullmatch(r"[a-f0-9]{64}", digest):
+        rid = builds.publish(pin, digest, check_files, releases)
+        current = r.api("releases/latest")
+        r.require(current["id"] == rid and current["tag_name"] == tag
+                  and not current["prerelease"], "New preview is not latest")
+        print("Published GitHub Latest", tag)
+        return
     r.require(item and str(item["id"]) == release_id, "Published preview changed")
-    r.require(len(item["assets"]) == len(NAMES), "Unexpected preview files")
+    expected = set(NAMES)
+    if "package_run" in pin:
+        expected.add(BUNDLE)
+    r.require(len(item["assets"]) == len(expected) and {a["name"] for a in item["assets"]} == expected,
+              "Unexpected preview files")
     if item["prerelease"] or r.api("releases/latest")["id"] != item["id"]:
         r.api(f'releases/{item["id"]}', "--method", "PATCH",
               "-F", "prerelease=false", "-f", "make_latest=true")

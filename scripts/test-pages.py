@@ -42,6 +42,157 @@ class Downloads(unittest.TestCase):
         self.latest = latest.start()
         self.addCleanup(latest.stop)
 
+    def pending(self):
+        pin = dict(json.loads(p.PIN.read_bytes()), package_run=1234)
+        p.PIN.write_bytes(p.r.encode(pin))
+        self.latest.return_value = [[]], None
+        env = patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
+                         GITHUB_REPOSITORY=p.r.REPO)
+        env.start()
+        self.addCleanup(env.stop)
+        return pin
+
+    def test_explicit_tag_and_fresh_head_required(self):
+        pin = self.pending()
+        subject = f'release(preview): {pin["tag"]}'
+        with patch.object(p.r, "git", return_value="docs: new page") as git, \
+                patch.object(p.r, "confirm_head") as head, patch.object(p.r, "api", return_value=[]) as api:
+            self.assertEqual(p.preview([[]]), (None, None))
+            git.return_value = subject
+            for key, value in [("GITHUB_REF", "refs/heads/other"), ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                               ("GITHUB_REPOSITORY", "fork/r2w")]:
+                with patch.dict(os.environ, {key:value}):
+                    self.assertEqual(p.preview([[]]), (None, None))
+            head.assert_not_called()
+            self.assertEqual(p.preview([[]]), (pin, None))
+            head.assert_called_once_with("b"*40)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                p.preview([[dict(self.item, draft=True)]])
+            with self.assertRaisesRegex(ValueError, "older"):
+                p.preview([[dict(self.item, tag_name="v0.1.23-preview.1")]])
+            api.return_value = [{"ref": "refs/tags/"+pin["tag"]}]
+            with self.assertRaisesRegex(ValueError, "tag already exists"):
+                p.preview([[]])
+            head.side_effect = ValueError("main moved")
+            with self.assertRaisesRegex(ValueError, "main moved"):
+                p.preview([[]])
+
+    def test_new_preview_needs_attestation_and_uses_verified_tag(self):
+        pin = self.pending()
+        (self.stage/p.BUNDLE).write_bytes(b"fixture")
+        with patch.object(p.builds, "requested", return_value=True), \
+                patch.object(p, "verify_bundle", side_effect=ValueError("Invalid bundle")) as proof, \
+                patch.object(p.r, "git", return_value="2026-12-20"):
+            with self.assertRaisesRegex(ValueError, "Invalid bundle"):
+                p.build(self.out)
+            self.assertFalse((self.out/"downloads").exists())
+            proof.side_effect = None
+            proof_hash = p.r.sha(b"fixture")
+            release_id = pin["tag"] + "." + proof_hash
+            self.assertEqual(p.build(self.out), release_id)
+            proof.assert_called_with(self.stage, "b"*40)
+            self.assertFalse((self.out/"latest").exists())
+            with patch.object(p.r, "confirm_head"), patch.object(p.builds, "publish", return_value=45) as publish, \
+                    patch.object(p.r, "api", return_value=dict(self.item, prerelease=False)):
+                with self.assertRaisesRegex(ValueError, "preview changed"):
+                    p.mark_latest("other")
+                publish.assert_not_called()
+                p.mark_latest(release_id)
+                publish.assert_called_once_with(pin, proof_hash, p.check_files, [[]])
+
+    def test_new_preview_checks_origin_digest_and_metadata(self):
+        import io
+        import zipfile
+        pin = self.pending()
+        info = dict(run_id=pin["run"], sha=pin["commit"], attempt=1)
+        plan = dict(head=pin["commit"], ci=info, digest="first", portable_digest="second")
+        manifest = dict(version="0.1.21", sha=pin["commit"], product="io.github.t0fox.r2w",
+                        target="x86_64-pc-windows-msvc", sha256=pin["sha256"][p.r.EXE],
+                        portable_sha256=pin["sha256"][p.r.PORTABLE], source_sha256=pin["sha256"][p.r.SOURCE])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as archive:
+            for name in p.NAMES[:-1]:
+                archive.writestr("release/" + name, (self.stage/name).read_bytes())
+            archive.writestr("release/r2w.json", p.r.encode(manifest))
+            archive.writestr("report/plan.json", p.r.encode(plan))
+        data = buf.getvalue()
+        item = dict(id=14, name="r2w-release-inputs-1234-a1", digest="sha256:"+p.r.sha(data), expired=False)
+        repo = dict(full_name=p.r.REPO)
+        run = dict(id=1234, head_sha=pin["commit"], event="push", head_branch="main", repository=repo,
+                   head_repository=repo, path=".github/workflows/release.yml", conclusion="success", run_attempt=1)
+        def api(path, **kwargs):
+            self.assertIn(path, ("actions/runs/1234", "actions/artifacts/14/zip"))
+            return data if kwargs.get("raw") else run
+        def ci(commit, portable=False):
+            return info, dict(digest="second" if portable else "first")
+        with patch.object(p.r, "api", side_effect=api), patch.object(p.r, "ci", side_effect=ci), \
+                patch.object(p.r, "pages", return_value=[dict(artifacts=[item])]):
+            p.builds.stage_package(pin,self.out)
+            p.check_files(self.out,pin)
+            with self.assertRaisesRegex(ValueError, "Wrong package file"):
+                p.builds.stage_package(dict(pin, sha256=dict(pin["sha256"], **{p.r.SOURCE:"0"*64})), self.out)
+            with self.assertRaisesRegex(ValueError, "Unexpected preview build"):
+                p.builds.stage_package(dict(pin,tag="v0.1.22-preview.1"),self.out)
+            with self.assertRaisesRegex(ValueError, "Windows build changed"):
+                p.builds.stage_package(dict(pin,run=122),self.out)
+            item["digest"] = "sha256:" + "0"*64
+            with self.assertRaisesRegex(ValueError,"digest mismatch"):
+                p.builds.stage_package(pin,self.out)
+            run["conclusion"] = "failure"
+            with self.assertRaisesRegex(ValueError, "Unexpected package run"):
+                p.builds.stage_package(pin,self.out)
+
+    def test_draft_only_after_verification_and_publish_only_after_roundtrip(self):
+        pin = self.pending()
+        (self.stage/p.BUNDLE).write_bytes(b"fixture")
+        proof_hash = p.r.sha(b"fixture")
+        proof = dict(name=p.BUNDLE, state="uploaded", digest="sha256:"+proof_hash)
+        draft = dict(self.item, draft=True, target_commitish=pin["commit"], assets=[*self.item["assets"],proof],
+                     body=p.builds.release_body(pin),author=dict(login="github-actions[bot]"))
+        def publish(releases=None):
+            return p.builds.publish(pin,proof_hash,p.check_files,releases or [[]])
+        def download(*args):
+            if args[0] == "curl":
+                name = args[-1].split("?")[0].split("/")[-1]
+                return (self.stage/name).read_bytes()
+            self.assertEqual(args[:4], ("gh", "release", "upload", pin["tag"]))
+        def restore(item, folder, names):
+            for name in names:
+                (folder/name).write_bytes((self.stage/name).read_bytes())
+        with patch.object(p.r,"confirm_head") as head, patch.object(p.r,"command",side_effect=download) as cmd, \
+                patch.object(p.r,"api") as api, patch.object(p.r,"download_assets") as restore_assets:
+            cmd.side_effect = None
+            cmd.return_value = b"bad"
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                publish()
+            api.assert_not_called()
+            cmd.side_effect = download
+            empty = dict(draft, assets=[])
+            api.side_effect = [empty,dict(draft, assets=draft["assets"][:-1])]
+            with self.assertRaisesRegex(ValueError,"Wrong draft assets"):
+                publish()
+            api.side_effect = [empty,draft]
+            with self.assertRaises(FileNotFoundError):
+                publish()
+            self.assertTrue(all("PATCH" not in call.args for call in api.call_args_list))
+            restore_assets.side_effect = restore
+            api.side_effect = [empty,draft,[],None,dict(object=dict(sha=pin["commit"]))]
+            self.assertEqual(publish(),45)
+            head.assert_called_with("b"*40)
+            self.assertIn("draft=false",api.call_args_list[-2].args)
+            self.assertIn("make_latest=true",api.call_args_list[-2].args)
+
+            api.side_effect = [draft,[],None,dict(object=dict(sha=pin["commit"]))]
+            self.assertEqual(publish([[dict(draft, assets=draft["assets"][:-1])]]),45)
+            self.assertEqual(Path(cmd.call_args.args[4]).name, p.BUNDLE)
+            self.assertEqual(len(cmd.call_args.args),7)
+            api.side_effect = [draft,[dict(ref="tags/unexpected")]]
+            with self.assertRaisesRegex(ValueError, "Tag appeared"):
+                publish([[draft]])
+            proof["digest"] = "sha256:"+"0"*64
+            with self.assertRaisesRegex(ValueError,"Conflicting draft asset"):
+                publish([[draft]])
+
     def test_only_verified_manual_files(self):
         (self.stage / p.BUNDLE).write_bytes(b"fixture")
         with patch.object(p.r, "command") as verify:
