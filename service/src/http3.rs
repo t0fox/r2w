@@ -1,7 +1,8 @@
-//! Одиночная проверка HTTP/3 по ранее наблюдавшемуся адресу. Параметры
-//! транспорта и порядок чтения ответа адаптированы из r2o_quic_http3.rs (R2O af00613, AGPL-3.0-only).
+//! Последовательная проверка HTTP/3 по ранее наблюдавшемуся адресу. Параметры
+//! транспорта и порядок чтения ответа адаптированы из r2o_quic_http3.rs (R2O e34cb8a, AGPL-3.0-only).
 //! Допуск, проверку DNS и защиту исходного порта выполняет вызывающая сторона.
 mod budget;
+mod stream;
 
 use bytes::{Buf, Bytes};
 use http::{Request, StatusCode, header};
@@ -38,13 +39,23 @@ pub(crate) enum Failure {
     Progress { status: u16, body_bytes: u64 },
 }
 
-pub(crate) async fn probe(
-    socket: UdpSocket,
-    target: SocketAddr,
-    host: &str,
-) -> Result<Reply, Failure> {
+/// Результаты отдельных потоков хранятся отдельно от объёмов всей серии.
+/// При обрыве повтора первый полный ответ по-прежнему доступен вызывающему.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub result: Result<Reply, Failure>,
+    pub first: Option<Reply>,
+    pub requests: u32,
+    pub completed: u32,
+    pub datagrams: u64,
+    pub body_bytes: u64,
+    pub app_bytes: u64,
+    pub budget_passed: bool,
+}
+
+pub(crate) async fn probe(socket: UdpSocket, target: SocketAddr, host: &str) -> Report {
     if target.port() != 443 || !engine::public_endpoint(target.ip()) {
-        return Err(Failure::Local);
+        return budget::Series::default().finish(Err(Failure::Local));
     }
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     exchange(socket, target, host, roots, TIME_LIMIT).await
@@ -110,7 +121,22 @@ async fn exchange(
     host: &str,
     roots: RootCertStore,
     limit: Duration,
+) -> Report {
+    let mut series = budget::Series::default();
+    let result = run(socket, target, host, roots, limit, &mut series).await;
+    series.finish(result)
+}
+
+async fn run(
+    socket: UdpSocket,
+    target: SocketAddr,
+    host: &str,
+    roots: RootCertStore,
+    limit: Duration,
+    series: &mut budget::Series,
 ) -> Result<Reply, Failure> {
+    let deadline = tokio::time::sleep(limit);
+    tokio::pin!(deadline);
     let request = request(host)?;
     if socket.local_addr().map_err(|_| Failure::Local)?.is_ipv4() != target.is_ipv4()
         || socket.peer_addr().is_ok_and(|peer| peer != target)
@@ -131,87 +157,103 @@ async fn exchange(
         .0
         .connect_with(client, target, host)
         .map_err(|_| Failure::Local)?;
-    let mut progress = budget::Progress::default();
+    let conn = tokio::select! {
+        biased;
+        _ = udp.exhausted.notified() => return Err(Failure::Limit),
+        _ = &mut deadline => return Err(Failure::Timeout),
+        result = handshake => result.map_err(|_| Failure::Handshake)?,
+    };
+    let alpn = conn
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .and_then(|data| data.protocol);
+    if alpn.as_deref() != Some(b"h3") {
+        return Err(Failure::Handshake);
+    }
     let result = tokio::select! {
         biased;
         _ = udp.exhausted.notified() => Err(Failure::Limit),
-        _ = tokio::time::sleep(limit) => Err(Failure::Timeout),
-        result = async {
-            let conn = handshake.await.map_err(|_| Failure::Handshake)?;
-            let alpn = conn.handshake_data()
-                .and_then(|data| data.downcast::<HandshakeData>().ok())
-                .and_then(|data| data.protocol);
-            if alpn.as_deref() != Some(b"h3") {
-                return Err(Failure::Handshake);
-            }
-            get(conn, request, &mut progress).await
-        } => result,
+        _ = &mut deadline => Err(Failure::Timeout),
+        result = get(&conn, request, series) => result,
     };
-    progress.finish(result)
+    // Учитываем и последний отправленный GET, если на него не было HEADERS.
+    series.sample(conn.stats());
+    result
 }
 
 async fn get(
-    conn: quinn::Connection,
+    conn: &quinn::Connection,
     request: Request<()>,
-    progress: &mut budget::Progress,
+    series: &mut budget::Series,
 ) -> Result<Reply, Failure> {
+    let tracked = stream::Counted::new(conn.clone(), series.counter());
     let (mut driver, mut client) = h3::client::builder()
         .max_field_section_size(HEADER_LIMIT)
-        .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
+        .build::<_, _, Bytes>(tracked)
         .await
         .map_err(|_| Failure::Protocol)?;
 
-    // Драйвер управляющих потоков живёт ровно столько же, сколько запрос.
-    let response = async {
-        let before = conn.stats();
-        let mut stream = client.send_request(request).await.map_err(stream_error)?;
-        stream.finish().await.map_err(stream_error)?;
-        let mut response = stream.recv_response().await.map_err(stream_error)?;
-        while response.status().is_informational() {
-            if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-                return Err(Failure::Protocol);
-            }
-            response = stream.recv_response().await.map_err(stream_error)?;
-        }
-        let status = response.status().as_u16();
-        let length = expected_length(&response)?;
-        let mut body_bytes = 0_u64;
-        let mut observe = |bytes| {
-            let now = conn.stats();
-            progress.observe(
-                status,
-                bytes,
-                now.udp_rx.datagrams.saturating_sub(before.udp_rx.datagrams),
-                now.udp_tx.datagrams.saturating_sub(before.udp_tx.datagrams),
-            );
-        };
-        observe(0);
-        while let Some(data) = stream.recv_data().await.map_err(stream_error)? {
-            body_bytes += data.remaining() as u64;
-            if length.is_some_and(|n| body_bytes > n) {
-                return Err(Failure::Protocol);
-            }
-            observe(body_bytes.min(BODY_LIMIT));
-            if body_bytes > BODY_LIMIT
-                || (body_bytes == BODY_LIMIT && length.is_some_and(|n| n > BODY_LIMIT))
-            {
-                return Err(Failure::Limit);
+    // На каждом шаге открываем новый клиентский поток той же сессии.
+    // Драйвер, сокет, бюджет и таймер общие для всех запросов.
+    let responses = async {
+        loop {
+            let mut stream = client
+                .send_request(request.clone())
+                .await
+                .map_err(stream_error)?;
+            stream.finish().await.map_err(stream_error)?;
+            series.sent(conn.stats());
+            let (response, retry_after) = read_response(&mut stream, conn, series).await?;
+            if !series.complete(response) || retry_after || conn.close_reason().is_some() {
+                return Ok(response);
             }
         }
-        // После DATA ещё возможны трейлеры или сброс потока до FIN.
-        let trailers = stream.recv_trailers().await.map_err(stream_error)?;
-        if length.is_some_and(|n| n != body_bytes)
-            || trailers.is_some_and(|h| h.contains_key(header::CONTENT_LENGTH))
-        {
-            return Err(Failure::Protocol);
-        }
-        Ok(Reply { status, body_bytes })
     };
     tokio::select! {
         biased;
-        result = response => result,
+        result = responses => result,
         _ = poll_fn(|cx| driver.poll_close(cx)) => Err(Failure::Protocol),
     }
+}
+
+async fn read_response<T: h3::quic::RecvStream>(
+    stream: &mut h3::client::RequestStream<T, Bytes>,
+    conn: &quinn::Connection,
+    series: &mut budget::Series,
+) -> Result<(Reply, bool), Failure> {
+    let mut response = stream.recv_response().await.map_err(stream_error)?;
+    while response.status().is_informational() {
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            return Err(Failure::Protocol);
+        }
+        response = stream.recv_response().await.map_err(stream_error)?;
+    }
+    let status = response.status().as_u16();
+    let length = expected_length(&response)?;
+    let retry_after = response.headers().contains_key(header::RETRY_AFTER);
+    let mut body_bytes = 0_u64;
+    series.observe(status, body_bytes, conn.stats());
+    while let Some(data) = stream.recv_data().await.map_err(stream_error)? {
+        body_bytes += data.remaining() as u64;
+        if length.is_some_and(|n| body_bytes > n) {
+            return Err(Failure::Protocol);
+        }
+        series.observe(status, body_bytes, conn.stats());
+        if body_bytes > series.capacity()
+            || (body_bytes == series.capacity() && length.is_some_and(|n| n > body_bytes))
+        {
+            return Err(Failure::Limit);
+        }
+    }
+    // До FIN и проверки трейлеров следующий поток открывать нельзя.
+    let trailers = stream.recv_trailers().await.map_err(stream_error)?;
+    if length.is_some_and(|n| n != body_bytes)
+        || trailers.is_some_and(|h| h.contains_key(header::CONTENT_LENGTH))
+    {
+        return Err(Failure::Protocol);
+    }
+    series.observe(status, body_bytes, conn.stats());
+    Ok((Reply { status, body_bytes }, retry_after))
 }
 
 fn stream_error(err: h3::error::StreamError) -> Failure {

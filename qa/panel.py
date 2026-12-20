@@ -51,7 +51,7 @@ activity = [dict(id=i, attempt=i%4+1, acked=bool(i%2), at=now-i, host=item["targ
 checks = [dict(dc=dc, media=media, stage="ok" if dc!=2 else "timeout", via="CFWorker" if media else "CFProxy", ms=dc*36 if dc<10 else 425)
           for dc in [1,2,3,4,5,203] for media in (False,True)]
 snapshot = dict(catalog_revision="fixture", network_epoch="1", process_times=None, version="0.1.0", running=True, enabled=True,
-                desired=True, network="ethernet", exclusions="", error="", probe="", cpu=0.1, memory=34000000, catalog=catalog, experience=experience, activity=activity,
+                desired=True, network="ethernet", exclusions="", geneva="", error="", probe="", cpu=0.1, memory=34000000, catalog=catalog, experience=experience, activity=activity,
                 outcomes=[dict(a, stage="protocol") for a in activity[:6]], stats=dict(active=32, application=19, applied=432, pending_checks=5,
                 started=61, protocol=306, voice_stage=3, voice_in=62, voice_out=75, voice_recent=1), capacity=128, log=["1 Тест"],
                 telegram=True, telegram_cf=True, telegram_workers=["demo.example.org"], telegram_status="SOCKS5 · 127.0.0.1:11443", telegram_activity=dict(active=3, confirmed=2,
@@ -97,7 +97,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
-    for page in ("folded-overview-dark", "folded-overview-light", "update-preview-dark", "update-preview-light", "tg-runtime-dark", "tg-runtime-light", "exclusions-dark", "exclusions-light", "exclude-ip", "worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
+    for page in ("folded-overview-dark", "folded-overview-light", "update-preview-dark", "update-preview-light", "tg-runtime-dark", "tg-runtime-light", "exclusions-dark", "exclusions-light", "geneva-dark", "geneva-light", "exclude-ip", "worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
         assert (shots / (page+".png")).stat().st_size>5000
     for a,b in (("box-dark","box-folded"),("box-dark","target-dark"),("box-dark","plans")):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)
@@ -167,16 +167,22 @@ for i, elapsed, cancelled in [(6, 74, False), (7, None, False), (8, 12, True)]:
     target = dict(binding(i)["target"], transport=17, shape=3, profile=0)
     pending.append(dict(target=target, wait_ms=50, elapsed_ms=elapsed, promoted=False, cancelled=cancelled))
 probes = dict(snapshot["stats"], pending_checks=6, running_checks=3, check_limit=4, started=68,
+              syn_started=87, syn_checked=79, syn_applied=61, syn_verified=54, syn_expired=8, syn_deferred=3,
+              geneva_applied=21, geneva_skipped=3, geneva_replies=16,
               synthesized=17, raw_started=42, raw_syn_ack=40, raw_sent=39, raw_ack=35,
               raw_tls=26, raw_verified=23, raw_local=1, h3_started=26, h3_completed=11,
               h3_ok=8, h3_http_error=3, h3_timeout=4, h3_failed=1, h3_unknown=6,
               h3_dns=1, h3_limit=3, h3_local=2, h3_bytes=24576, h3_last_status=403,
-              h3_progress=2, h3_partial_bytes=98304, h3_progress_status=206)
+              h3_progress=2, h3_partial_bytes=98304, h3_progress_status=206,
+              h3_first_status=200, h3_series=4, h3_requests=33, h3_responses=19, h3_datagrams=586,
+              h3_series_bytes=147456, h3_app_bytes=156672, h3_budget_passed=5)
 run = dict(network="ethernet", interface=7, backend=1, profile=1, prefix=False, source="synthesized")
 synthesized = dict(activity[0], recipe=dict(Synthesized=dict(anchor="start", order="mixed")), execution=run)
 after_probe = dict(activity[1], execution=dict(run, source="probe"))
+first_syn = dict(activity[2], execution=dict(run, source="first_syn"))
+own_rule = dict(activity[3], recipe="Geneva", execution=dict(run, source="geneva"))
 saved.write_text(json.dumps(dict(snapshot, catalog=[bound], boxes=[first_box, prior_box], experience=[],
-                                activity=[synthesized, after_probe, *activity[2:]],
+                                activity=[synthesized, after_probe, first_syn, own_rule, *activity[4:]],
                                 path_checks=pending, stats=probes)), encoding="utf-8")
 shots = base / "retained"
 subprocess.run([exe, "--ui-test", shots, saved, "default"], cwd=base, timeout=60, check=True)

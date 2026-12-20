@@ -307,6 +307,35 @@ fn installed_service_exclusions() {
     assert_eq!(cleared.exclusions.unwrap().text(), "");
     assert_eq!(disk.load().unwrap().exclusions.text(), "");
     assert_ne!(applied.network_epoch, cleared.network_epoch);
+    // Проверяем тот же локальный канал, что и редактор в панели.
+    assert_eq!(cleared.geneva.as_deref(), Some(""));
+    let geneva = |previous: &str, text: &str| {
+        Local
+            .request(Command::Geneva {
+                previous: previous.into(),
+                text: text.into(),
+            })
+            .unwrap()
+    };
+    let invalid = geneva("", "example.org bad-rule");
+    assert!(!invalid.geneva_error.is_empty());
+    assert_eq!(invalid.network_epoch, cleared.network_epoch);
+    let valid = geneva("", "example.org [TCP:flags:PA]-fragment{tcp:32:True}-|");
+    assert!(valid.enabled && valid.error.is_empty() && valid.geneva_error.is_empty());
+    let saved = valid.geneva.unwrap();
+    assert!(saved.starts_with("example.org "));
+    assert_eq!(disk.load().unwrap().geneva.text(), saved);
+    assert_ne!(valid.network_epoch, cleared.network_epoch);
+    assert!(Local.request(Command::Monitor).unwrap().geneva.is_none());
+    let stale = geneva("", "");
+    assert!(!stale.geneva_error.is_empty());
+    assert_eq!(stale.network_epoch, valid.network_epoch);
+    assert_eq!(stale.geneva.as_deref(), Some(saved.as_str()));
+    let empty = geneva(&saved, "");
+    assert!(empty.enabled && empty.error.is_empty() && empty.geneva_error.is_empty());
+    assert_ne!(empty.network_epoch, valid.network_epoch);
+    assert!(disk.load().unwrap().geneva.blank());
+    println!("Geneva через IPC службы, запись, чтение, отказ при ошибке и конфликте, очистка");
     println!(
         "Исключения с драйвером, удалено {removed}, сохранено {}, отклонены две неверные правки",
         other.len()

@@ -164,6 +164,93 @@ component Archive inherits Card {
     Plot {archive: true; x: 18px; width: parent.width - 36px; y: 101px; left-label: D.graph-range == 0 ? "−2 ч" : "−24 ч"; center-label: D.graph-range == 0 ? "−1 ч" : "−12 ч";}
     Label {x: 18px; y: 276px; width: parent.width - 36px; text: D.graph-stats; color: D.sub; font-size: 13px;}
 }
+component RuleInput inherits Rectangle {
+    in property <bool> editable;
+    in property <bool> invalid;
+    in property <string> hint;
+    in property <string> label;
+    in-out property <string> value <=> input.text;
+    callback edited;
+    border-width: 1px; border-radius: 8px; background: D.deep;
+    border-color: invalid ? D.bad : input.has-focus ? D.acc : D.line;
+    if root.value == "": Mono {x: 10px; y: 7px; width: parent.width - 22px; text: root.hint; wrap: word-wrap;}
+    scroll := ScrollView {
+        x: 10px; y: 6px; height: parent.height - 12px; width: parent.width - 17px;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, input.preferred-height + 5px);
+        input := TextInput {
+            width: scroll.visible-width; height: scroll.content-height;
+            font-family: "R2W Mono"; font-size: 13px; color: D.ink;
+            accessible-label: root.label;
+            vertical-alignment: top; wrap: word-wrap;
+            selection-foreground-color: D.bg; selection-background-color: D.acc;
+            read-only: !root.editable;
+            single-line: false;
+            edited => {root.edited();}
+            cursor-position-changed(pos) => {
+                if pos.y + scroll.content-y < 0px {
+                    scroll.content-y = -pos.y;
+                } else if pos.y + scroll.content-y > scroll.visible-height - 21px {
+                    scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - pos.y - 21px));
+                }
+            }
+        }
+    }
+}
+
+component Geneva inherits Card {
+    height: D.geneva-open ? 335px : 63px;
+    clip: true;
+    animate height {duration: D.fast; easing: ease-out;}
+    private property <bool> editable: D.ready && !D.busy && !D.geneva-loading && !D.file-pending && D.dialog == "";
+    Rectangle {
+        y: 0px; height: 63px;
+        accessible-role: button; accessible-label: "Правила Geneva";
+        accessible-action-default => {D.action("geneva");}
+        Heading {x: 18px; y: 9px; height: 24px; text: "Правила Geneva";}
+        Label {x: 18px; y: 33px; height: 20px; font-size: 12px; color: D.sub;
+            text: "Ручной выбор для TLS по точному имени сайта";}
+        Label {
+            x: parent.width - 255px; y: 0px; height: parent.height; width: 198px;
+            horizontal-alignment: right; font-size: 13px; font-weight: 700;
+            text: D.geneva-dirty ? "Несохранённые правки" : D.geneva-saved == "" ? "Нет правил" : "Правила заданы";
+            color: D.geneva-dirty ? D.amber : D.geneva-saved == "" ? D.dim : D.acc;
+        }
+        Mono {x: parent.width - 35px; text: D.geneva-open ? "−" : "+"; color: hit.has-hover ? D.ink : D.acc; font-size: 18px;}
+        hit := TouchArea {mouse-cursor: pointer; clicked => {D.action("geneva");}}
+    }
+    if D.geneva-open: Rectangle {
+        x: 18px; y: 63px; width: parent.width - 36px; height: 256px;
+        Rectangle {y: 0px; height: 1px; background: D.line;}
+        Label {y: 6px; width: parent.width; height: 40px; font-size: 13px; color: D.sub; wrap: word-wrap;
+            text: "По одному правилу на строку. Поддомены укажите отдельно. Исключения по доменам и IP имеют приоритет.";}
+        RuleInput {
+            y: 52px; height: 112px; editable: root.editable; invalid: D.geneva-error != "";
+            value <=> D.geneva-text; hint: "example.org [TCP:flags:PA]-fragment{tcp:32:True}-|";
+            label: "Правила Geneva";
+            edited => {D.geneva-error = ""; D.geneva-notice = "";}
+        }
+        Label {y: 165px; width: parent.width; height: 48px; font-size: 12px; wrap: word-wrap;
+            color: D.geneva-error != "" ? D.bad : D.geneva-conflict ? D.amber : D.geneva-notice != "" ? D.ok : D.sub;
+            text: D.file-pending ? "Выберите файл TXT в окне Windows…" :
+                D.geneva-loading ? "Перечитываем правила…" :
+                D.geneva-error != "" ? D.geneva-error :
+                D.geneva-conflict ? "Правила изменились. Скопируйте свои правки и перечитайте список." :
+                D.geneva-notice != "" ? D.geneva-notice :
+                "TXT в UTF-8, до 16 КиБ. При сохранении комментарии и пустые строки удаляются. Пустой список отключает правила.";}
+        HorizontalLayout {y: 220px; width: parent.width; height: 36px; spacing: 8px;
+            Btn {text: "Импорт TXT"; enabled: root.editable; clicked => {D.action("geneva-import");}}
+            Btn {text: "Проверить"; enabled: root.editable; clicked => {D.action("geneva-check");}}
+            Btn {text: "Удалить все"; danger: true; enabled: root.editable && !D.geneva-dirty && D.geneva-saved != "";
+                clicked => {D.action("geneva-remove");}}
+            Rectangle {horizontal-stretch: 1;}
+            Btn {text: "Перечитать"; enabled: root.editable; clicked => {D.action("geneva-reload");}}
+            Btn {text: "Сохранить"; primary: true; enabled: root.editable && D.geneva-dirty && !D.geneva-conflict;
+                clicked => {D.action("geneva-save");}}
+        }
+    }
+}
+
 component Exclusions inherits Card {
     height: D.exclusions-open ? 318px : 45px;
     clip: true;
@@ -184,32 +271,11 @@ component Exclusions inherits Card {
         }
         Label {x: 0px; width: parent.width; y: 38px; height: 32px; font-size: 12px; color: D.sub; wrap: word-wrap;
             text: "Домен включает поддомены. IP и подсеть охватывают все сайты и порты.";}
-        Rectangle {
-            y: 73px; height: 104px;
-            border-width: 1px; border-radius: 8px; background: D.deep;
-            border-color: D.exclusions-invalid ? D.bad : input.has-focus ? D.acc : D.line;
-            if D.exclusions-text == "": Mono {x: 10px; y: 7px; height: 39px; text: "192.0.2.7 # Мой VPN\n2001:db8:1::/48";}
-            scroll := ScrollView {
-                x: 10px; y: 6px; height: parent.height - 12px; width: parent.width - 17px;
-                content-width: self.visible-width;
-                content-height: max(self.visible-height, input.preferred-height + 5px);
-                input := TextInput {
-                    width: scroll.visible-width; height: scroll.content-height;
-                    font-family: "R2W Mono"; font-size: 13px; color: D.ink;
-                    text <=> D.exclusions-text; vertical-alignment: top; wrap: word-wrap;
-                    selection-foreground-color: D.bg; selection-background-color: D.acc;
-                    read-only: !root.editable;
-                    single-line: false;
-                    edited => {D.exclusions-dirty = true; D.exclusions-message = ""; D.exclusions-invalid = false;}
-                    cursor-position-changed(pos) => {
-                        if pos.y + scroll.content-y < 0px {
-                            scroll.content-y = -pos.y;
-                        } else if pos.y + scroll.content-y > scroll.visible-height - 21px {
-                            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, scroll.visible-height - pos.y - 21px));
-                        }
-                    }
-                }
-            }
+        RuleInput {
+            y: 73px; height: 104px; editable: root.editable; invalid: D.exclusions-invalid;
+            value <=> D.exclusions-text; hint: "192.0.2.7 # Мой VPN\n2001:db8:1::/48";
+            label: "Исключения по доменам и IP";
+            edited => {D.exclusions-dirty = true; D.exclusions-message = ""; D.exclusions-invalid = false;}
         }
         Label {x: 0px; width: parent.width; y: 178px; height: 38px; font-size: 12px; wrap: word-wrap;
             color: D.exclusions-invalid ? D.bad : D.exclusions-message != "" ? D.ok : D.sub;
@@ -323,7 +389,7 @@ export component Pages inherits Rectangle {
             for row in D.rows: CatalogLine {data: row; width: parent.width;}
         }
         if D.page > 2 && D.page != 8: scroll := ScrollView {
-            private property <int> active: D.page * 100 + D.filter + (D.worker-edit ? 10 : 0);
+            private property <int> active: D.page * 100 + D.filter + (D.worker-edit || D.geneva-open ? 10 : 0);
             changed active => { self.content-y = 0px; }
             private property <bool> worker-problem: D.page == 3 && D.worker-edit && D.worker-error != "";
             changed worker-problem => {
@@ -348,6 +414,7 @@ export component Pages inherits Rectangle {
                         text: D.update-notes; wrap: word-wrap; color: D.sub;}
                 }
                 if D.page == 7: Archive {}
+                if D.page == 9 && D.geneva-available: Geneva {}
                 for row in D.rows: Line {data: row; clicked => {D.action(row.id);}}
             }
         }

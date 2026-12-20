@@ -124,11 +124,33 @@ fn tls_client_fin_is_observed_without_intercepting_media() {
 
 #[test]
 fn raw_https_uses_existing_watch_and_active_without_double_interception() {
-    for (out, flags) in [(true, 2), (false, 0x12), (false, 0x10)] {
+    for (out, flags) in [(false, 0x12), (false, 0x10), (true, 0x12)] {
         assert!(match_flags(&WATCH, false, out, 443, &[], flags));
         assert!(!match_flags(&ACTIVE, false, out, 443, &[], flags));
     }
     let hello = include_bytes!("../engine/tests/fixtures/client.bin");
     assert!(matches(&ACTIVE, false, true, 443, hello));
     assert!(!matches(&WATCH, false, true, 443, hello));
+}
+
+#[test]
+fn first_syn_uses_only_active_for_unmodified_client_handshake() {
+    for port in [443, 2053, 8443, 4443, 2048] {
+        let eligible = engine::is_discord_rtc_websocket_port(port);
+        for flags in [2, 0xc2] {
+            assert_eq!(
+                match_flags(&ACTIVE, false, true, port, &[], flags),
+                eligible
+            );
+            assert!(!match_flags(&WATCH, false, true, port, &[], flags));
+        }
+    }
+    for flags in [0x12, 0x06, 0x03] {
+        assert!(!match_flags(&ACTIVE, false, true, 443, &[], flags));
+    }
+    assert!(!match_flags(&ACTIVE, false, true, 80, &[], 2));
+    assert!(!match_flags(&ACTIVE, false, false, 443, &[], 2));
+    let hello = include_bytes!("../engine/tests/fixtures/client.bin");
+    assert!(!match_flags(&ACTIVE, false, true, 443, hello, 2));
+    assert!(match_flags(&WATCH, false, true, 443, hello, 2));
 }

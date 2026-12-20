@@ -3,6 +3,8 @@ use super::*;
 #[test]
 fn export_keeps_measurements_without_hosts_or_queued_targets() {
     let mut snapshot = Snapshot::default();
+    snapshot.geneva = Some("hidden-rule.example.org hidden-strategy".into());
+    snapshot.geneva_error = "hidden-parse-error".into();
     snapshot.telegram_proxy =
         engine::ProxyDomains::parse("own", "hidden-proxy.example.org").unwrap();
     snapshot.telegram_workers = engine::Workers::parse("hidden-worker.example.org").unwrap();
@@ -50,6 +52,7 @@ fn export_keeps_measurements_without_hosts_or_queued_targets() {
         assert!(!json.contains(token));
     }
     let decoded: Snapshot = serde_json::from_str(&json).unwrap();
+    assert!(decoded.geneva.is_none() && decoded.geneva_error.is_empty());
     assert_eq!(decoded.path_checks[0].wait_ms, 10);
     assert_eq!(
         decoded.path_checks[0].target.endpoint.to_string(),
@@ -113,6 +116,15 @@ fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_ta
     m.raw_ack = 9;
     m.raw_tls = 5;
     m.raw_verified = 4;
+    m.syn_started = 41;
+    m.syn_checked = 37;
+    m.syn_applied = 19;
+    m.syn_verified = 12;
+    m.syn_expired = 4;
+    m.syn_deferred = 3;
+    m.geneva_applied = 9;
+    m.geneva_skipped = 4;
+    m.geneva_replies = 5;
     m.synthesized = 27;
     m.h3_started = 13;
     m.h3_completed = 4;
@@ -127,6 +139,14 @@ fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_ta
     m.h3_dns = 1;
     m.h3_limit = 2;
     m.h3_local = 3;
+    m.h3_series = 2;
+    m.h3_first_status = Some(200);
+    m.h3_requests = 17;
+    m.h3_responses = 8;
+    m.h3_datagrams = 618;
+    m.h3_series_bytes = 145000;
+    m.h3_app_bytes = 148976;
+    m.h3_budget_passed = 3;
     let mut report = Report::capture(&Snapshot::default(), 0, false, &VecDeque::new(), None);
     let (tx, rx) = mpsc::channel();
     tx.send(s).unwrap();
@@ -149,8 +169,32 @@ fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_ta
         (m.raw_sent, m.raw_ack, m.raw_tls, m.raw_verified),
         (10, 9, 5, 4)
     );
+    assert_eq!(
+        (
+            m.syn_started,
+            m.syn_checked,
+            m.syn_applied,
+            m.syn_verified,
+            m.syn_expired,
+            m.syn_deferred
+        ),
+        (41, 37, 19, 12, 4, 3)
+    );
+    assert_eq!(
+        (m.geneva_applied, m.geneva_skipped, m.geneva_replies),
+        (9, 4, 5)
+    );
+    assert_eq!(
+        (m.h3_series, m.h3_requests, m.h3_responses, m.h3_datagrams),
+        (2, 17, 8, 618)
+    );
+    assert_eq!(
+        (m.h3_series_bytes, m.h3_app_bytes, m.h3_budget_passed),
+        (145000, 148976, 3)
+    );
     assert_eq!((m.synthesized, m.h3_ok, m.h3_http_error), (27, 3, 1));
     assert_eq!((m.h3_last_status, m.h3_bytes), (Some(403), 32768));
+    assert_eq!(m.h3_first_status, Some(200));
     assert_eq!(
         (m.h3_progress, m.h3_progress_status, m.h3_partial_bytes),
         (2, Some(206), 81000)

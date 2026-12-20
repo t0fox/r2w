@@ -1,6 +1,6 @@
 # Карта исходников R2O и R2W
 
-[Ревизия R2O](https://github.com/t0fox/r2o/tree/af00613a41c21dc8fcad30deb5d4d78cc0955945) · [Сценарии и проверки](parity.md)
+[Ревизия R2O](https://github.com/t0fox/r2o/tree/e34cb8a76cf6de5705290c1a672f4310aa3f286e) · [Сценарии и проверки](parity.md)
 
 В таблице учтены 467 файлов Rust в каталогах `crates/*/src` и `vendor/*/src`, включая тестовые модули. Имена в первой колонке даны относительно `crates/r2o-<пакет>/src` без расширения. Сторонние библиотеки сгруппированы по пакету. Ссылки указывают на точку интеграции или ближайший аналог. Покрытие списка файлов не доказывает тождество функций.
 
@@ -40,13 +40,14 @@
 | **controller** `diagnostics`, `diagnostics/evidence`, `diagnostics/identity`, `diagnostics/process_memory`, `diagnostics/report`, `diagnostics/runtime`, `live`, `now_ms`, `sched_log` | 9 | Адаптер | [`service/src/main.rs`](../service/src/main.rs) | Локальные снимки состояния и журнал. Нет полной телеметрии роутера. |
 | **controller** `ask`, `classify`, `classify_json`, `classify_measured`, `detect_cli`, `ech`, `hello`, `trigger` | 8 | Частично | [`engine/src/path.rs`](../engine/src/path.rs) | Разбор реального клиентского обмена. Профили ECH и все вердикты контроллера не перенесены. |
 | **controller** `http_search`, `https_probe`, `initial_https_recovery`, `r2o_fallback`, `r2o_tls`, `response`, `tls12`, `verify` | 8 | Частично | [`engine/src/path/followup.rs`](../engine/src/path/followup.rs) | Отдельная проверка прямого TLS на наблюдавшейся цели и проверка HTTP. Без доказательства Finished и входа в аккаунт. |
-| **controller** `r2o_quic_http3` | 1 | Адаптер | [`service/src/http3.rs`](../service/src/http3.rs) | Самостоятельный GET на наблюдавшемся UDP/443, рост DATA после 50 датаграмм, предел 320 датаграмм и 5 с. Полное тело, прогресс и ошибки учитываются отдельно. |
+| **controller** `r2o_quic_http3` | 1 | Адаптер | [`service/src/http3.rs`](../service/src/http3.rs) | До 27 последовательных GET в одном соединении, проверка роста после 50 датаграмм. Общие пределы 320 датаграмм, 256 КиБ и 5 с. Полное тело, прогресс и ошибки учитываются отдельно. |
 | **controller** `quic_props`, `quic_replay`, `r2o_quic_deny` | 3 | Частично | [`engine/src/path.rs`](../engine/src/path.rs) | Обработка Initial и сверка CID. Данные QUIC клиента остаются зашифрованными. |
 | **controller** `r2o_late_rx`, `r2o_resource`, `r2o_resource_limit`, `r2o_rx_volume`, `recv_ttl` | 5 | Пробел | [`engine/src/path.rs`](../engine/src/path.rs) | Нет полной оценки выдачи ресурса, позднего ответа и объёма загрузки. |
 | **controller** `raw_discovery`, `raw_probe` | 2 | Адаптер | [`service/src/raw_probe.rs`](../service/src/raw_probe.rs) | Активная проверка собственного TLS через WinDivert и общую очередь. SYN и повторные передачи принадлежат стеку Windows. |
-| **controller** `geneva`, `geneva_compile`, `geneva_corpus`, `geneva_library` | 4 | Пробел | [`engine/src/synthesis.rs`](../engine/src/synthesis.rs) | Генератор Windows поддерживает TCP Order. Произвольные программы Geneva не исполняются. |
+| **controller** `geneva`, `geneva_compile`, `geneva_corpus`, `geneva_library` | 4 | Частично | [`engine/src/geneva.rs`](../engine/src/geneva.rs) | Разбор и компиляция правил по имени. Для TCP PA доступны два сегмента с заданной границей и порядком. Произвольное дерево действий не исполняется. |
 | **controller** `meta_protection` | 1 | Адаптер | [`engine/src/protector.rs`](../engine/src/protector.rs) | Проверка точного имени и семейства адресов через Windows. |
-| **controller** `bin/r2o-detect`, `bin/r2o-fetch`, `fetch`, `lib`, `main` | 5 | Платформа | [`service/src/main.rs`](../service/src/main.rs) | Локальная служба и переносной процесс вместо набора CLI роутера. |
+| **controller** `main` | 1 | Частично | [`engine/src/path/early.rs`](../engine/src/path/early.rs) | Адаптированы установка временного плана на первом SYN и проверка его исполнения. Работу со службой и драйвером выполняет сервис Windows. |
+| **controller** `bin/r2o-detect`, `bin/r2o-fetch`, `fetch`, `lib` | 4 | Платформа | [`service/src/main.rs`](../service/src/main.rs) | Локальная служба и переносной процесс вместо набора CLI роутера. |
 | **datapath** `raw`, `raw_discovery` | 2 | Адаптер | [`engine/src/probe_packets.rs`](../engine/src/probe_packets.rs) | Один движок подготовки TCP-пакетов для проверки и приложения. Исходный поток сверяется до отправки. |
 | **datapath** `conntrack`, `netlink`, `nfqueue`, `platform`, `platform/iptables`, `platform/keenetic`, `platform/keenetic/policies`, `platform/linux`, `platform/nft`, `proc_nat`, `r2o_conntrack_gate`, `r2o_icmp_guard`, `r2o_route`, `r2o_route/effective` | 14 | Платформа | [`service/src/divert.rs`](../service/src/divert.rs) | WinDivert NETWORK на ПК. Управления Linux и NAT для клиентов LAN нет. |
 | **datapath** `client_tls`, `early_tcp`, `http_replace`, `http_trace`, `tcp_state`, `tls_record`, `tls_record_runtime` | 7 | Частично | [`engine/src/path.rs`](../engine/src/path.rs) | Различаются ACK, ServerHello, Alert, закрытие и полный HTTP. Ограничения фильтра для разрезанных ответов TLS. |

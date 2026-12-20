@@ -30,6 +30,7 @@ fn drain(v: &mut View, rx: &Receiver<Job>, state: &Snapshot) -> Vec<Command> {
             snapshot.experience.clear();
             snapshot.prior_plans.clear();
             snapshot.exclusions = None;
+            snapshot.geneva = None;
             if op != Command::Monitor {
                 snapshot.outcomes.truncate(1);
             }
@@ -187,6 +188,7 @@ pub(super) fn run(
     v.navigate(2);
     v.navigate(2);
     let back = drain(&mut v, &rx, &state);
+    geneva::check(&mut v, &rx);
 
     serde_json::to_writer_pretty(
         std::fs::File::create_new(dir.join("refresh.json"))?,

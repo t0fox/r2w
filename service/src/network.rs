@@ -248,16 +248,26 @@ pub fn head_status(stream: &mut native_tls::TlsStream<TcpStream>, host: &str) ->
     status_line(&buffer[..used]).ok_or_else(|| io::Error::other("Нет HTTP-статуса"))
 }
 
+pub type CheckReport = (CheckOutcome, Option<engine::QuicSeries>);
+
 // Результат пробы относится только к сокету исполнителя. В проверку не
 // передаются заголовки приложения, cookies, URL и данные клиентских сертификатов.
 pub fn recheck(
     engine: &Mutex<Engine>,
     job: &engine::Check,
     stop: &crate::checks::Control,
-) -> CheckOutcome {
+) -> CheckReport {
     if job.target.transport == 17 {
-        return h3_recheck(engine, job, stop).unwrap_or(CheckOutcome::Unknown);
+        return h3_recheck(engine, job, stop).unwrap_or((CheckOutcome::Unknown, None));
     }
+    (raw_recheck(engine, job, stop), None)
+}
+
+fn raw_recheck(
+    engine: &Mutex<Engine>,
+    job: &engine::Check,
+    stop: &crate::checks::Control,
+) -> CheckOutcome {
     let mut attempted = false;
     let mut proof = None;
     let _ = session(
@@ -309,15 +319,15 @@ fn h3_recheck(
     engine: &Mutex<Engine>,
     job: &engine::Check,
     stop: &crate::checks::Control,
-) -> io::Result<CheckOutcome> {
+) -> io::Result<CheckReport> {
     use crate::http3::{self, Failure};
     let t = &job.target;
     let current = || !stop.stopped() && engine.lock().unwrap().check_current(job);
     if !current() {
-        return Ok(CheckOutcome::Unknown);
+        return Ok((CheckOutcome::Unknown, None));
     }
     if !resolve::matches(&t.host, t.endpoint.ip(), stop).unwrap_or(false) {
-        return Ok(CheckOutcome::H3Dns);
+        return Ok((CheckOutcome::H3Dns, None));
     }
     same_path(t)?;
     let socket = std::net::UdpSocket::bind(any_address(t.endpoint))?;
@@ -327,7 +337,7 @@ fn h3_recheck(
         .enable_all()
         .build()?;
     if stop.stopped() || !engine.lock().unwrap().register_http3(job, port) {
-        return Ok(CheckOutcome::Unknown);
+        return Ok((CheckOutcome::Unknown, None));
     }
     let result = runtime.block_on(async {
         tokio::select! {
@@ -336,26 +346,42 @@ fn h3_recheck(
                 while current() {
                    tokio::time::sleep(Duration::from_millis(40)).await;
                 }
-            }=>CheckOutcome::Unknown,
-            reply=http3::probe(socket,t.endpoint,&t.host)=>match reply {
-                Ok(r)=>CheckOutcome::Http3{status:r.status,body_bytes:r.body_bytes},
-                Err(Failure::Timeout)=>CheckOutcome::H3Timeout,
-                Err(Failure::Handshake|Failure::Protocol)=>CheckOutcome::H3Failed,
-                Err(Failure::Progress{status,body_bytes})=>CheckOutcome::H3Progress{status,body_bytes},
-                Err(Failure::Limit)=>CheckOutcome::H3Limit,
-                Err(Failure::Local)=>CheckOutcome::Unknown,
-            }
+            }=>None,
+            report=http3::probe(socket,t.endpoint,&t.host)=>Some(report),
         }
     });
     // Завершаем фоновые задачи Quinn до снятия исключения сокета.
     drop(runtime);
     engine.lock().unwrap().unregister_http3(job, port);
     same_path(t)?;
-    Ok(if current() {
-        result
-    } else {
-        CheckOutcome::Unknown
-    })
+    let Some(report) = result.filter(|_| current()) else {
+        return Ok((CheckOutcome::Unknown, None));
+    };
+    let outcome = match report.result {
+        Ok(r) => CheckOutcome::Http3 {
+            status: r.status,
+            body_bytes: r.body_bytes,
+        },
+        Err(Failure::Timeout) => CheckOutcome::H3Timeout,
+        Err(Failure::Handshake | Failure::Protocol) => CheckOutcome::H3Failed,
+        Err(Failure::Progress { status, body_bytes }) => {
+            CheckOutcome::H3Progress { status, body_bytes }
+        }
+        Err(Failure::Limit) => CheckOutcome::H3Limit,
+        Err(Failure::Local) => CheckOutcome::Unknown,
+    };
+    Ok((
+        outcome,
+        Some(engine::QuicSeries {
+            first_status: report.first.map(|r| r.status),
+            requests: report.requests,
+            completed: report.completed,
+            datagrams: report.datagrams,
+            body_bytes: report.body_bytes,
+            app_bytes: report.app_bytes,
+            budget_passed: report.budget_passed,
+        }),
+    ))
 }
 
 enum Session<'a> {

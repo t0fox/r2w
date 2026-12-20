@@ -156,6 +156,8 @@ pub enum Recipe {
     QuicSplit,
     VoiceBinding,
     Synthesized(Synthesis),
+    /// Только ручное правило, подтверждения в каталог Discovery не попадают.
+    Geneva,
 }
 impl Recipe {
     // Первые шесть индексов совпадают с прежним порядком Recipe.
@@ -168,6 +170,7 @@ impl Recipe {
             Self::QuicSplit => 4,
             Self::VoiceBinding => 5,
             Self::Synthesized(s) => s.index(),
+            Self::Geneva => 15,
         }
     }
     pub fn available() -> impl Iterator<Item = Self> {
@@ -182,10 +185,14 @@ impl Recipe {
         .into_iter()
         .filter(|r| matches!(*r, Self::Direct | Self::VoiceBinding) || r.plan().is_some())
         .chain(Synthesis::all())
+        .chain([Self::Geneva])
     }
     pub fn description(self) -> String {
         if let Self::Synthesized(s) = self {
             return s.description();
+        }
+        if self == Self::Geneva {
+            return "tcp tls\nGeneva · разделение ClientHello по правилу сайта".into();
         }
         if self == Self::VoiceBinding {
             return "udp voice\nSTUN Binding → 15 ms → IP Discovery".into();
@@ -203,14 +210,17 @@ impl Recipe {
             Self::Reverse => "tcp tls\nsplit sni_start +1\norder reverse",
             Self::Header => "tcp tls\nsplit payload_start +1\norder forward",
             Self::QuicSplit => "udp quic\nquicsplit 1",
-            Self::Direct | Self::VoiceBinding | Self::Synthesized(_) => return None,
+            Self::Direct | Self::VoiceBinding | Self::Synthesized(_) | Self::Geneva => return None,
         };
         Some(format!(
             "r2o-plan 1 11\nid 00000000000000000000000000000000\nproto {body}\n"
         ))
     }
     fn plan(self) -> Option<&'static Plan> {
-        if self == Self::VoiceBinding || self.is_synthesized() {
+        if matches!(
+            self,
+            Self::VoiceBinding | Self::Geneva | Self::Synthesized(_)
+        ) {
             return None;
         }
         static PLANS: OnceLock<[Option<Plan>; 5]> = OnceLock::new();
@@ -243,6 +253,8 @@ impl Recipe {
             }
             Self::QuicSplit => quic && !t.prefix && self.plan().is_some(),
             Self::Synthesized(s) => tcp && matches!(t.profile, 1 | 2) && s.fits(t),
+            // Защита от импорта ручного решения через каталог или пробу.
+            Self::Geneva => false,
             _ => tcp && matches!(t.profile, 1 | 2) && self.plan().is_some(),
         }
     }
@@ -258,14 +270,33 @@ impl Recipe {
             Self::Synthesized(s) => s.compile(packet, input, target)?.apply(input).ok()?,
             _ => self.plan()?.apply(input).ok()?,
         };
+        self.build_packets(packet, input, actions)
+    }
+
+    pub(crate) fn build_packets(
+        self,
+        packet: &[u8],
+        input: &PacketInput<'_>,
+        actions: r2o_core::plan::Actions,
+    ) -> Option<Vec<Vec<u8>>> {
         if actions.fate != OriginalFate::Drop
             || !(1..=crate::synthesis::MAX_BATCH).contains(&actions.emits.len())
         {
             return None;
         }
-        if self.is_synthesized() && !crate::synthesis::preserves_stream(input, &actions.emits) {
+        if matches!(self, Self::Synthesized(_) | Self::Geneva)
+            && !crate::synthesis::preserves_stream(input, &actions.emits)
+        {
             return None;
         }
+        // Стандартный план Geneva выдаёт оба сегмента с PA и IP ID + 1.
+        // Когда Windows согласовала TCP-опции, сохраняем их через тот же
+        // профиль шаблона, что у автоматических планов, в том числе TS.
+        let geneva_options = self == Self::Geneva
+            && !PacketView::parse(packet)?
+                .tcp_segment(packet)?
+                .options
+                .is_empty();
         let mut packets = Vec::new();
         for (index, mut emit) in actions.emits.into_iter().enumerate() {
             if emit.kind != EmitKind::Payload
@@ -288,6 +319,11 @@ impl Recipe {
             let mut out = vec![0; packet.len() + 128];
             let n = if self == Self::QuicSplit {
                 wire::build_udp_packet(packet, &emit, &mut out)?
+            } else if self == Self::Geneva {
+                if geneva_options {
+                    emit.wire_profile = r2o_core::plan::WIRE_TCP_TEMPLATE;
+                }
+                wire::build_tcp_packet_at(packet, &emit, 1, &mut out)?
             } else {
                 let end = emit.seq.wrapping_add(emit.bytes.len() as u32);
                 let last = end == input.seq.wrapping_add(input.payload.len() as u32);

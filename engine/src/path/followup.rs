@@ -29,6 +29,19 @@ pub struct RawEvidence {
     pub local: bool,
 }
 
+/// Суммы по всем потокам одного подключения. Итог последнего запроса
+/// передаётся отдельно, чтобы ранний успех не скрыл последующий отказ.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QuicSeries {
+    pub first_status: Option<u16>,
+    pub requests: u32,
+    pub completed: u32,
+    pub datagrams: u64,
+    pub body_bytes: u64,
+    pub app_bytes: u64,
+    pub budget_passed: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum CheckOutcome {
     Raw(RawEvidence),
@@ -457,12 +470,21 @@ impl Engine {
         } else {
             None
         };
-        self.finish(c, result, None);
+        self.finish(c, result, None, None);
     }
     pub fn complete_check(&mut self, c: Check, outcome: CheckOutcome) {
-        self.finish(c, None, Some(outcome));
+        self.complete_report(c, outcome, None);
     }
-    fn finish(&mut self, c: Check, mut result: Option<bool>, outcome: Option<CheckOutcome>) {
+    pub fn complete_report(&mut self, c: Check, outcome: CheckOutcome, series: Option<QuicSeries>) {
+        self.finish(c, None, Some(outcome), series);
+    }
+    fn finish(
+        &mut self,
+        c: Check,
+        mut result: Option<bool>,
+        outcome: Option<CheckOutcome>,
+        series: Option<QuicSeries>,
+    ) {
         if c.target.transport == 17 {
             self.own_udp.retain(|(_, peer), id| {
                 *peer != c.target.endpoint || *id != (c.generation, c.request)
@@ -483,6 +505,16 @@ impl Engine {
         if let Some(outcome) = outcome {
             use CheckOutcome::*;
             let s = &mut self.stats;
+            if let Some(batch) = series.filter(|_| c.target.transport == 17) {
+                s.h3_first_status = batch.first_status;
+                s.h3_series += u64::from(batch.requests > 1);
+                s.h3_requests += u64::from(batch.requests);
+                s.h3_responses += u64::from(batch.completed);
+                s.h3_datagrams += batch.datagrams;
+                s.h3_series_bytes += batch.body_bytes;
+                s.h3_app_bytes += batch.app_bytes;
+                s.h3_budget_passed += u64::from(batch.budget_passed);
+            }
             result = match (c.target.transport, outcome) {
                 (6, Raw(p)) => {
                     s.raw_syn_ack += u64::from(p.syn_ack);
@@ -645,6 +677,59 @@ mod tests {
         assert!(e.request_http3(&t, at + REFRESH));
         e.reset("A".into());
         assert!(!e.request_http3(&t, at + REFRESH));
+    }
+    #[test]
+    fn first_response_cannot_mask_failed_retry_or_count_twice() {
+        let at = Instant::now();
+        let mut e = Engine::default();
+        e.reset("A".into());
+        e.tick(at);
+        let t = Target::new(
+            "A",
+            1,
+            "93.184.216.10:443".parse().unwrap(),
+            b"example.org",
+            SHAPE_QUIC,
+            0,
+        )
+        .unwrap();
+        e.checks.confirmed(&t, at);
+        assert!(e.request_http3(&t, at));
+        let c = e.next_check(at).unwrap();
+        let report = Some(QuicSeries {
+            first_status: Some(200),
+            requests: 2,
+            completed: 1,
+            datagrams: 9,
+            body_bytes: 143,
+            app_bytes: 190,
+            budget_passed: false,
+        });
+        e.complete_report(c.clone(), CheckOutcome::H3Timeout, report);
+        e.complete_report(
+            c,
+            CheckOutcome::Http3 {
+                status: 200,
+                body_bytes: 143,
+            },
+            report,
+        );
+        let s = e.live_stats();
+        assert_eq!((s.h3_first_status, s.h3_last_status), (Some(200), None));
+        assert_eq!(
+            (s.h3_series, s.h3_requests, s.h3_responses, s.h3_timeout),
+            (1, 2, 1, 1)
+        );
+        assert_eq!(
+            (s.h3_completed, s.h3_ok, s.h3_bytes, s.h3_budget_passed),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            (s.h3_datagrams, s.h3_series_bytes, s.h3_app_bytes),
+            (9, 143, 190)
+        );
+        assert!(e.checks.preferred(&t, at).is_none());
+        assert!(e.config.catalog.rows.is_empty());
     }
     #[test]
     fn manual_quic_preserves_matching_addresses_and_separates_progress_from_success() {

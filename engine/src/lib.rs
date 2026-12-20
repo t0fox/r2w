@@ -6,6 +6,8 @@ pub mod domain_state;
 pub use domain::registrable_domain;
 mod exclusions;
 pub use exclusions::{ExclusionEdit, Exclusions};
+pub mod geneva;
+pub use geneva::GenevaRules;
 mod learning;
 mod selection;
 mod synthesis;
@@ -69,6 +71,7 @@ pub enum Command {
     Stop,
     Clear,
     Exclusions(ExclusionEdit),
+    Geneva { previous: String, text: String },
     Probe,
     MetaOn,
     MetaOff,
@@ -98,6 +101,7 @@ impl Default for Config {
             enabled: false,
             catalog: Catalog::default(),
             exclusions: Exclusions::default(),
+            geneva: GenevaRules::default(),
             meta_enabled: false,
             telegram: false,
             telegram_cf: true,
@@ -119,6 +123,8 @@ pub struct Config {
         deserialize_with = "exclusions::restore"
     )]
     pub exclusions: Exclusions,
+    #[serde(skip_serializing_if = "GenevaRules::blank")]
+    pub geneva: GenevaRules,
     #[serde(default)]
     pub meta_enabled: bool,
     pub telegram: bool,
@@ -129,6 +135,18 @@ pub struct Config {
     pub telegram_no_tcp: bool,
     #[serde(default)]
     pub meta_disabled: u8,
+}
+impl Config {
+    pub fn set_geneva(&mut self, previous: &str, text: String) -> std::io::Result<()> {
+        if previous != self.geneva.text() {
+            return Err(std::io::Error::other(
+                "Правила Geneva уже изменились. Обновите список перед сохранением.",
+            ));
+        }
+        let next = GenevaRules::parse(text)?;
+        self.geneva = next;
+        Ok(())
+    }
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -167,6 +185,23 @@ pub struct Stats {
     pub early: u64,
     pub retries: u64,
     pub synthesized: u64,
+    pub syn_started: u64,
+    pub syn_checked: u64,
+    pub syn_applied: u64,
+    pub syn_verified: u64,
+    pub syn_expired: u64,
+    pub syn_deferred: u64,
+    pub geneva_applied: u64,
+    pub geneva_skipped: u64,
+    pub geneva_replies: u64,
+    pub h3_first_status: Option<u16>,
+    pub h3_series: u64,
+    pub h3_requests: u64,
+    pub h3_responses: u64,
+    pub h3_datagrams: u64,
+    pub h3_series_bytes: u64,
+    pub h3_app_bytes: u64,
+    pub h3_budget_passed: u64,
     pub raw_started: u64,
     pub raw_syn_ack: u64,
     pub raw_sent: u64,
@@ -309,6 +344,10 @@ pub struct Snapshot {
     pub exclusions: Option<Exclusions>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub exclusion_error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geneva: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub geneva_error: String,
     #[serde(default)]
     pub catalog_revision: String,
     #[serde(default)]
@@ -381,6 +420,8 @@ pub enum PlanSource {
     DirectCheck,
     Standard,
     Synthesized,
+    FirstSyn,
+    Geneva,
     Probe,
 }
 

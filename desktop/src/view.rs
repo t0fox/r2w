@@ -4,6 +4,7 @@ use screen::{Index, strings, sync, unit};
 use serde::{Deserialize, Serialize};
 use slint::Model;
 use std::{collections::BTreeSet, time::Instant};
+pub(crate) mod geneva;
 
 // Slint принимает смещения в байтах UTF-8. Проверяем тем же разбором,
 // что и при записи, включая ограничение числа различных доменов.
@@ -67,6 +68,7 @@ pub struct View {
     dialog: String,
     exclusion_base: Option<String>,
     exclusion_edit: Option<engine::ExclusionEdit>,
+    geneva_edit: Option<Command>,
     last: Instant,
     clock: Instant,
     toast_at: Instant,
@@ -109,6 +111,7 @@ impl View {
             dialog: String::new(),
             exclusion_base: None,
             exclusion_edit: None,
+            geneva_edit: None,
             pending: 0,
             worker_request: None,
             ready: false,
@@ -218,6 +221,7 @@ impl View {
     }
     pub fn failure(&mut self, e: io::Error, query: bool) {
         self.ui.global::<D>().set_exclusions_loading(false);
+        self.ui.global::<D>().set_geneva_loading(false);
         if !query {
             self.pending = 0;
             self.toast(e.to_string());
@@ -261,6 +265,7 @@ impl View {
                 self.index.history.clear();
             }
             snapshot.exclusions = prev.exclusions.take();
+            snapshot.geneva = prev.geneva.take();
             snapshot.catalog = std::mem::take(&mut prev.catalog);
             snapshot.boxes = std::mem::take(&mut prev.boxes);
             snapshot.experience = std::mem::take(&mut prev.experience);
@@ -278,6 +283,7 @@ impl View {
         self.ready = true;
         if full {
             self.receive_exclusions(&op);
+            self.receive_geneva(&op);
         }
         if workers_saved {
             if self.snapshot.error.is_empty() {
@@ -330,6 +336,7 @@ impl View {
         d.set_worker_edit(false);
         d.set_tg_details(false);
         d.set_exclusions_open(false);
+        d.set_geneva_open(false);
         d.set_program_scope("".into());
         d.set_page(page);
         // Если ответ предыдущей страницы ещё в пути, запрашиваем отчёт
@@ -569,6 +576,7 @@ impl View {
         d.set_dialog("".into());
         d.set_commands(Default::default());
         self.exclusion_edit = None;
+        self.geneva_edit = None;
         self.dialog.clear()
     }
     pub fn apply(&mut self) {
@@ -576,6 +584,12 @@ impl View {
             "stop" => self.request(Command::Stop),
             "clear" => self.request(Command::Clear),
             "exclusions-reload" => self.reload_exclusions(),
+            "geneva-reload" => self.reload_geneva(),
+            "geneva-save" => {
+                if let Some(command) = self.geneva_edit.take() {
+                    self.request(command);
+                }
+            }
             "exclusions-save" => {
                 if let Some(edit) = self.exclusion_edit.take() {
                     self.request(Command::Exclusions(edit));
@@ -902,6 +916,8 @@ impl View {
             | "exclusions-import" | "exclusions-export" | "exclude" | "exclude-domain" => {
                 self.edit_exclusions(cmd, arg)
             }
+            "geneva" | "geneva-check" | "geneva-save" | "geneva-remove" | "geneva-reload"
+            | "geneva-import" => self.edit_geneva(cmd),
             "back" => self.back_to_catalog(),
             "origin" => {
                 let Some((key, id)) = arg.split_once(':') else {

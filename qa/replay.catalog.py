@@ -1,4 +1,4 @@
-"""Сборка эталонов каталога, синтеза и очереди из закреплённой ревизии для тестов."""
+"""Сборка эталонов каталога, Geneva, синтеза и очереди из закреплённой ревизии для тестов."""
 from pathlib import Path
 import re
 import subprocess
@@ -14,14 +14,40 @@ manifest = tomllib.loads((root / "engine/Cargo.toml").read_text(encoding="utf-8"
 rev = manifest["dependencies"]["r2o-core"]["rev"]
 
 
+def blob(path):
+    return subprocess.check_output(["git", "-C", upstream, "show", f"{rev}:crates/{path}"])
+
+
 def source(name):
-    path = f"{rev}:crates/r2o-controller/src/{name}.rs"
-    return subprocess.check_output(["git", "-C", upstream, "show", path]).decode()
+    return blob(f"r2o-controller/src/{name}.rs").decode()
 
 
 def section(text, start, end):
     begin = text.index(start)
     return text[begin:text.index(end, begin)]
+
+
+# Собираем компилятор R2O вместе с его проверкой допустимости программы,
+# без загрузки NFQUEUE или привилегий. Корпус и эталонный ClientHello
+# читаются из той же ревизии, что и общая библиотека r2o-core.
+geneva = tests / "geneva_replay"
+geneva.mkdir()
+for name in ("geneva", "geneva_compile", "geneva_corpus", "geneva_library"):
+    code = source(name).split("#[cfg(test)]\nmod tests {", 1)[0]
+    (geneva / f"{name}.rs").write_text(code, encoding="utf-8", newline="\n")
+engine = blob("r2o-datapath/src/engine.rs").decode()
+capture = blob("r2o-datapath/src/capture.rs").decode()
+runtime = [
+    section(engine, "pub fn plan_fits_transport(", "/// Применить план без состояния потока."),
+    *(section(engine, signature, "\n}") + "\n}" for signature in (
+        "pub fn validate_runtime_plan(", "pub fn is_dns_tcp_split_plan(",
+        "fn decide_tcp(", "fn tcp_actions_to_wire(")),
+]
+(geneva / "engine.rs").write_text("\n".join(runtime), encoding="utf-8", newline="\n")
+timestamp = section(capture, "pub fn tcp_timestamp_option_present(", "\n}") + "\n}\n"
+(geneva / "capture.rs").write_text(timestamp, encoding="utf-8", newline="\n")
+(geneva / "clienthello_in.bin").write_bytes(blob("r2o-controller/tests/fixtures/geneva/clienthello_in.bin"))
+(tests / "geneva_replay.rs").write_bytes((root / "qa/replay.geneva.rs").read_bytes())
 
 
 # Два независимых способа построения одного TCP-плана. Эталон R2O также

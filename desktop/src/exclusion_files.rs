@@ -59,12 +59,19 @@ fn select(export: bool) -> io::Result<Vec<PathBuf>> {
     Ok(if names.is_empty() { vec![first] } else { names })
 }
 
-fn transfer(export: bool, mut text: String) -> io::Result<Option<String>> {
-    let files = select(export)?;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    ImportExclusions,
+    ExportExclusions,
+    ImportGeneva,
+}
+
+fn transfer(action: Action, mut text: String) -> io::Result<Option<String>> {
+    let files = select(action == Action::ExportExclusions)?;
     if files.is_empty() {
         return Ok(None);
     }
-    if export {
+    if action == Action::ExportExclusions {
         let mut file = File::create_new(&files[0]).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 io::Error::other("Файл уже существует. Выберите другое имя.")
@@ -80,40 +87,75 @@ fn transfer(export: bool, mut text: String) -> io::Result<Option<String>> {
             if !file.metadata()?.is_file() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            text = Exclusions::import_text(text, file)?;
+            text = if action == Action::ImportGeneva {
+                crate::view::geneva::append(text, file)?
+            } else {
+                Exclusions::import_text(text, file)?
+            };
         }
     }
     Ok(Some(text))
 }
 
 pub fn start(ui: &Panel, export: bool) {
+    let action = if export {
+        Action::ExportExclusions
+    } else {
+        Action::ImportExclusions
+    };
+    start_dialog(ui, action);
+}
+
+pub fn import_geneva(ui: &Panel) {
+    start_dialog(ui, Action::ImportGeneva);
+}
+
+fn start_dialog(ui: &Panel, action: Action) {
     let d = ui.global::<D>();
     if d.get_file_pending() {
         return;
     }
     d.set_file_pending(true);
-    let initial = d.get_exclusions_text().to_string();
+    let draft = move |d: &D| {
+        if action == Action::ImportGeneva {
+            d.get_geneva_text()
+        } else {
+            d.get_exclusions_text()
+        }
+    };
+    let initial = draft(&d).to_string();
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let result = transfer(export, initial.clone());
+        let result = transfer(action, initial.clone());
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let d = ui.global::<D>();
             d.set_file_pending(false);
             let (message, error) = match result {
                 Ok(None) => return,
-                Ok(Some(_)) if export => ("Список сохранён в TXT".to_owned(), false),
-                Ok(Some(_)) if d.get_exclusions_text().as_str() != initial => {
+                Ok(Some(_)) if action == Action::ExportExclusions => {
+                    ("Список сохранён в TXT".to_owned(), false)
+                }
+                Ok(Some(_)) if draft(&d).as_str() != initial => {
                     ("Список изменился. Повторите импорт.".to_owned(), true)
                 }
                 Ok(Some(text)) => {
-                    d.set_exclusions_text(text.into());
-                    d.set_exclusions_dirty(true);
+                    if action == Action::ImportGeneva {
+                        d.set_geneva_text(text.into());
+                    } else {
+                        d.set_exclusions_text(text.into());
+                        d.set_exclusions_dirty(true);
+                    }
                     ("Проверьте правила и нажмите «Сохранить».".to_owned(), false)
                 }
                 Err(e) => (e.to_string(), true),
             };
-            d.set_exclusions_message(message.into());
-            d.set_exclusions_invalid(error);
+            if action == Action::ImportGeneva {
+                d.set_geneva_error(if error { message.as_str() } else { "" }.into());
+                d.set_geneva_notice(if error { "" } else { message.as_str() }.into());
+            } else {
+                d.set_exclusions_message(message.into());
+                d.set_exclusions_invalid(error);
+            }
         });
     });
 }

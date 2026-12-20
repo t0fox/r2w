@@ -1,6 +1,7 @@
 //! Изолированный проход по представлениям. Не открывает канал управления движком.
 use super::*;
 use slint::Model;
+mod geneva;
 mod refresh;
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(args.get(1).ok_or("Нет папки результатов")?);
@@ -196,6 +197,22 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                             .ends_with(&format!("  {actual}"))
                     );
                 }
+                for (source, label) in [
+                    (engine::PlanSource::FirstSyn, "Первый SYN"),
+                    (engine::PlanSource::Geneva, "Правило для домена"),
+                ] {
+                    if let Some(event) = data
+                        .activity
+                        .iter()
+                        .find(|r| r.execution.as_ref().is_some_and(|x| x.source == source))
+                    {
+                        assert!(v.ui.global::<D>().get_rows().iter().any(|r| {
+                            r.id.starts_with("fold:event:")
+                                && r.label.ends_with(event.host.as_str())
+                                && r.note.contains(label)
+                        }));
+                    }
+                }
             }
             if page == 6 {
                 let d = v.ui.global::<D>();
@@ -218,6 +235,68 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                     |label: &str| d.get_rows().iter().find(|row| row.label == label).unwrap();
                 let value = |label: &str| detail(label).value.to_string();
                 let m = &data.stats;
+                let section = |key: &str| {
+                    d.get_rows()
+                        .iter()
+                        .find(|row| row.id == format!("fold:system:{key}").as_str())
+                        .unwrap()
+                        .value
+                        .to_string()
+                };
+                assert_eq!(
+                    section("syn"),
+                    format!("Временных планов {}", m.syn_started)
+                );
+                assert_eq!(value("Получен SYN-ACK"), m.syn_checked.to_string());
+                for (title, first, second) in [
+                    (
+                        "Отправлена вся серия  /  получен ServerHello",
+                        m.syn_applied,
+                        m.syn_verified,
+                    ),
+                    (
+                        "Истёк срок  /  не хватило слотов",
+                        m.syn_expired,
+                        m.syn_deferred,
+                    ),
+                    (
+                        "Применено  /  пропущено",
+                        m.geneva_applied,
+                        m.geneva_skipped,
+                    ),
+                    (
+                        "Проверки · начато  /  с полным ответом",
+                        m.h3_started,
+                        m.h3_completed,
+                    ),
+                    (
+                        "Отправлено GET  /  полных ответов",
+                        m.h3_requests,
+                        m.h3_responses,
+                    ),
+                ] {
+                    assert_eq!(value(title), format!("{first}  /  {second}"));
+                }
+                assert_eq!(
+                    value("Ответы сервера после Geneva"),
+                    m.geneva_replies.to_string()
+                );
+                assert_eq!(value("Проверки с повторными GET"), m.h3_series.to_string());
+                assert_eq!(
+                    value("Первый код последней проверки"),
+                    m.h3_first_status
+                        .map_or_else(|| "—".to_owned(), |v| v.to_string())
+                );
+                let datagrams = detail("Датаграммы в обе стороны");
+                assert_eq!(datagrams.value.as_str(), m.h3_datagrams.to_string());
+                assert!(
+                    datagrams
+                        .note
+                        .ends_with(&format!("· {}", m.h3_budget_passed))
+                );
+                let transfer = detail("Байты HTTP/3 с заголовками и кадрами");
+                assert_eq!(transfer.value.as_str(), screen::traffic(m.h3_app_bytes));
+                assert!(transfer.note.ends_with(&screen::traffic(m.h3_series_bytes)));
                 assert_eq!(
                     value("Отправлено  /  получен ACK"),
                     format!("{}  /  {}", m.raw_sent, m.raw_ack)
@@ -264,6 +343,14 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                     m.synthesized.to_string()
                 );
                 let before = v.ui.global::<D>().get_rows().row_count();
+                v.action("fold:system:syn");
+                let rows = v.ui.global::<D>().get_rows();
+                assert!(!rows.iter().any(|r| r.label == "Получен SYN-ACK"));
+                assert!(
+                    rows.iter()
+                        .any(|r| r.label == "Запущено  /  получен SYN-ACK")
+                );
+                v.action("fold:system:syn");
                 v.action("fold:system:raw");
                 let rows = v.ui.global::<D>().get_rows();
                 assert!(rows.iter().any(|r| r.id == "fold:system:http3"));
@@ -444,6 +531,9 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             }
             if page == 4 {
                 check_voice_button(&v.ui);
+            }
+            if page == 9 && data.geneva.is_some() {
+                geneva::capture(&mut v, &dir, mode)?;
             }
             let file = std::fs::File::create_new(dir.join(format!("{mode}-{page}.png")))?;
             let mut out =

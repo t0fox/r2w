@@ -55,9 +55,14 @@ def measure_probe(last_round):
     if not state["enabled"] or state["probe"] == "Проверка…":
         raise RuntimeError("Service failed to complete the network check")
     stats = state["stats"]
-    counters = {k: v for k, v in stats.items() if k.startswith(("raw_", "h3_"))}
+    counters = {k: v for k, v in stats.items() if k.startswith(("raw_", "h3_", "syn_", "geneva_"))}
     assert counters["raw_verified"] <= min(counters[k] for k in
         ("raw_started", "raw_sent", "raw_syn_ack", "raw_ack", "raw_tls"))
+    assert counters["h3_completed"] <= counters["h3_responses"] <= counters["h3_requests"]
+    assert counters["h3_series"] * 2 <= counters["h3_requests"] <= 27 * counters["h3_started"]
+    assert counters["h3_budget_passed"] <= counters["h3_started"]
+    assert counters["h3_bytes"] + counters["h3_partial_bytes"] <= counters["h3_series_bytes"]
+    assert counters["h3_series_bytes"] <= 262144 * counters["h3_started"]
     assert counters["h3_ok"] + counters["h3_http_error"] == counters["h3_completed"]
     assert counters["h3_unknown"] == sum(counters[k] for k in ("h3_dns", "h3_limit", "h3_local"))
     assert sum(counters[k] for k in ("h3_completed", "h3_progress", "h3_unknown",

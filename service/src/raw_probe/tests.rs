@@ -295,3 +295,20 @@ fn malformed_or_partial_headers_do_not_authorize_a_packet_plan() {
     assert!(engine::probe_packets(&s.request, &s.target, Recipe::Middle).is_none());
     assert!(engine::probe_packets(&s.request, &s.target, Recipe::Direct).is_none());
 }
+
+#[test]
+fn active_own_syn_is_sent_once_and_cannot_start_a_client_probe() {
+    for v6 in [false, true] {
+        let s = Sample::new(32207, v6);
+        let trace = s.trace(Recipe::Direct);
+        let mut io = Capture::default();
+        assert!(handle(&s.syn, true, 8, false, &s.engine, &mut io));
+        assert_eq!(io.packets, [s.syn.clone()]);
+        trace.connected(s.local).unwrap();
+        s.observe(&s.reply, false);
+        s.send(&mut io);
+        s.observe(&s.ack, false);
+        assert!(trace.finish(true).verified());
+        assert_eq!(s.engine.lock().unwrap().stats.syn_started, 0);
+    }
+}

@@ -31,10 +31,20 @@ fn server(alpn: &[u8]) -> (Endpoint, RootCertStore) {
 }
 
 async fn loopback(response: Response<()>, body: Bytes) -> Result<Reply, Failure> {
+    sequence(TIME_LIMIT, |_| Some((response.clone(), body.clone())))
+        .await
+        .result
+}
+
+async fn sequence(
+    limit: Duration,
+    mut answer: impl FnMut(u32) -> Option<(Response<()>, Bytes)>,
+) -> Report {
     let (endpoint, roots) = server(b"h3");
     let socket = local();
     let source = socket.local_addr().unwrap();
     let target = endpoint.local_addr().unwrap();
+    let mut calls = 0;
     let send = async {
         let conn = endpoint.accept().await.unwrap().await.unwrap();
         assert_eq!(conn.remote_address(), source);
@@ -49,32 +59,41 @@ async fn loopback(response: Response<()>, body: Bytes) -> Result<Reply, Failure>
             h3::server::Connection::<_, Bytes>::new(h3_quinn::Connection::new(conn.clone()))
                 .await
                 .unwrap();
-        let resolver = server.accept().await.unwrap().unwrap();
-        let (req, mut stream) = resolver.resolve_request().await.unwrap();
-        assert_eq!(req.method(), http::Method::GET);
-        assert_eq!(req.uri(), "https://probe.example/");
-        assert_eq!(req.headers().len(), 2);
-        assert_eq!(req.headers()[header::RANGE], "bytes=0-262143");
-        assert_eq!(req.headers()[header::ACCEPT_ENCODING], "identity");
-        assert!(stream.recv_data().await.unwrap().is_none());
-        let early = Response::builder().status(103).body(()).unwrap();
-        stream.send_response(early).await.unwrap();
-        stream.send_response(response).await.unwrap();
-        if !body.is_empty() {
-            stream.send_data(body).await.unwrap();
+        loop {
+            let resolver = server.accept().await.unwrap().unwrap();
+            let (req, mut stream) = resolver.resolve_request().await.unwrap();
+            assert_eq!(stream.id().into_inner(), u64::from(calls) * 4);
+            calls += 1;
+            assert!(calls <= budget::MAX_REQUESTS);
+            assert_eq!(req.method(), http::Method::GET);
+            assert_eq!(req.uri(), "https://probe.example/");
+            assert_eq!(req.headers().len(), 2);
+            assert_eq!(req.headers()[header::RANGE], "bytes=0-262143");
+            assert_eq!(req.headers()[header::ACCEPT_ENCODING], "identity");
+            assert!(stream.recv_data().await.unwrap().is_none());
+            let Some((response, body)) = answer(calls) else {
+                std::future::pending::<()>().await;
+                unreachable!();
+            };
+            let early = Response::builder().status(103).body(()).unwrap();
+            stream.send_response(early).await.unwrap();
+            stream.send_response(response).await.unwrap();
+            if !body.is_empty() {
+                stream.send_data(body).await.unwrap();
+            }
+            let mut trailers = http::HeaderMap::new();
+            trailers.insert("x-test", "end".parse().unwrap());
+            stream.send_trailers(trailers).await.unwrap();
+            stream.finish().await.unwrap();
         }
-        let mut trailers = http::HeaderMap::new();
-        trailers.insert("x-test", "end".parse().unwrap());
-        stream.send_trailers(trailers).await.unwrap();
-        stream.finish().await.unwrap();
-        // Не закрываем соединение до чтения трейлеров клиентом.
-        conn.closed().await
     };
-    tokio::select! {
+    let report = tokio::select! {
         biased;
-        result = exchange(socket, target, HOST, roots, TIME_LIMIT) => result,
-        reason = send => panic!("unexpected close before result: {reason:?}"),
-    }
+        result = exchange(socket, target, HOST, roots, limit) => result,
+        _ = send => unreachable!(),
+    };
+    assert_eq!(calls, report.requests);
+    report
 }
 
 #[tokio::test]
@@ -127,13 +146,21 @@ async fn short_body_cannot_confirm_an_advertised_large_response() {
 #[tokio::test]
 async fn complete_large_response_keeps_its_full_result_after_the_threshold() {
     let len = 128 * 1024;
+    let report = sequence(TIME_LIMIT, |n| {
+        assert_eq!(n, 1, "one large response was enough");
+        Some((Response::new(()), Bytes::from(vec![0; len])))
+    })
+    .await;
     assert_eq!(
-        loopback(Response::new(()), Bytes::from(vec![0; len])).await,
+        report.result,
         Ok(Reply {
             status: 200,
             body_bytes: len as u64
         })
     );
+    assert!(report.budget_passed);
+    assert_eq!(report.requests, 1);
+    assert_eq!(report.completed, 1);
 }
 
 #[tokio::test]
@@ -183,7 +210,8 @@ async fn rejects_another_name_untrusted_root_and_h2_only() {
             result = exchange(local(), target, host, roots, TIME_LIMIT) => result,
             _ = serve => unreachable!(),
         };
-        assert_eq!(result, Err(Failure::Handshake));
+        assert_eq!(result.result, Err(Failure::Handshake));
+        assert_eq!(result.requests, 0);
     }
 }
 
@@ -198,7 +226,8 @@ async fn silent_udp_endpoint_cannot_extend_the_deadline() {
         Duration::from_millis(50),
     )
     .await;
-    assert_eq!(result, Err(Failure::Timeout));
+    assert_eq!(result.result, Err(Failure::Timeout));
+    assert_eq!(result.requests, 0);
 }
 
 #[tokio::test]
@@ -211,7 +240,7 @@ async fn production_entry_rejects_nonpublic_targets_and_malformed_authority() {
         "1.1.1.1:8080",
     ] {
         assert_eq!(
-            probe(local(), addr.parse().unwrap(), HOST).await,
+            probe(local(), addr.parse().unwrap(), HOST).await.result,
             Err(Failure::Local)
         );
     }
@@ -310,4 +339,157 @@ async fn cancellation_closes_the_active_session_before_response_headers() {
         reason,
         quinn::ConnectionError::ApplicationClosed(_)
     ));
+}
+
+#[tokio::test]
+async fn short_gets_share_one_connection_but_keep_their_own_lengths() {
+    let report = sequence(TIME_LIMIT, |n| {
+        let head = Response::builder()
+            .header(header::CONTENT_LENGTH, n)
+            .body(())
+            .unwrap();
+        Some((head, Bytes::from(vec![0; n as usize])))
+    })
+    .await;
+    assert!((2..=budget::MAX_REQUESTS).contains(&report.requests));
+    assert_eq!(report.completed, report.requests);
+    assert!(report.budget_passed);
+    assert!((50..=320).contains(&report.datagrams));
+    let n = u64::from(report.completed);
+    assert_eq!(
+        report.first,
+        Some(Reply {
+            status: 200,
+            body_bytes: 1
+        })
+    );
+    assert_eq!(
+        report.result,
+        Ok(Reply {
+            status: 200,
+            body_bytes: n
+        })
+    );
+    assert_eq!(report.body_bytes, n * (n + 1) / 2);
+    assert!(report.app_bytes > report.body_bytes);
+}
+
+#[tokio::test]
+async fn headers_advance_the_series_without_inventing_body_bytes() {
+    let report = sequence(TIME_LIMIT, |_| {
+        Some((
+            Response::builder().status(204).body(()).unwrap(),
+            Bytes::new(),
+        ))
+    })
+    .await;
+    assert_eq!(
+        report.result,
+        Ok(Reply {
+            status: 204,
+            body_bytes: 0
+        })
+    );
+    assert!(report.completed > 1 && report.budget_passed);
+    assert!(report.app_bytes > 0);
+    assert_eq!(report.body_bytes, 0);
+}
+
+#[tokio::test]
+async fn rejection_on_second_stream_stops_at_once_and_preserves_first() {
+    let report = sequence(TIME_LIMIT, |n| {
+        let status = match n {
+            1 => 200,
+            2 => 451,
+            _ => panic!("unexpected request after HTTP error"),
+        };
+        Some((
+            Response::builder().status(status).body(()).unwrap(),
+            Bytes::from_static(b"ab"),
+        ))
+    })
+    .await;
+    assert_eq!(
+        report.first,
+        Some(Reply {
+            status: 200,
+            body_bytes: 2
+        })
+    );
+    assert_eq!(
+        report.result,
+        Ok(Reply {
+            status: 451,
+            body_bytes: 2
+        })
+    );
+    assert_eq!((report.completed, report.requests), (2, 2));
+    assert_eq!(report.body_bytes, 4);
+    assert!(!report.budget_passed);
+}
+
+#[tokio::test]
+async fn incomplete_repeat_never_counts_as_a_second_success() {
+    let report = sequence(TIME_LIMIT, |n| {
+        assert!(n <= 2);
+        let head = Response::builder()
+            .header(header::CONTENT_LENGTH, n + 1)
+            .body(())
+            .unwrap();
+        Some((head, Bytes::from_static(b"ab")))
+    })
+    .await;
+    assert_eq!(
+        report.first,
+        Some(Reply {
+            status: 200,
+            body_bytes: 2
+        })
+    );
+    assert_eq!(report.result, Err(Failure::Protocol));
+    assert_eq!((report.completed, report.requests), (1, 2));
+    assert_eq!(report.body_bytes, 4);
+    assert!(!report.budget_passed);
+}
+
+#[tokio::test]
+async fn second_request_silence_uses_the_same_deadline() {
+    let report = sequence(Duration::from_millis(750), |n| {
+        (n == 1).then(|| (Response::new(()), Bytes::from_static(b"ok")))
+    })
+    .await;
+    assert_eq!(
+        report.first,
+        Some(Reply {
+            status: 200,
+            body_bytes: 2
+        })
+    );
+    assert_eq!(report.result, Err(Failure::Timeout));
+    assert_eq!((report.completed, report.requests), (1, 2));
+    assert_eq!(report.body_bytes, 2);
+    assert!(!report.budget_passed);
+}
+
+#[tokio::test]
+async fn retry_after_prevents_another_get() {
+    let report = sequence(TIME_LIMIT, |n| {
+        assert_eq!(n, 1);
+        let response = Response::builder()
+            .status(302)
+            .header(header::RETRY_AFTER, 60)
+            .body(())
+            .unwrap();
+        Some((response, Bytes::new()))
+    })
+    .await;
+    assert_eq!((report.completed, report.requests), (1, 1));
+    assert_eq!(
+        report.result,
+        Ok(Reply {
+            status: 302,
+            body_bytes: 0
+        })
+    );
+    assert!(!report.budget_passed);
 }

@@ -52,11 +52,14 @@ fn tls_ports(field: &str) -> String {
         .collect::<Vec<_>>()
         .join(" or ")
 }
+// Один и тот же критерий удерживает только исходный клиентский SYN в
+// ACTIVE. Возвращаем его немедленно, а саму пробу ставим на ClientHello.
+const START: &str = "tcp.Syn and !tcp.Ack and !tcp.Rst and !tcp.Fin and tcp.PayloadLength == 0";
 static ACTIVE: LazyLock<CString> = LazyLock::new(|| {
     let dst = tls_ports("DstPort");
     CString::new(format!(
         "!loopback and !impostor and outbound and (\
-        (tcp and ({dst}) and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1) or \
+        (tcp and ({dst}) and (({START}) or (!tcp.Syn and tcp.Payload16[0] == 0x1603 and tcp.Payload[5] == 1))) or \
         (udp and udp.DstPort == 443 and udp.PayloadLength >= 1200 and udp.Payload[0] >= 192))"
     ))
     .unwrap()
@@ -65,7 +68,7 @@ static WATCH: LazyLock<CString> = LazyLock::new(|| {
     let dst = tls_ports("DstPort");
     let src = tls_ports("SrcPort");
     CString::new(format!("!loopback and !impostor and (\
-        (tcp and ((outbound and (tcp.DstPort == 80 or (({dst}) and (tcp.Syn or tcp.Rst or (tcp.Fin and tcp.PayloadLength == 0))))) or \
+        (tcp and ((outbound and (tcp.DstPort == 80 or (({dst}) and !({START}) and (tcp.Syn or tcp.Rst or (tcp.Fin and tcp.PayloadLength == 0))))) or \
         (inbound and (tcp.SrcPort == 80 or (({src}) and \
         (tcp.Syn or tcp.Rst or tcp.Fin or (tcp.Ack and tcp.PayloadLength == 0) or tcp.Payload16[0] == 0x1603 or tcp.Payload16[0] == 0x1503)))))) or \
         (udp and udp.SrcPort != 53 and udp.DstPort != 53 and (\

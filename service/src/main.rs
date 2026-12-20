@@ -251,9 +251,51 @@ impl Service {
         change
     }
 
+    fn update_geneva(&mut self, previous: &str, text: String) -> io::Result<()> {
+        // Разбор и синтаксическая проверка проходят до остановки рабочих задач.
+        let mut next = engine::Config {
+            geneva: self.engine.lock().unwrap().config.geneva.clone(),
+            ..Default::default()
+        };
+        next.set_geneva(previous, text)?;
+        if next.geneva.text() == previous {
+            return Ok(());
+        }
+        self.followup.cancel();
+        self.backend.take();
+        self.probe = Default::default();
+        let change = (|| {
+            let mut config = self.engine.lock().unwrap().config.clone();
+            config.geneva = next.geneva;
+            if let Some(disk) = &self.disk {
+                disk.store(&config)?;
+                self.write_error.clear();
+            }
+            let mut e = self.engine.lock().unwrap();
+            let context = e.network.clone();
+            e.config = config;
+            e.reset(context);
+            e.dirty = false;
+            e.record("Правила Geneva обновлены");
+            Ok(())
+        })();
+        // При ошибке сохранения старая конфигурация остаётся активной.
+        self.reconcile(None);
+        change
+    }
+
     fn request(&mut self, cmd: Command) -> Snapshot {
         let mut exclusion_error = String::new();
-        if let Command::Exclusions(ref edit) = cmd {
+        let mut geneva_error = String::new();
+        if let Command::Geneva {
+            ref previous,
+            ref text,
+        } = cmd
+        {
+            if let Err(e) = self.update_geneva(previous, text.clone()) {
+                geneva_error = e.to_string();
+            }
+        } else if let Command::Exclusions(ref edit) = cmd {
             if let Err(error) = self.update_exclusions(edit) {
                 exclusion_error = error.to_string();
             }
@@ -320,6 +362,8 @@ impl Service {
         Snapshot {
             exclusions: (!cmd.partial()).then(|| e.config.exclusions.clone()),
             exclusion_error,
+            geneva: (!cmd.partial()).then(|| e.config.geneva.text().to_owned()),
+            geneva_error,
             process_times,
             network_epoch: format!("{}:{}", process_times.map_or(0, |t| t.0), e.network_epoch()),
             catalog_revision: format!(

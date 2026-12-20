@@ -157,6 +157,7 @@ fn explanation(recipe: Recipe) -> &'static str {
         Recipe::Reverse => "Обратный порядок сегментов",
         Recipe::Header => "Разделение заголовка",
         Recipe::Synthesized(_) => "Синтез порядка сегментов TLS",
+        Recipe::Geneva => "Собственная стратегия Geneva",
         Recipe::QuicSplit => "Разделение QUIC",
         Recipe::VoiceBinding => "STUN перед IP Discovery",
     }
@@ -213,6 +214,8 @@ fn source_name(r: &Observation) -> &'static str {
         Some(DirectCheck) => "Прямая проверка",
         Some(Probe) => "Проверка RAW",
         Some(Synthesized) => "Синтез",
+        Some(FirstSyn) => "Первый SYN",
+        Some(Geneva) => "Правило для домена",
         Some(Standard) => "Штатный подбор",
         None if r.warm => "Каталог",
         None => "Новый",
@@ -1468,6 +1471,31 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
             rows.push(row("Движок", d.get_ram_engine(), d.get_cpu_engine(), 1));
             rows.push(row("Панель", d.get_ram_gui(), d.get_cpu_gui(), 2));
         }
+        if section(
+            &mut rows,
+            "syn",
+            "Первый SYN",
+            format!("Временных планов {}", m.syn_started).into(),
+        ) {
+            rows.push(row(
+                "Получен SYN-ACK",
+                m.syn_checked,
+                "План назначается при первом SYN, до получения ClientHello.",
+                1,
+            ));
+            rows.push(row(
+                "Отправлена вся серия  /  получен ServerHello",
+                format!("{}  /  {}", m.syn_applied, m.syn_verified),
+                "Ответ TLS учитывается отдельно от отправки сегментов.",
+                1,
+            ));
+            rows.push(row(
+                "Истёк срок  /  не хватило слотов",
+                format!("{}  /  {}", m.syn_expired, m.syn_deferred),
+                "",
+                if m.syn_deferred > 0 { 2 } else { 0 },
+            ));
+        }
         let queue = crate::diagnostics::ProbeQueue::from_snapshot(s);
         let progress = |p: &crate::diagnostics::Progress| {
             format!("В работе {} · в очереди {}", p.running, p.waiting).into()
@@ -1489,13 +1517,23 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
         }
         if section(&mut rows, "http3", "HTTP/3", progress(&queue.http3)) {
             for (title, first, second) in [
-                ("Запущено  /  полных ответов", m.h3_started, m.h3_completed),
+                (
+                    "Проверки · начато  /  с полным ответом",
+                    m.h3_started,
+                    m.h3_completed,
+                ),
                 ("Успешные 2xx–3xx  /  ошибки HTTP", m.h3_ok, m.h3_http_error),
                 ("Тайм-ауты  /  сбои", m.h3_timeout, m.h3_failed),
             ] {
                 rows.push(row(title, format!("{first}  /  {second}"), "", 1));
             }
             let status = |code: Option<u16>| code.map_or_else(|| "—".to_owned(), |v| v.to_string());
+            rows.push(row(
+                "Первый код последней проверки",
+                status(m.h3_first_status),
+                "После первого ответа следующие запросы серии могут завершиться ошибкой.",
+                1,
+            ));
             rows.push(row(
                 "Код последнего полного ответа",
                 status(m.h3_last_status),
@@ -1533,6 +1571,51 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
                 ),
                 if m.h3_unknown > 0 { 2 } else { 0 },
             ));
+            rows.push(row(
+                "Проверки с повторными GET",
+                m.h3_series,
+                "Два и более запроса в одной серии учитываются как одна проверка.",
+                1,
+            ));
+            rows.push(row(
+                "Отправлено GET  /  полных ответов",
+                format!("{}  /  {}", m.h3_requests, m.h3_responses),
+                "Учтены и одиночные запросы, и все запросы в сериях.",
+                1,
+            ));
+            rows.push(row(
+                "Датаграммы в обе стороны",
+                m.h3_datagrams,
+                format!(
+                    "Проверки с ростом объёма данных после 50 датаграмм · {}",
+                    m.h3_budget_passed
+                ),
+                1,
+            ));
+            rows.push(row(
+                "Байты HTTP/3 с заголовками и кадрами",
+                traffic(m.h3_app_bytes),
+                format!(
+                    "Тела ответов с учётом повторных запросов · {}",
+                    traffic(m.h3_series_bytes)
+                ),
+                1,
+            ));
+        }
+        let geneva = match s.geneva.as_deref() {
+            Some("") => "Нет правил",
+            Some(_) if !s.enabled => "Обработка выключена",
+            Some(_) => "Правила загружены",
+            None => "—",
+        };
+        if section(&mut rows, "geneva", "Geneva", geneva.into()) {
+            rows.push(row(
+                "Применено  /  пропущено",
+                format!("{}  /  {}", m.geneva_applied, m.geneva_skipped),
+                "Собственная стратегия действует только для указанного имени.",
+                1,
+            ));
+            rows.push(row("Ответы сервера после Geneva", m.geneva_replies, "", 1));
         }
         let video = crate::diagnostics::Video::from_snapshot(s);
         if section(

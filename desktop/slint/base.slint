@@ -97,6 +97,15 @@ export global D {
     in-out property <string> exclusions-text;
     in-out property <string> exclusions-message;
     in-out property <bool> exclusions-invalid;
+    in-out property <bool> geneva-available;
+    in-out property <bool> geneva-open;
+    in-out property <bool> geneva-loading;
+    in-out property <bool> geneva-conflict;
+    in-out property <string> geneva-saved;
+    in-out property <string> geneva-text;
+    in-out property <string> geneva-error;
+    in-out property <string> geneva-notice;
+    out property <bool> geneva-dirty: geneva-text != geneva-saved;
     in-out property <bool> worker-edit;
     in-out property <string> proxy-hosts;
     in-out property <string> proxy-error;

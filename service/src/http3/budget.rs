@@ -1,6 +1,7 @@
 //! Один сокет обслуживает одну проверку. Порог наблюдения прогресса
 //! относится к GET. Отдельный предел для сокета включает рукопожатие,
 //! повторные передачи и оба направления.
+use super::{BODY_LIMIT, Failure, Reply, Report, stream::Counter};
 use quinn::{
     AsyncUdpSocket, Runtime, TokioRuntime, UdpPoller,
     udp::{RecvMeta, Transmit},
@@ -18,38 +19,122 @@ use std::{
 use tokio::sync::Notify;
 
 const DATAGRAMS: usize = 320;
-const PROGRESS_THRESHOLD: u64 = 25 * 2;
+const PACKETS: u32 = 25;
+const PROGRESS_THRESHOLD: u64 = 2 * PACKETS as u64;
+// Минимальный повтор — GET и ответ. Оставляем по одному запросу на
+// начальный замер после отправки и на рост после достижения порога.
+pub(super) const MAX_REQUESTS: u32 = PACKETS + 2;
 
 #[derive(Default)]
-pub(super) struct Progress {
-    mark: Option<(u64, u64)>,
-    observed: Option<(u16, u64)>,
+pub(super) struct Series {
+    first: Option<Reply>,
+    requests: u32,
+    completed: u32,
+    completed_bytes: u64,
+    current_bytes: u64,
+    status: u16,
+    app_bytes: Counter,
+    start: u64,
+    datagrams: u64,
+    progress: Progress,
 }
 
-impl Progress {
-    pub(super) fn observe(&mut self, status: u16, bytes: u64, rx: u64, tx: u64) {
-        if !(200..400).contains(&status) || status == 304 || rx + tx < PROGRESS_THRESHOLD {
-            return;
+fn packets(stats: quinn::ConnectionStats) -> u64 {
+    stats.udp_rx.datagrams + stats.udp_tx.datagrams
+}
+
+impl Series {
+    pub(super) fn counter(&self) -> Counter {
+        self.app_bytes.clone()
+    }
+
+    pub(super) fn sent(&mut self, now: quinn::ConnectionStats) {
+        if self.requests == 0 {
+            self.start = packets(now);
         }
-        // После отметки требуем новые входящие датаграммы и новые DATA.
-        // Одних ACK или дочитывания того же буфера недостаточно.
-        let (first_rx, first_bytes) = *self.mark.get_or_insert((rx, bytes));
-        if rx > first_rx && bytes > first_bytes {
-            self.observed = Some((status, bytes));
+        self.requests += 1;
+        self.status = 0;
+        self.current_bytes = 0;
+    }
+
+    pub(super) fn capacity(&self) -> u64 {
+        BODY_LIMIT - self.completed_bytes
+    }
+
+    pub(super) fn sample(&mut self, now: quinn::ConnectionStats) {
+        if self.requests > 0 {
+            self.datagrams = packets(now).saturating_sub(self.start);
         }
     }
 
-    pub(super) fn finish(
-        self,
-        result: Result<super::Reply, super::Failure>,
-    ) -> Result<super::Reply, super::Failure> {
-        use super::Failure;
-        match (result, self.observed) {
-            (Err(Failure::Limit | Failure::Timeout), Some((status, body_bytes))) => {
-                Err(Failure::Progress { status, body_bytes })
-            }
-            (other, _) => other,
+    pub(super) fn observe(&mut self, status: u16, body_bytes: u64, now: quinn::ConnectionStats) {
+        self.status = status;
+        self.current_bytes = body_bytes.min(self.capacity());
+        self.sample(now);
+        if (200..400).contains(&status) && status != 304 {
+            self.progress
+                .observe(self.datagrams, self.app_bytes.load(Relaxed));
         }
+    }
+
+    pub(super) fn complete(&mut self, reply: Reply) -> bool {
+        self.first.get_or_insert(reply);
+        self.completed += 1;
+        self.completed_bytes += reply.body_bytes;
+        self.current_bytes = 0;
+        self.status = 0;
+        reply.status < 400
+            && self.requests < MAX_REQUESTS
+            && self.capacity() > 0
+            && self.progress.repeat(self.datagrams)
+    }
+
+    pub(super) fn finish(self, result: Result<Reply, Failure>) -> Report {
+        let passed = self.progress.passed && !matches!(result, Err(Failure::Protocol));
+        let result = match result {
+            Err(Failure::Limit | Failure::Timeout) if passed && self.current_bytes > 0 => {
+                Err(Failure::Progress {
+                    status: self.status,
+                    body_bytes: self.current_bytes,
+                })
+            }
+            other => other,
+        };
+        Report {
+            first: self.first,
+            requests: self.requests,
+            completed: self.completed,
+            datagrams: self.datagrams,
+            body_bytes: self.completed_bytes + self.current_bytes,
+            app_bytes: self.app_bytes.load(Relaxed),
+            budget_passed: passed,
+            result,
+        }
+    }
+}
+
+// R2oQuicBudgetDriver (e34cb8a, AGPL-3.0-only). Счётчик приложения общий
+// для всех клиентских потоков, поэтому на FIN заново прибавлять его нельзя.
+#[derive(Default)]
+struct Progress {
+    mark: Option<u64>,
+    asked_at: Option<u64>,
+    passed: bool,
+}
+
+impl Progress {
+    fn observe(&mut self, packets: u64, app_bytes: u64) {
+        if packets >= PROGRESS_THRESHOLD {
+            let mark = *self.mark.get_or_insert(app_bytes);
+            self.passed |= app_bytes > mark;
+        }
+    }
+    fn repeat(&mut self, packets: u64) -> bool {
+        !self.passed
+            && self
+                .asked_at
+                .replace(packets)
+                .is_none_or(|last| packets > last)
     }
 }
 
@@ -135,7 +220,6 @@ fn segments(len: usize, stride: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Failure, Reply};
     use super::*;
 
     #[tokio::test]
@@ -154,48 +238,42 @@ mod tests {
     }
 
     #[test]
-    fn threshold_is_a_baseline_and_both_rx_and_data_must_advance() {
-        for (rx, tx, bytes) in [(25, 25, 100), (25, 26, 101), (26, 25, 100)] {
-            let mut progress = Progress::default();
-            progress.observe(200, 20, 24, 25);
-            progress.observe(200, 100, 25, 25);
-            progress.observe(200, bytes, rx, tx);
-            assert_eq!(
-                progress.finish(Err(Failure::Timeout)),
-                Err(Failure::Timeout)
-            );
-        }
+    fn threshold_marks_total_stream_bytes_and_requires_later_growth() {
+        let mut progress = Progress::default();
+        progress.observe(49, 100);
+        progress.observe(50, 200);
+        progress.observe(55, 200);
+        assert!(progress.repeat(55));
+        progress.observe(57, 201);
+        assert!(progress.passed);
+        assert!(!progress.repeat(57));
     }
 
     #[test]
-    fn confirmed_growth_is_distinct_from_fin_and_framing_errors() {
-        for status in [200, 299, 302, 304, 399, 400, 503] {
-            let growth = || {
-                let mut progress = Progress::default();
-                progress.observe(status, 100, 26, 24);
-                progress.observe(status, 101, 27, 24);
-                progress
-            };
-            let full = Ok(Reply {
-                status,
-                body_bytes: 101,
-            });
-            assert_eq!(growth().finish(full), full);
-            assert_eq!(
-                growth().finish(Err(Failure::Protocol)),
-                Err(Failure::Protocol)
-            );
-            for reason in [Failure::Limit, Failure::Timeout] {
-                let expected = if status < 400 && status != 304 {
-                    Failure::Progress {
-                        status,
-                        body_bytes: 101,
-                    }
-                } else {
-                    reason
-                };
-                assert_eq!(growth().finish(Err(reason)), Err(expected));
-            }
-        }
+    fn r2o_budget_grew_and_complete_headers_pass() {
+        // Сценарии quic_budget_io_oracle_regression из R2O e34cb8a.
+        // Вместо тестовых порогов 6 и 2 здесь рабочий порог 50.
+        let mut grew = Progress::default();
+        grew.observe(50, 100);
+        grew.observe(50, 120);
+        assert!(grew.passed);
+
+        let mut headers = Progress::default();
+        headers.observe(0, 0);
+        assert!(headers.repeat(0));
+        headers.observe(50, 120);
+        assert!(headers.repeat(50));
+        headers.observe(50, 120 + 10);
+        assert!(headers.passed);
+        assert!(!headers.repeat(50));
+    }
+
+    #[test]
+    fn unchanged_datagram_count_stops_repeats() {
+        let mut progress = Progress::default();
+        assert!(progress.repeat(4));
+        assert!(progress.repeat(8));
+        assert!(!progress.repeat(8));
+        assert!(!progress.passed);
     }
 }

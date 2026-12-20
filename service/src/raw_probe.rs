@@ -209,7 +209,8 @@ pub fn handle(
     };
     // WATCH не ждёт движка. При захвате пакета проверяем, что регистрация
     // ещё действительна, и освобождаем движок до подготовки и отправки серии.
-    let permitted = !sniff && slot.target.interface == interface && {
+    let own_syn = out && tcp.flags & 0x17 == 2 && tcp.payload.is_empty();
+    let permitted = !sniff && !own_syn && slot.target.interface == interface && {
         let engine = engine.lock().unwrap();
         engine.probe_registered(local.port(), peer)
             && engine.network == slot.target.network
@@ -219,7 +220,7 @@ pub fn handle(
     if state.closed || state.local.is_some_and(|ip| ip != local.ip()) {
         return false;
     }
-    if sniff {
+    if sniff || own_syn {
         if slot.target.interface != interface {
             return false;
         }
@@ -232,6 +233,12 @@ pub fn handle(
             tcp.payload.is_empty(),
         );
         slot.changed.notify_one();
+        drop(state);
+        // Исходящий SYN теперь приходит через ACTIVE. Возвращаем пакет
+        // стека ровно один раз, не создавая раннюю клиентскую пробу.
+        if !sniff && tx.send(packet).is_err() {
+            slot.state.lock().unwrap().proof.failed = true;
+        }
         return true;
     }
     if !out || !state.connected {

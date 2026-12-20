@@ -221,6 +221,11 @@ impl Session {
                     .exclusions
                     .clone()
                     .ok_or_else(|| io::Error::other("Движок не вернул список исключений"))?,
+                geneva: engine::GenevaRules::parse(
+                    s.geneva
+                        .clone()
+                        .ok_or_else(|| io::Error::other("Движок не вернул правила Geneva"))?,
+                )?,
                 meta_enabled: s.meta_enabled,
                 telegram: s.telegram,
                 telegram_cf: s.telegram_cf,
@@ -243,6 +248,7 @@ impl Session {
                 if !matches!(
                     op,
                     Command::Exclusions(_)
+                        | Command::Geneva { .. }
                         | Command::TelegramWorkers(_)
                         | Command::TelegramRoutes(..)
                 ) {
@@ -293,6 +299,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         return Ok(snapshot.clone());
     }
     let mut c = disk.load()?;
+    let mut geneva_error = String::new();
     match op {
         Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op.clone()),
         Command::TelegramCf(enabled) => c.telegram_cf = enabled,
@@ -308,6 +315,14 @@ fn idle(op: Command) -> io::Result<Snapshot> {
             c.exclusions = c.exclusions.edited(edit)?;
             c.remove_excluded()?;
         }
+        Command::Geneva {
+            ref previous,
+            ref text,
+        } => {
+            if let Err(err) = c.set_geneva(previous, text.clone()) {
+                geneva_error = err.to_string();
+            }
+        }
         Command::Status
         | Command::Overview
         | Command::Monitor
@@ -316,7 +331,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         | Command::Stop => (),
         _ => return Err(io::Error::other("Сначала включите обработку.")),
     }
-    if !op.query() && !matches!(op, Command::Stop | Command::Disable) {
+    if geneva_error.is_empty() && !op.query() && !matches!(op, Command::Stop | Command::Disable) {
         persist(&c)?;
     }
     let after = stamp(&disk);
@@ -350,6 +365,8 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         .map(|key| (key, snapshot.clone()));
     if !brief {
         snapshot.exclusions = Some(c.exclusions);
+        snapshot.geneva = Some(c.geneva.text().to_owned());
+        snapshot.geneva_error = geneva_error;
         snapshot.experience = c.catalog.experience;
         snapshot.prior_plans = c.catalog.prior_plans;
         snapshot.domain_state = c.catalog.domain_state;

@@ -53,7 +53,7 @@ impl Control {
 struct Worker {
     check: Check,
     control: Arc<Control>,
-    handle: JoinHandle<CheckOutcome>,
+    handle: JoinHandle<network::CheckReport>,
     deadline: Instant,
 }
 #[derive(Default)]
@@ -72,7 +72,7 @@ impl Workers {
         engine: &Arc<Mutex<Engine>>,
         enabled: bool,
         now: Instant,
-        run: fn(&Mutex<Engine>, &Check, &Control) -> CheckOutcome,
+        run: fn(&Mutex<Engine>, &Check, &Control) -> network::CheckReport,
     ) {
         if !enabled && self.0.is_empty() {
             return;
@@ -88,13 +88,16 @@ impl Workers {
                 continue;
             }
             let w = self.0.swap_remove(i);
-            let result = w
+            let (result, series) = w
                 .handle
                 .join()
                 .ok()
                 .filter(|_| !w.control.stopped())
-                .unwrap_or(CheckOutcome::Unknown);
-            engine.lock().unwrap().complete_check(w.check, result);
+                .unwrap_or((CheckOutcome::Unknown, None));
+            engine
+                .lock()
+                .unwrap()
+                .complete_report(w.check, result, series);
         }
         if !enabled {
             return;

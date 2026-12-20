@@ -117,8 +117,10 @@ mod followup;
 mod http;
 mod volume;
 pub use followup::{
-    Check, CheckOutcome, CheckResources, CheckStatus, RawEvidence, public as public_endpoint,
+    Check, CheckOutcome, CheckResources, CheckStatus, QuicSeries, RawEvidence,
+    public as public_endpoint,
 };
+mod early;
 mod voice;
 struct Opening {
     reference_ttl: Option<u8>,
@@ -148,6 +150,7 @@ pub struct Engine {
     pub diagnostic_hosts: std::sync::Weak<Vec<String>>,
     flows: HashMap<Key, Flow>,
     syn: HashMap<Key, Opening>,
+    early: early::Plans,
     checks: followup::Followup,
     samples: volume::Samples,
     alerts: client_tls::Alerts,
@@ -204,6 +207,9 @@ impl Engine {
             .collect()
     }
     fn observe(&mut self, f: &Flow, at: Instant, stage: &str) {
+        if f.source == PlanSource::FirstSyn && stage != "protocol" {
+            self.early.finish(f, at, false, &mut self.stats);
+        }
         if f.id == self.latest_rtc && f.target.is_rtc() {
             self.stats.rtc_stage = match stage {
                 "protocol" => 2,
@@ -230,6 +236,7 @@ impl Engine {
         self.network = context;
         self.flows.clear();
         self.syn.clear();
+        self.early = Default::default();
         self.checks = Default::default();
         self.samples = Default::default();
         self.alerts = Default::default();
@@ -268,6 +275,11 @@ impl Engine {
         self.own.contains_key(&(port, peer))
     }
     fn reject(&mut self, f: &Flow, at: Instant) {
+        // Ручное правило не запускает автоматические пробы и не штрафует
+        // прежде подтверждённый автоматический план того же сайта.
+        if f.recipe == Recipe::Geneva {
+            return;
+        }
         if f.resource.is_some() && !f.superseded && f.generation == self.generation {
             self.samples.partial(f, at);
         }
@@ -381,6 +393,7 @@ impl Engine {
         self.own.retain(|_, t| at.duration_since(*t).as_secs() < 30);
         self.protector.tick(at);
         self.checks.tick(at);
+        self.early.prune(at, &mut self.stats);
         self.alerts.prune(at);
         self.syn
             .retain(|_, t| at.saturating_duration_since(t.start) < Duration::from_secs(30));
@@ -438,6 +451,10 @@ impl Engine {
             },
         );
         self.stats.protocol += 1;
+        let timely = f.source != PlanSource::FirstSyn
+            || self
+                .early
+                .finish(&f, at, evidence == Evidence::Protocol, &mut self.stats);
         match f.source {
             PlanSource::Group => self.stats.group_replies += 1,
             PlanSource::Saved => self.stats.own_replies += 1,
@@ -456,9 +473,14 @@ impl Engine {
         } else {
             self.stats.cold_ms = Some(ms)
         }
+        if f.recipe == Recipe::Geneva {
+            self.stats.geneva_replies += 1;
+            return;
+        }
         // Для цели без имени ServerHello не доказывает получение Finished.
         // Более новый отказ не отменяем поздним ответом соседнего сокета.
-        if f.address_only
+        if !timely
+            || f.address_only
             || self
                 .failed
                 .get(&f.target)
@@ -664,8 +686,23 @@ impl Engine {
             }
             k.client_cid = client_cid(data, out)?;
         }
+        // Если сокет закрыли до ClientHello, освобождаем место сразу.
+        // Запоздалое закрытие старого соединения не отменяет новый SYN.
+        if let Some(t) = &tcp
+            && t.flags & 5 != 0
+            && (out || t.flags & 0x10 != 0)
+            && self
+                .syn
+                .get(&k)
+                .is_some_and(|s| s.ack == if out { t.sequence } else { t.acknowledgment })
+        {
+            self.syn.remove(&k);
+            self.early.forget(&k);
+        }
         if !out {
-            if let Some(t) = tcp.as_ref().filter(|t| t.flags & 0x16 == 0x12) {
+            if let Some(t) = tcp.as_ref().filter(|t| t.flags & 0x17 == 0x12) {
+                self.early
+                    .reply(&k, t.acknowledgment, t.sequence, at, &mut self.stats);
                 if let Some(opening) = self.syn.get_mut(&k)
                     && !opening.connected
                     && opening.ack == t.acknowledgment
@@ -831,60 +868,17 @@ impl Engine {
                 return None;
             }
             if t.flags & 2 != 0 {
-                self.alerts.forget(&k);
-                if t.flags & 0x14 == 0 && self.syn.len() < MAX_FLOWS {
-                    let ack = t.sequence.wrapping_add(1);
-                    if self
-                        .syn
-                        .get(&k)
-                        .is_some_and(|s| s.ack == ack && !s.connected)
-                    {
-                        self.stats.retries += 1;
-                        return None;
-                    }
-                    // Ищем адрес заранее, пропуская SYN без задержки.
-                    // Используем подсказку только после полной сверки контекста клиента.
-                    let hint = self
-                        .config
-                        .catalog
-                        .rows
-                        .iter()
-                        .find(|row| {
-                            row.target.endpoint == peer
-                                && row.target.network == self.network
-                                && row.target.interface == interface
-                                && row.target.transport == 6
-                        })
-                        .and_then(|row| {
-                            let catalog = &self.config.catalog;
-                            if catalog.boxes.len() <= 1 {
-                                Some(row)
-                            } else {
-                                catalog.exact_binding(&row.target, now())
-                            }
-                        })
-                        .map(|row| (row.clone(), self.catalog_revision));
-                    self.syn.insert(
-                        k,
-                        Opening {
-                            reference_ttl: None,
-                            ack,
-                            start: at,
-                            connected: false,
-                            hint,
-                        },
-                    );
+                if t.flags & 0x17 != 2 || !data.is_empty() {
+                    return None;
                 }
-                // WATCH и ACTIVE читают разные очереди. Запоздалый SYN того же
-                // соединения не должен удалить уже полученный ClientHello.
-                if self
-                    .flows
-                    .get(&k)
-                    .is_some_and(|f| f.first_seq != t.sequence.wrapping_add(1))
-                {
-                    self.flows.remove(&k);
+                // Выпускаем исходный SYN сразу. ACTIVE последовательно читает
+                // SYN и ClientHello, поэтому подбор не задерживает рукопожатие.
+                if io.send(p).is_err() {
+                    self.stats.local_errors += 1;
+                } else {
+                    self.opening(k, t.sequence.wrapping_add(1), at);
                 }
-                return None;
+                return Some(true);
             }
             if t.flags & !0x18 != 0 || t.flags & 0x10 == 0 || data.is_empty() {
                 return None;
@@ -1036,6 +1030,7 @@ impl Engine {
             // ответ исключённого сайта предыдущему запросу по тому же ключу.
             self.flows.remove(&k);
             self.syn.remove(&k);
+            self.early.forget(&k);
             return None;
         }
         if target.transport == 17 || target.endpoint.port() == 443 {
@@ -1055,7 +1050,12 @@ impl Engine {
                 && old.quic == qid
                 && old.http.is_none()
         });
-        let choices = if address_only {
+        // Явное правило проверяем после исключений. На несовместимом
+        // пакете пропускаем оригинал, не подставляя автоматический рецепт.
+        let manual = input.have_sni && self.config.geneva.matches(&target);
+        let choices = if manual {
+            Some(vec![Recipe::Geneva])
+        } else if address_only {
             Some(vec![Recipe::Direct])
         } else {
             prior.as_ref().map(|old| vec![old.recipe])
@@ -1068,7 +1068,13 @@ impl Engine {
             .and_then(|s| s.reference_ttl);
         let catalog = &self.config.catalog;
         let opening = self.syn.remove(&k);
-        let fresh = !address_only && prior.is_none();
+        let mut first_syn = if opening.is_some() && prior.is_none() {
+            self.early
+                .take(&k, &target, input.seq, next, at, &mut self.stats)
+        } else {
+            None
+        };
+        let fresh = !manual && !address_only && prior.is_none();
         let bound = if !fresh {
             None
         } else if let Some(opening) = &opening
@@ -1121,6 +1127,7 @@ impl Engine {
         let step = self.failed.get(&target).map_or(0, |f| f.attempt);
         let mut saved = Vec::new();
         let mut probe = None;
+        let mut early_selected = false;
         let choices = choices.unwrap_or_else(|| {
             let mut list = candidates(&target, candidate, 0);
             let preferred = self.checks.preferred(&target, at);
@@ -1167,6 +1174,17 @@ impl Engine {
                     bound.map(|b| b.report.plan_id.as_str()),
                     tried,
                 );
+                // Временный план задаёт начальный порядок. Накопленные
+                // измерения, сохранённые планы и именные подсказки важнее.
+                if candidate.is_none()
+                    && saved.is_empty()
+                    && let Some(base) = &first_syn
+                    && tried & base.recipe.bit() == 0
+                    && let Some(i) = list.iter().position(|r| *r == base.recipe)
+                {
+                    list[..=i].rotate_right(1);
+                    early_selected = true;
+                }
                 catalog.rank(&target, timestamp, &mut list, tried, cached);
                 for entry in saved.iter().rev() {
                     if let Some(i) = list.iter().position(|r| *r == entry.plan.recipe) {
@@ -1191,10 +1209,20 @@ impl Engine {
             if recipe == Recipe::Direct {
                 break;
             }
-            if let Some(batch) = recipe.packets(p, &input, &target) {
+            let batch = if recipe == Recipe::Geneva {
+                let Some(batch) = self.config.geneva.packets(&target, p, &input) else {
+                    self.stats.geneva_skipped += 1;
+                    return None;
+                };
+                Some(batch)
+            } else {
+                recipe.packets(p, &input, &target)
+            };
+            if let Some(batch) = batch {
                 for frame in &batch {
                     if io.send(frame).is_err() {
                         self.stats.local_errors += 1;
+                        self.stats.geneva_skipped += u64::from(recipe == Recipe::Geneva);
                         return None;
                     }
                 }
@@ -1219,7 +1247,10 @@ impl Engine {
         if chosen.is_synthesized() {
             self.stats.synthesized += 1;
         }
-        let (source, picked) = if probe == Some(chosen) {
+        let (source, picked) = if chosen == Recipe::Geneva {
+            self.stats.geneva_applied += 1;
+            (PlanSource::Geneva, None)
+        } else if probe == Some(chosen) {
             (
                 if chosen == Recipe::Direct {
                     PlanSource::DirectCheck
@@ -1259,6 +1290,8 @@ impl Engine {
                     plan_id: entry.plan.id.clone(),
                 }),
             )
+        } else if early_selected && first_syn.as_ref().is_some_and(|p| p.recipe == chosen) {
+            (PlanSource::FirstSyn, None)
         } else if chosen.is_synthesized() {
             (PlanSource::Synthesized, None)
         } else {
@@ -1266,6 +1299,11 @@ impl Engine {
         };
         let warm = source == PlanSource::Exact;
         self.next_id = self.next_id.wrapping_add(1);
+        if source == PlanSource::FirstSyn
+            && let Some(plan) = first_syn.take()
+        {
+            self.early.applied(k, plan, self.next_id, &mut self.stats);
+        }
         if target.is_rtc() {
             self.latest_rtc = self.next_id;
             self.stats.rtc_port = Some(target.endpoint.port());

@@ -73,6 +73,7 @@ pub(super) fn model_labels(recipe: Recipe) -> (&'static str, &'static str) {
             ("измеренный разрез", "разрез · порядок")
         }
         Recipe::Synthesized(_) => ("синтез TLS", "границы сегментов · порядок"),
+        Recipe::Geneva => ("Geneva", "правило для домена"),
         Recipe::QuicSplit => ("QUIC", "QUIC split"),
         Recipe::VoiceBinding => ("голос", ""),
         Recipe::Direct => ("прямое соединение", ""),

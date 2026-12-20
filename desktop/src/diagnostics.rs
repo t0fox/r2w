@@ -1,6 +1,7 @@
 //! Ограниченный отчёт панели, как в r2o-controller/src/diagnostics/report.rs.
 //! IPC и файл остаются разными границами доверия. В отчёт не попадают
-//! имена, сетевые интерфейсы, адреса, настройки Worker и свободный текст.
+//! имена, сетевые интерфейсы, адреса, настройки Worker, правила Geneva
+//! и свободный текст.
 use crate::resources::Point;
 use engine::{Observation, Snapshot, Target};
 use serde::Serialize;

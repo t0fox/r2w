@@ -3918,7 +3918,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "r2o-core"
 version = "0.1.0"
-source = "git+https://github.com/t0fox/r2o?rev=af00613a41c21dc8fcad30deb5d4d78cc0955945#af00613a41c21dc8fcad30deb5d4d78cc0955945"
+source = "git+https://github.com/t0fox/r2o?rev=e34cb8a76cf6de5705290c1a672f4310aa3f286e#e34cb8a76cf6de5705290c1a672f4310aa3f286e"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5044,7 +5044,7 @@ checksum = "f18aa187839b2bdb1ad2fa35ead8c4c2976b64e4363c386d45ac0f7ee85c9233"
 [[package]]
 name = "tg-ws-proxy-rs"
 version = "2.8.2"
-source = "git+https://github.com/t0fox/r2o?rev=af00613a41c21dc8fcad30deb5d4d78cc0955945#af00613a41c21dc8fcad30deb5d4d78cc0955945"
+source = "git+https://github.com/t0fox/r2o?rev=e34cb8a76cf6de5705290c1a672f4310aa3f286e#e34cb8a76cf6de5705290c1a672f4310aa3f286e"
 dependencies = [
  "aes",
  "async-http-proxy",

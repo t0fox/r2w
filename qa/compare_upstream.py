@@ -149,6 +149,11 @@ for const, path in (("FLOW", "engine/src/path/client_tls.rs"), ("STRIKE", "engin
     for suffix in ("CAPACITY", "TTL"):
         check(path, fragment(client, f"const {const}_{suffix}:", ";") + ";")
 
+controller = "crates/r2o-controller/src/main.rs"
+for key, local in (("R2O_SYN_PROBE_SLOTS", "LIMIT"), ("R2O_SYN_PROBE_TTL", "TTL")):
+    bound = fragment(controller, "const " + key + ":", ";")
+    check("engine/src/path/early.rs", bound.replace(key, local).replace("std::time::", "") + ";")
+
 outcomes = "crates/r2o-controller/src/discovery/outcomes.rs"
 check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struct Outcomes {"))
 check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))
