@@ -210,6 +210,42 @@ impl Session {
     fn request(&mut self, op: Command) -> io::Result<Snapshot> {
         let mut s = request_session(self.pid, op.clone())?;
         self.stop_acknowledged |= op == Command::Stop;
+        // Only the experimental portable panel writes this local, numeric snapshot.
+        // Never export a Snapshot, catalog, host, user setting or packet.
+        if std::env::var_os("R2W_FIELD_METRICS").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && s.enabled
+            && let Ok(dir) = data()
+        {
+            let v = &s.stats;
+            let fields = [
+                v.packets,
+                v.applied,
+                v.ack,
+                v.connected,
+                v.protocol,
+                v.application,
+                v.timeouts,
+                v.local_errors,
+                v.syn_started,
+                v.syn_verified,
+                v.tls_alerts,
+                v.h3_started,
+                v.h3_completed,
+                v.h3_timeout,
+                v.voice_requests,
+                v.voice_replies,
+                v.voice_timeouts,
+                v.voice_in,
+                v.voice_out,
+                v.voice_stage as u64,
+            ];
+            if let Ok(bytes) = serde_json::to_vec(&fields) {
+                let tmp = dir.join("field.tmp");
+                if fs::write(&tmp, bytes).is_ok() {
+                    let _ = fs::rename(tmp, dir.join("field.json"));
+                }
+            }
+        }
         self.rt.forget_bootstrap();
         if s.version != VERSION {
             return Err(io::Error::other("Версия движка отличается от версии R2W."));

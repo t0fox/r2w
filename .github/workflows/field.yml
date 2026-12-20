@@ -1,0 +1,83 @@
+name: R2W field test
+on:
+  push:
+    branches: ['experimental/friend-network']
+    paths: ['desktop/**','engine/**','service/**','Cargo.*','packaging/**','.github/workflows/field.yml']
+permissions:
+  contents: read
+concurrency:
+  group: friend-network-ci
+  cancel-in-progress: true
+jobs:
+  portable:
+    if: github.repository == 't0fox/r2w' && github.ref == 'refs/heads/experimental/friend-network'
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      PYTHONUTF8: '1'
+      R2W_FEED: https://t0fox.github.io/r2w/latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: field-v1
+      - run: python -B scripts/release_notes.py check
+      - run: python -B packaging/version.py "$env:GITHUB_RUN_NUMBER"
+      - run: cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-engine -p r2w-desktop
+      - run: ./packaging/build.ps1
+      - run: python -X utf8 qa/verify_portable.py
+      - run: |
+          $env:PATH = "$PWD\build;$env:PATH"
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p r2w-service
+      - run: ./tests/portable.ps1
+        env:
+          R2W_FIELD_METRICS: '1'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r2w-field-x64
+          path: build/portable/R2W.exe
+          if-no-files-found: error
+          retention-days: 7
+  stage:
+    needs: portable
+    if: github.repository == 't0fox/r2w' && github.ref == 'refs/heads/experimental/friend-network'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: r2w-field-x64
+          path: out
+      - name: Stage a tested binary on the isolated distribution branch
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test -f R2W.exe && test ! -L R2W.exe
+          test "$(stat -c %s R2W.exe)" -lt 41943040
+          git init -q -b field
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add origin https://github.com/t0fox/r2w.git
+          gh auth setup-git
+          ref=refs/heads/experimental/friend-builds
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --depth=1 origin "$ref"
+            git reset --soft FETCH_HEAD
+          fi
+          sha256sum R2W.exe > SHA256SUMS
+          echo "$GITHUB_SHA" > source.txt
+          git add -- R2W.exe SHA256SUMS source.txt
+          git commit -qm "R2W field candidate $GITHUB_SHA"
+          git push origin HEAD:"$ref"
+          printf 'Candidate %s %s\n' "$(git rev-parse HEAD)" "$(cut -d' ' -f1 SHA256SUMS)" | tee -a "$GITHUB_STEP_SUMMARY"
