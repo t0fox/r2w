@@ -1,0 +1,17 @@
+[workspace]
+[package]
+name = "r2w-field"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.3"
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version = "0.61", features=["Win32_Networking_WinHttp","Win32_System_Threading","Win32_System_Diagnostics_ToolHelp","Win32_Foundation","Win32_Security","Win32_UI_WindowsAndMessaging","Win32_System_JobObjects","Win32_System_Console","Win32_System_SystemInformation"]}
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

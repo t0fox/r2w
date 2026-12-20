@@ -1,0 +1,32 @@
+name: Field client checks
+on:
+  push:
+    branches: ['experimental/friend-network']
+    paths: ['field/**','.github/workflows/field-client.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 't0fox/r2w'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test Windows process ownership, loopback browser, and upload rejection without any private credential
+        working-directory: field
+        shell: pwsh
+        run: |
+          $env:FIELD_WRITE_KEY='CI-NOT-A-CREDENTIAL'
+          $env:R2W_BASE="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          if ((Get-Item $env:R2W_BASE).Length -lt 1048576) {
+            $env:R2W_BASE="$env:SystemRoot\System32\shell32.dll"
+          }
+          $env:R2W_BASE_HASH=(Get-FileHash $env:R2W_BASE).Hash.ToLowerInvariant()
+          cargo test --release --locked -- --nocapture
+          if ($LASTEXITCODE) {throw 'Client tests failed'}
+          cargo build --release --locked
+          if ($LASTEXITCODE) {throw 'Build failed'}
+          ./target/release/r2w-field.exe --self-test
+          if ($LASTEXITCODE) {throw 'Self-test failed'}

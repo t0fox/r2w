@@ -1,0 +1,38 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>R2W · Проверка видео и Discord</title>
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>body{background:#101820;color:#f6fafc;font:17px/1.5 system-ui;max-width:740px;margin:4vh auto;padding:16px}h1{font-size:26px}b{color:#69dbc4}iframe,#player{background:#192837;width:100%;aspect-ratio:16/9;height:auto;border:none}small{color:#afc4ce}#v{margin-top:16px}</style>
+<b>R2W / ПРОВЕРКА СЕТИ</b><h1>Проверяем воспроизведение</h1>
+<div id="player"></div><div id="v">YouTube · запуск проигрывателя…</div>
+<p id="d">Discord · подключение к шлюзу…</p>
+<small>Окно закроется автоматически. Если ролик не запустился, нажмите ▶. Вход в аккаунт не нужен.</small>
+<script>
+let gateway=0,wsTime=0,ready=0,err=0,first=0,progress=0,stalls=0,buffered=0,playing=false,previous=0;
+const clock=()=>Math.round(performance.now());
+const report=()=>fetch('/__TOKEN__/'+[gateway,wsTime,ready,err,first,progress,stalls,buffered].join('/'),{method:'POST',cache:'no-store'}).catch(()=>{});
+const d=document.querySelector('#d'),v=document.querySelector('#v');
+try{
+ const s=new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json');
+ s.onopen=()=>{gateway=1;report()};
+ s.onmessage=e=>{if(JSON.parse(e.data).op===10){gateway=2;wsTime=clock();d.textContent='Discord · получен ответ Gateway Hello за '+wsTime+' мс';s.close();report()}};
+ s.onclose=()=>{if(gateway!==2){gateway=3;d.textContent='Discord · шлюз не ответил';report()}};
+ setTimeout(()=>{if(gateway!==2)s.close()},15000);
+}catch{gateway=3}
+function onYouTubeIframeAPIReady(){
+ ready=1;
+ new YT.Player('player',{videoId:'aqz-KE-bpKQ',playerVars:{autoplay:1,mute:1,playsinline:1,origin:location.origin},
+ events:{onReady:e=>{ready=2;e.target.mute();e.target.playVideo();
+ setInterval(()=>{let p=e.target,t=p.getCurrentTime(),state=p.getPlayerState();
+ if(state===1&&p.getDuration()>500&&t>0){
+ if(!first)first=clock();
+ if(playing&&t>previous&&t-previous<1.6)progress+=Math.round((t-previous)*1000);
+ buffered=Math.max(buffered,Math.round(p.getVideoLoadedFraction()*1000)||0);
+ v.textContent='YouTube · воспроизведено '+(progress/1000).toFixed(1)+' с';
+ playing=true;
+ }else{if(playing&&state===3)stalls++;playing=false}
+ previous=t;
+ },500)},
+ onError:e=>{err=Number(e.data)||1;v.textContent='YouTube · ошибка плеера '+err;report()}
+ }})
+}
+setInterval(report,1000);report();
+</script><script src="https://www.youtube.com/iframe_api"></script></html>
