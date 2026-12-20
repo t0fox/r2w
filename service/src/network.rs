@@ -4,9 +4,9 @@ use engine::{CheckOutcome, Engine, Routing};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpStream},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
 
@@ -128,45 +128,60 @@ impl Adapters {
         Ok(Network::from_parts(names, local))
     }
 }
-// Для кнопки используем только недавно подтверждённый QUIC и каталог этой сети.
-pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
-    let h3 = engine
+// Для кнопки выбираем по одной уже наблюдавшейся цели на протокол.
+// Если DNS больше не подтверждает IP, до открытия сокета можно выбрать
+// следующую пару из снимка. Системный DNS и маршруты Windows не меняем.
+fn manual_target(engine: &Mutex<Engine>, transport: u8, epoch: u64) -> io::Result<engine::Target> {
+    let targets = engine
         .lock()
         .unwrap()
-        .request_http3(std::time::Instant::now());
-    match (probe_tcp(&engine), h3) {
-        (Ok(s), true) => Ok(format!("{s} · HTTP/3 · см. результаты в «Системе»")),
-        (Err(e), true) => Ok(format!("HTTP/3 · см. результаты в «Системе» · TLS · {e}")),
-        (tls, false) => tls,
+        .manual_targets(transport, Instant::now());
+    if targets.is_empty() {
+        return Err(io::Error::other("Нет недавних подключений"));
     }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let stop = crate::checks::Control::default();
+    for t in targets {
+        if engine.lock().unwrap().network_epoch() != epoch {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if same_path(&t).is_ok()
+            && resolve::matches_until(&t.host, t.endpoint.ip(), &stop, deadline).unwrap_or(false)
+        {
+            return Ok(t);
+        }
+    }
+    Err(io::Error::other("Нет совпадения DNS и маршрута"))
 }
 
-fn probe_tcp(engine: &Mutex<Engine>) -> io::Result<String> {
-    let t = {
-        let e = engine.lock().unwrap();
-        e.config
-            .catalog
-            .rows
-            .iter()
-            .find(|b| {
-                b.target.transport == 6
-                    && b.target.endpoint.port() == 443
-                    && b.target.network == e.network
-                    && !b.target.prefix
-                    && b.target.interface != 0
-                    && engine::public_endpoint(b.target.endpoint.ip())
-                    && engine::Exclusions::valid_domain(&b.target.host)
-                    && !e.config.exclusions.matches(&b.target)
-            })
-            .map(|b| b.target.clone())
-            .ok_or_else(|| io::Error::other("Сначала откройте HTTPS-сайт"))?
+pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
+    let epoch = engine.lock().unwrap().network_epoch();
+    let h3 = match manual_target(&engine, 17, epoch) {
+        Ok(t) => {
+            let mut e = engine.lock().unwrap();
+            if e.network_epoch() == epoch && e.request_http3(&t, Instant::now()) {
+                "см. «Система»".to_owned()
+            } else {
+                "отменено".to_owned()
+            }
+        }
+        Err(e) => e.to_string(),
     };
+    let tls = probe_tcp(&engine, epoch).unwrap_or_else(|e| format!("TLS · {e}"));
+    Ok(format!("{tls} · HTTP/3 · {h3}"))
+}
+
+fn probe_tcp(engine: &Mutex<Engine>, epoch: u64) -> io::Result<String> {
+    let t = manual_target(engine, 6, epoch)?;
     let mut attempted = false;
     let mut proof = None;
     let mut stream = session(
         engine,
         &t,
-        None,
+        Session::Manual(epoch),
         &mut attempted,
         &mut proof,
         TcpStream::from,
@@ -174,13 +189,18 @@ fn probe_tcp(engine: &Mutex<Engine>) -> io::Result<String> {
     // Пользователь мог изменить правила или сеть, пока шло рукопожатие.
     {
         let state = engine.lock().unwrap();
-        if state.network != t.network || state.config.exclusions.matches(&t) {
+        if state.network_epoch() != epoch
+            || state.network != t.network
+            || state.config.exclusions.matches(&t)
+        {
             return Err(io::ErrorKind::Interrupted.into());
         }
     }
-    let status = head_status(&mut stream, &t.host)?;
     let proof = proof.ok_or(io::ErrorKind::InvalidData)?;
-    Ok(format!("{proof} · HTTP {status}"))
+    match head_status(&mut stream, &t.host) {
+        Ok(status) => Ok(format!("{proof} · HTTP {status}")),
+        Err(_) => Ok(format!("{proof} · нет HTTP-статуса")),
+    }
 }
 
 // Из r2o-telegram/src/meta_edge.rs. Строка статуса подтверждает только ответ
@@ -243,7 +263,7 @@ pub fn recheck(
     let _ = session(
         engine,
         &job.target,
-        Some((job, stop)),
+        Session::Check(job, stop),
         &mut attempted,
         &mut proof,
         |s| interruptible::Stream::new(s, stop, Duration::from_secs(3)),
@@ -293,8 +313,11 @@ fn h3_recheck(
     use crate::http3::{self, Failure};
     let t = &job.target;
     let current = || !stop.stopped() && engine.lock().unwrap().check_current(job);
-    if !current() || !resolve::matches(&t.host, t.endpoint.ip(), stop)? {
+    if !current() {
         return Ok(CheckOutcome::Unknown);
+    }
+    if !resolve::matches(&t.host, t.endpoint.ip(), stop).unwrap_or(false) {
+        return Ok(CheckOutcome::H3Dns);
     }
     same_path(t)?;
     let socket = std::net::UdpSocket::bind(any_address(t.endpoint))?;
@@ -318,7 +341,9 @@ fn h3_recheck(
                 Ok(r)=>CheckOutcome::Http3{status:r.status,body_bytes:r.body_bytes},
                 Err(Failure::Timeout)=>CheckOutcome::H3Timeout,
                 Err(Failure::Handshake|Failure::Protocol)=>CheckOutcome::H3Failed,
-                Err(Failure::Local|Failure::Limit)=>CheckOutcome::Unknown,
+                Err(Failure::Progress{status,body_bytes})=>CheckOutcome::H3Progress{status,body_bytes},
+                Err(Failure::Limit)=>CheckOutcome::H3Limit,
+                Err(Failure::Local)=>CheckOutcome::Unknown,
             }
         }
     });
@@ -333,10 +358,23 @@ fn h3_recheck(
     })
 }
 
+enum Session<'a> {
+    // manual_target уже сверил имя, адрес и интерфейс.
+    Manual(u64),
+    Check(&'a engine::Check, &'a crate::checks::Control),
+}
+impl Session<'_> {
+    fn current(&self, e: &Engine) -> bool {
+        match self {
+            Self::Manual(epoch) => e.network_epoch() == *epoch,
+            Self::Check(c, stop) => !stop.stopped() && e.check_current(c),
+        }
+    }
+}
 fn session<S: Read + Write>(
     engine: &Mutex<Engine>,
     t: &engine::Target,
-    job: Option<(&engine::Check, &crate::checks::Control)>,
+    job: Session<'_>,
     attempted: &mut bool,
     proof: &mut Option<crate::raw_probe::Proof>,
     wrap: impl FnOnce(socket2::Socket) -> S,
@@ -344,19 +382,14 @@ fn session<S: Read + Write>(
     use socket2::{Domain, Socket, Type};
     {
         let state = engine.lock().unwrap();
-        if state.config.exclusions.matches(t)
-            || job.is_some_and(|(job, stop)| stop.stopped() || !state.check_current(job))
-        {
+        if state.config.exclusions.matches(t) || !job.current(&state) {
             return Err(io::ErrorKind::Interrupted.into());
         }
     }
     let addr = t.endpoint;
-    let matched = if let Some((_, stop)) = job {
-        resolve::matches(&t.host, addr.ip(), stop)?
-    } else {
-        (t.host.as_str(), 443).to_socket_addrs()?.any(|a| a == addr)
-    };
-    if !matched {
+    if let Session::Check(_, stop) = job
+        && !resolve::matches(&t.host, addr.ip(), stop)?
+    {
         return Err(io::Error::other("DNS вернул другой адрес"));
     }
     // VPN или изменение маршрута могут переключить интерфейс при том же наборе
@@ -371,18 +404,19 @@ fn session<S: Read + Write>(
         if e.config.exclusions.matches(t) {
             return Err(io::Error::other("Адрес исключён из обработки"));
         }
-        if e.network != t.network
-            || job.is_some_and(|(job, stop)| stop.stopped() || !e.check_current(job))
-        {
+        if e.network != t.network || !job.current(&e) {
             return Err(io::Error::other("Сеть изменилась"));
         }
         e.exclude_probe(port, addr);
     }
     let deadline = Duration::from_secs(3);
     let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
-    let recipe = job.map_or(engine::Recipe::Direct, |(job, _)| job.recipe());
+    let recipe = match job {
+        Session::Manual(_) => engine::Recipe::Direct,
+        Session::Check(c, _) => c.recipe(),
+    };
     let trace = crate::raw_probe::Trace::start(port, t, recipe)?;
-    let connected = if let Some((_, stop)) = job {
+    let connected = if let Session::Check(_, stop) = job {
         interruptible::Stream::connect(s, &destination, stop, deadline)
     } else {
         s.set_read_timeout(Some(deadline))?;
@@ -402,9 +436,7 @@ fn session<S: Read + Write>(
             return Err(error);
         }
     };
-    if let Some((job, stop)) = job
-        && (stop.stopped() || !engine.lock().unwrap().check_current(job))
-    {
+    if !job.current(&engine.lock().unwrap()) {
         return Err(io::ErrorKind::Interrupted.into());
     }
     trace.connected(

@@ -27,12 +27,24 @@ def snapshot():
             "working_set": obj["memory"], "cpu": obj["cpu"]}
 
 
-def measure_probe():
+def measure_probe(last_round):
     # После матрицы Chrome проверяем тот же IPC, что использует кнопка панели.
     # Из снимка не публикуем каталог, адреса и журнал службы.
     def read(command):
         return json.loads(subprocess.check_output([str(SERVICE), command], timeout=10))
 
+    # Отдельный контроль системного TLS после фиксации всех результатов Chrome.
+    # Не используем перенаправления, данные сеанса или URL из ответов сервера.
+    control = None
+    for row in reversed(last_round):
+        if row.get("http") == 200 and not row.get("challenge", False):
+            result = subprocess.run(["curl.exe", "-q", "--http1.1", "--head", "--silent",
+                                     "--connect-timeout", "3", "--max-time", "5", "-o", "NUL",
+                                     "-w", "%{response_code}", URLS[row["domain"]]],
+                                    stdout=subprocess.PIPE, timeout=8)
+            control = {"domain": row["domain"], "curl": result.returncode,
+                       "http": result.stdout.decode("ascii").strip()}
+            break
     state = read("--probe")
     deadline = time.monotonic() + 16
     while state["probe"] == "Проверка…" or state["stats"]["pending_checks"]:
@@ -47,8 +59,10 @@ def measure_probe():
     assert counters["raw_verified"] <= min(counters[k] for k in
         ("raw_started", "raw_sent", "raw_syn_ack", "raw_ack", "raw_tls"))
     assert counters["h3_ok"] + counters["h3_http_error"] == counters["h3_completed"]
-    assert counters["h3_completed"] <= counters["h3_started"]
-    return dict(result=state["probe"], counters=counters, synthesized=stats["synthesized"])
+    assert counters["h3_unknown"] == sum(counters[k] for k in ("h3_dns", "h3_limit", "h3_local"))
+    assert sum(counters[k] for k in ("h3_completed", "h3_progress", "h3_unknown",
+                                    "h3_failed", "h3_timeout")) <= counters["h3_started"]
+    return dict(tcp_control=control, result=state["probe"], counters=counters, synthesized=stats["synthesized"])
 
 
 def check_playback(page, row):
@@ -248,6 +262,6 @@ if __name__ == "__main__":
                 OUT.write_text(json.dumps({**results, "partial": current}, indent=2), encoding="utf-8")
             results["rounds"].append(current)
             OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")
-    results["network_check"] = measure_probe()
+    results["network_check"] = measure_probe(results["rounds"][-1])
     print("Network check", results["network_check"], flush=True)
     OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")

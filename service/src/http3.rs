@@ -19,8 +19,8 @@ use std::{
 
 const TIME_LIMIT: Duration = Duration::from_secs(5);
 const HEADER_LIMIT: u64 = 65_536;
-const BODY_LIMIT: u64 = 65_536;
-const RANGE_END: u64 = 16_383;
+const BODY_LIMIT: u64 = 256 * 1024;
+const RANGE_END: u64 = BODY_LIMIT - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reply {
@@ -35,6 +35,7 @@ pub(crate) enum Failure {
     Protocol,
     Timeout,
     Limit,
+    Progress { status: u16, body_bytes: u64 },
 }
 
 pub(crate) async fn probe(
@@ -130,7 +131,8 @@ async fn exchange(
         .0
         .connect_with(client, target, host)
         .map_err(|_| Failure::Local)?;
-    tokio::select! {
+    let mut progress = budget::Progress::default();
+    let result = tokio::select! {
         biased;
         _ = udp.exhausted.notified() => Err(Failure::Limit),
         _ = tokio::time::sleep(limit) => Err(Failure::Timeout),
@@ -142,20 +144,26 @@ async fn exchange(
             if alpn.as_deref() != Some(b"h3") {
                 return Err(Failure::Handshake);
             }
-            get(conn, request).await
+            get(conn, request, &mut progress).await
         } => result,
-    }
+    };
+    progress.finish(result)
 }
 
-async fn get(conn: quinn::Connection, request: Request<()>) -> Result<Reply, Failure> {
+async fn get(
+    conn: quinn::Connection,
+    request: Request<()>,
+    progress: &mut budget::Progress,
+) -> Result<Reply, Failure> {
     let (mut driver, mut client) = h3::client::builder()
         .max_field_section_size(HEADER_LIMIT)
-        .build::<_, _, Bytes>(h3_quinn::Connection::new(conn))
+        .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
         .await
         .map_err(|_| Failure::Protocol)?;
 
     // Драйвер управляющих потоков живёт ровно столько же, сколько запрос.
     let response = async {
+        let before = conn.stats();
         let mut stream = client.send_request(request).await.map_err(stream_error)?;
         stream.finish().await.map_err(stream_error)?;
         let mut response = stream.recv_response().await.map_err(stream_error)?;
@@ -167,10 +175,26 @@ async fn get(conn: quinn::Connection, request: Request<()>) -> Result<Reply, Fai
         }
         let status = response.status().as_u16();
         let length = expected_length(&response)?;
-        let mut body_bytes = 0;
+        let mut body_bytes = 0_u64;
+        let mut observe = |bytes| {
+            let now = conn.stats();
+            progress.observe(
+                status,
+                bytes,
+                now.udp_rx.datagrams.saturating_sub(before.udp_rx.datagrams),
+                now.udp_tx.datagrams.saturating_sub(before.udp_tx.datagrams),
+            );
+        };
+        observe(0);
         while let Some(data) = stream.recv_data().await.map_err(stream_error)? {
             body_bytes += data.remaining() as u64;
-            if body_bytes > BODY_LIMIT {
+            if length.is_some_and(|n| body_bytes > n) {
+                return Err(Failure::Protocol);
+            }
+            observe(body_bytes.min(BODY_LIMIT));
+            if body_bytes > BODY_LIMIT
+                || (body_bytes == BODY_LIMIT && length.is_some_and(|n| n > BODY_LIMIT))
+            {
                 return Err(Failure::Limit);
             }
         }
@@ -215,7 +239,6 @@ fn expected_length(response: &http::Response<()>) -> Result<Option<u64>, Failure
         204 | 205 if length.unwrap_or_default() != 0 => Err(Failure::Protocol),
         304 => Err(Failure::Protocol),
         204 | 205 => Ok(Some(0)),
-        200..=599 if length.is_some_and(|size| size > BODY_LIMIT) => Err(Failure::Limit),
         206 => {
             // Запрошен один диапазон от нуля. Даже без Content-Length
             // последний байт Content-Range задаёт точный размер тела.

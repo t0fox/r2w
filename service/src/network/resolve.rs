@@ -14,6 +14,17 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn matches(host: &str, addr: IpAddr, stop: &Control) -> io::Result<bool> {
+    matches_until(host, addr, stop, Instant::now() + Duration::from_secs(3))
+}
+pub(super) fn matches_until(
+    host: &str,
+    addr: IpAddr,
+    stop: &Control,
+    until: Instant,
+) -> io::Result<bool> {
+    if Instant::now() >= until {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     if stop.stopped() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -54,7 +65,6 @@ pub(super) fn matches(host: &str, addr: IpAddr, stop: &Control) -> io::Result<bo
         );
         let mut aborted = None;
         if code == WSA_IO_PENDING {
-            let until = Instant::now() + Duration::from_secs(3);
             loop {
                 let state = WaitForSingleObject(event as _, 50);
                 if state == WAIT_OBJECT_0 {

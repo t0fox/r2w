@@ -33,6 +33,9 @@ pub struct RawEvidence {
 pub enum CheckOutcome {
     Raw(RawEvidence),
     Http3 { status: u16, body_bytes: u64 },
+    H3Progress { status: u16, body_bytes: u64 },
+    H3Dns,
+    H3Limit,
     H3Timeout,
     H3Failed,
     Unknown,
@@ -89,7 +92,7 @@ pub(super) struct Followup {
     // Прямое измерение и одна проба с синтезом стоят по одному запуску.
     recent: HashMap<(u8, SocketAddr, bool), Instant>,
     hints: HashMap<Target, (Recipe, Instant)>,
-    last_quic: Option<(Target, Instant)>,
+    last_quic: std::collections::VecDeque<(Target, Instant)>,
     running: Vec<Active>,
     gate: limit::Gate,
     expired: u64,
@@ -117,7 +120,9 @@ impl Followup {
     pub(super) fn confirmed(&mut self, t: &Target, at: Instant) {
         self.cancel(t);
         if t.transport == 17 && Self::eligible(t) {
-            self.last_quic = Some((t.clone(), at));
+            self.last_quic.retain(|(old, _)| old != t);
+            self.last_quic.push_front((t.clone(), at));
+            self.last_quic.truncate(8);
         }
     }
     pub(super) fn schedule(&mut self, f: &Flow, at: Instant) {
@@ -181,6 +186,8 @@ impl Followup {
         self.hints.remove(target);
     }
     fn prune(&mut self, at: Instant) {
+        self.last_quic
+            .retain(|(_, last)| at.saturating_duration_since(*last) < REFRESH);
         self.recent
             .retain(|_, t| at.saturating_duration_since(*t) < REFRESH);
         self.hints
@@ -268,19 +275,61 @@ impl Engine {
             }))
             .collect()
     }
-    /// Явная проверка недавнего QUIC-соединения использует тот же бюджет.
-    pub fn request_http3(&mut self, at: Instant) -> bool {
-        let Some((t, last)) = &self.checks.last_quic else {
-            return false;
+    /// Только ранее наблюдавшиеся пары. Замена IP по ответу DNS недопустима.
+    pub fn manual_targets(&self, transport: u8, at: Instant) -> Vec<Target> {
+        let eligible = |t: &Target| {
+            t.transport == transport
+                && t.network == self.network
+                && !self.config.exclusions.matches(t)
+                && Followup::eligible(t)
         };
-        if at.saturating_duration_since(*last) >= REFRESH
-            || self.failed.contains_key(t)
-            || self.config.exclusions.matches(t)
-            || t.network != self.network
-        {
+        if transport == 17 {
+            return self
+                .checks
+                .last_quic
+                .iter()
+                .filter(|(t, last)| {
+                    at.saturating_duration_since(*last) < REFRESH
+                        && eligible(t)
+                        && !self.failed.contains_key(t)
+                        && self
+                            .checks
+                            .recent
+                            .get(&(17, t.endpoint, true))
+                            .is_none_or(|started| at.saturating_duration_since(*started) >= REFRESH)
+                })
+                .map(|(t, _)| t.clone())
+                .collect();
+        }
+        let mut recent: Vec<&Binding> = Vec::with_capacity(9);
+        for b in &self.config.catalog.rows {
+            if b.target.transport != 6
+                || recent
+                    .last()
+                    .is_some_and(|last| recent.len() == 8 && last.at >= b.at)
+                || !eligible(&b.target)
+            {
+                continue;
+            }
+            if let Some(i) = recent.iter().position(|v| {
+                v.target.host == b.target.host && v.target.endpoint == b.target.endpoint
+            }) {
+                if recent[i].at >= b.at {
+                    continue;
+                }
+                recent.remove(i);
+            }
+            let pos = recent.partition_point(|v| v.at >= b.at);
+            recent.insert(pos, b);
+            recent.truncate(8);
+        }
+        recent.into_iter().map(|b| b.target.clone()).collect()
+    }
+    /// Повторная сверка после DNS. Сеть и каталог могли измениться.
+    pub fn request_http3(&mut self, target: &Target, at: Instant) -> bool {
+        if !self.manual_targets(17, at).contains(target) {
             return false;
         }
-        let target = t.clone();
         self.checks.enqueue(Check {
             target: target.clone(),
             generation: self.generation,
@@ -291,7 +340,7 @@ impl Engine {
         self.checks
             .queue
             .iter()
-            .any(|q| q.check.target == target && q.check.request == 0)
+            .any(|q| &q.check.target == target && q.check.request == 0)
     }
 
     fn check_plan(&self, c: &Check) -> Option<Recipe> {
@@ -458,7 +507,7 @@ impl Engine {
                         status: status @ 200..=599,
                         body_bytes,
                     },
-                ) if body_bytes <= 65536 && status != 304 => {
+                ) if body_bytes <= 256 * 1024 && status != 304 => {
                     s.h3_completed += 1;
                     s.h3_last_status = Some(status);
                     s.h3_bytes += body_bytes;
@@ -470,6 +519,19 @@ impl Engine {
                         None
                     }
                 }
+                (
+                    17,
+                    H3Progress {
+                        status: status @ 200..=399,
+                        body_bytes,
+                    },
+                ) if status != 304 && (1..=256 * 1024).contains(&body_bytes) => {
+                    s.h3_progress += 1;
+                    s.h3_progress_status = Some(status);
+                    s.h3_partial_bytes += body_bytes;
+                    // Данные продолжают поступать, но конец ответа не проверен.
+                    None
+                }
                 (17, H3Timeout) => {
                     s.h3_timeout += 1;
                     Some(false)
@@ -478,7 +540,12 @@ impl Engine {
                     s.h3_failed += 1;
                     Some(false)
                 }
-                (17, _) => {
+                (17, other) => {
+                    match other {
+                        H3Dns => s.h3_dns += 1,
+                        H3Limit => s.h3_limit += 1,
+                        _ => s.h3_local += 1,
+                    }
                     s.h3_unknown += 1;
                     None
                 }
@@ -556,10 +623,10 @@ mod tests {
         )
         .unwrap();
         t.prefix = true;
-        assert!(!e.request_http3(at));
+        assert!(!e.request_http3(&t, at));
         e.checks.confirmed(&t, at);
-        assert!(e.request_http3(at));
-        assert!(e.request_http3(at));
+        assert!(e.request_http3(&t, at));
+        assert!(e.request_http3(&t, at));
         let c = e.next_check(at).unwrap();
         assert_eq!(e.live_stats().pending_checks, 1);
         e.complete_check(
@@ -572,11 +639,111 @@ mod tests {
         assert_eq!(e.stats.h3_ok, 1);
         assert_eq!(e.checks.preferred(&t, at), None);
         assert!(e.config.catalog.rows.is_empty());
-        assert!(!e.request_http3(at + Duration::from_secs(1)));
-        assert!(!e.request_http3(at + REFRESH));
+        assert!(!e.request_http3(&t, at + Duration::from_secs(1)));
+        assert!(!e.request_http3(&t, at + REFRESH));
         e.checks.confirmed(&t, at + REFRESH);
-        assert!(e.request_http3(at + REFRESH));
+        assert!(e.request_http3(&t, at + REFRESH));
         e.reset("A".into());
-        assert!(!e.request_http3(at + REFRESH));
+        assert!(!e.request_http3(&t, at + REFRESH));
+    }
+    #[test]
+    fn manual_quic_preserves_matching_addresses_and_separates_progress_from_success() {
+        let at = Instant::now();
+        let mut e = Engine::default();
+        e.reset("A".into());
+        e.tick(at);
+        for i in 1..=12 {
+            let t = Target::new(
+                "A",
+                1,
+                SocketAddr::from(([93, 184, 216, i], 443)),
+                b"example.org",
+                SHAPE_QUIC,
+                0,
+            )
+            .unwrap();
+            e.checks.confirmed(&t, at);
+            e.checks.confirmed(&t, at);
+        }
+        let targets = e.manual_targets(17, at);
+        assert_eq!(targets.len(), 8);
+        assert_eq!(targets[0].endpoint.ip().to_string(), "93.184.216.12");
+        e.config.exclusions = Exclusions::parse("93.184.216.12".into()).unwrap();
+        assert!(!e.request_http3(&targets[0], at));
+        for (i, outcome) in [
+            CheckOutcome::H3Dns,
+            CheckOutcome::H3Limit,
+            CheckOutcome::Unknown,
+            CheckOutcome::H3Progress {
+                status: 200,
+                body_bytes: 180_000,
+            },
+            CheckOutcome::Http3 {
+                status: 206,
+                body_bytes: 200_000,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let time = at + Duration::from_secs(i as u64);
+            let t = &targets[i + 1];
+            assert!(e.request_http3(t, time));
+            let c = e.next_check(time).unwrap();
+            assert_eq!(c.target, *t);
+            e.complete_check(c, outcome);
+            assert!(e.checks.preferred(t, time).is_none());
+        }
+        let s = e.live_stats();
+        assert_eq!(
+            (s.h3_dns, s.h3_limit, s.h3_local, s.h3_unknown),
+            (1, 1, 1, 3)
+        );
+        assert_eq!(
+            (s.h3_progress_status, s.h3_progress, s.h3_partial_bytes),
+            (Some(200), 1, 180_000)
+        );
+        assert_eq!(
+            (s.h3_last_status, s.h3_completed, s.h3_bytes, s.h3_ok),
+            (Some(206), 1, 200_000, 1)
+        );
+        assert_eq!(s.probe_ok, 1);
+        assert!(e.config.catalog.rows.is_empty());
+    }
+    #[test]
+    fn manual_tls_uses_the_most_recent_eligible_pairs_only() {
+        let mut e = Engine::default();
+        e.reset("A".into());
+        for i in [3, 8, 2, 7, 5, 9, 10, 6, 1, 4, 11, 12] {
+            let target = Target::new(
+                "A",
+                1,
+                SocketAddr::from(([93, 184, 216, i], 443)),
+                b"example.org",
+                SHAPE_MODERN,
+                1,
+            )
+            .unwrap();
+            let b = Binding {
+                target,
+                at: u64::from(i),
+                ms: 1,
+                report: Default::default(),
+                recipe: Recipe::Direct,
+                evidence: Evidence::Protocol,
+            };
+            e.config.catalog.rows.extend([b.clone(), b]);
+        }
+        e.config.exclusions = Exclusions::parse("93.184.216.12".into()).unwrap();
+        let candidates = e.manual_targets(6, Instant::now());
+        assert_eq!(candidates.len(), 8);
+        for (index, t) in candidates.iter().enumerate() {
+            assert_eq!(
+                t.endpoint,
+                SocketAddr::from(([93, 184, 216, 11 - index as u8], 443))
+            );
+        }
+        e.reset("B".into());
+        assert!(e.manual_targets(6, Instant::now()).is_empty());
     }
 }

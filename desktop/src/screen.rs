@@ -107,7 +107,7 @@ pub fn unit(v: Option<f64>, cpu: bool) -> String {
         },
     )
 }
-fn traffic(n: u64) -> String {
+pub(super) fn traffic(n: u64) -> String {
     if n < 1024 {
         format!("{n} Б")
     } else if n < 1048576 {
@@ -1495,16 +1495,43 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
             ] {
                 rows.push(row(title, format!("{first}  /  {second}"), "", 1));
             }
-            rows.push(row("Неопределённый результат", m.h3_unknown, "", 1));
+            let status = |code: Option<u16>| code.map_or_else(|| "—".to_owned(), |v| v.to_string());
             rows.push(row(
-                "Последний код HTTP",
-                m.h3_last_status
-                    .map_or_else(|| "—".into(), |code| code.to_string()),
+                "Код последнего полного ответа",
+                status(m.h3_last_status),
                 format!(
                     "Суммарный объём тел полных ответов · {}",
                     traffic(m.h3_bytes)
                 ),
+                if m.h3_last_status.is_some_and(|v| v >= 400) {
+                    2
+                } else {
+                    1
+                },
+            ));
+            rows.push(row(
+                "Неполные ответы с прогрессом",
+                m.h3_progress,
+                "После 50 датаграмм данные продолжили поступать. Тело ответа получено частично.",
                 1,
+            ));
+            rows.push(row(
+                "Последний код при частичной передаче",
+                status(m.h3_progress_status),
+                format!(
+                    "Суммарный объём частично полученных тел · {}",
+                    traffic(m.h3_partial_bytes)
+                ),
+                1,
+            ));
+            rows.push(row(
+                "Неопределённый результат",
+                m.h3_unknown,
+                format!(
+                    "В том числе DNS {} · лимит {} · локальные ошибки {}",
+                    m.h3_dns, m.h3_limit, m.h3_local
+                ),
+                if m.h3_unknown > 0 { 2 } else { 0 },
             ));
         }
         let video = crate::diagnostics::Video::from_snapshot(s);

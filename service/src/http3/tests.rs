@@ -54,7 +54,7 @@ async fn loopback(response: Response<()>, body: Bytes) -> Result<Reply, Failure>
         assert_eq!(req.method(), http::Method::GET);
         assert_eq!(req.uri(), "https://probe.example/");
         assert_eq!(req.headers().len(), 2);
-        assert_eq!(req.headers()[header::RANGE], "bytes=0-16383");
+        assert_eq!(req.headers()[header::RANGE], "bytes=0-262143");
         assert_eq!(req.headers()[header::ACCEPT_ENCODING], "identity");
         assert!(stream.recv_data().await.unwrap().is_none());
         let early = Response::builder().status(103).body(()).unwrap();
@@ -111,21 +111,56 @@ async fn reports_http_rejection_or_redirect_without_following_it() {
 }
 
 #[tokio::test]
-async fn partial_or_oversized_body_is_not_a_complete_exchange() {
-    for (length, expected) in [(3, Failure::Protocol), (BODY_LIMIT + 1, Failure::Limit)] {
+async fn short_body_cannot_confirm_an_advertised_large_response() {
+    for length in [3, BODY_LIMIT + 1] {
         let response = Response::builder()
             .header(header::CONTENT_LENGTH, length)
             .body(())
             .unwrap();
         assert_eq!(
             loopback(response, Bytes::from_static(b"hi")).await,
-            Err(expected)
+            Err(Failure::Protocol)
         );
     }
+}
+
+#[tokio::test]
+async fn complete_large_response_keeps_its_full_result_after_the_threshold() {
+    let len = 128 * 1024;
     assert_eq!(
-        loopback(Response::new(()), Bytes::from(vec![0; 128 * 1024])).await,
-        Err(Failure::Limit)
+        loopback(Response::new(()), Bytes::from(vec![0; len])).await,
+        Ok(Reply {
+            status: 200,
+            body_bytes: len as u64
+        })
     );
+}
+
+#[tokio::test]
+async fn body_limit_only_preserves_confirmed_progress_for_eligible_statuses() {
+    let data = Bytes::from(vec![0; BODY_LIMIT as usize + 4096]);
+    for status in [200, 302, 403, 503] {
+        let response = Response::builder()
+            .status(status)
+            .header(header::CONTENT_LENGTH, data.len())
+            .body(())
+            .unwrap();
+        let result = loopback(response, data.clone()).await;
+        match (status, result) {
+            (
+                200 | 302,
+                Err(Failure::Progress {
+                    status: code,
+                    body_bytes,
+                }),
+            ) => {
+                assert_eq!(code, status);
+                assert!((1..=BODY_LIMIT).contains(&body_bytes));
+            }
+            (403 | 503, Err(Failure::Limit)) => (),
+            _ => panic!("unexpected outcome for {status}: {result:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -224,6 +259,10 @@ async fn verifies_206_against_the_requested_range_even_without_content_length() 
     };
     let data = Bytes::from_static(b"ok");
     assert_eq!(
+        expected_length(&range("bytes 0-262143/*")),
+        Ok(Some(BODY_LIMIT))
+    );
+    assert_eq!(
         loopback(range("bytes 0-1/2"), data.clone()).await,
         Ok(Reply {
             status: 206,
@@ -237,7 +276,7 @@ async fn verifies_206_against_the_requested_range_even_without_content_length() 
     for raw in [
         "bytes 1-2/3",
         "bytes 0-3/2",
-        "bytes 0-16384/*",
+        "bytes 0-262144/*",
         "bytes 0-1/four",
     ] {
         assert_eq!(expected_length(&range(raw)), Err(Failure::Protocol));

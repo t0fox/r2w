@@ -45,7 +45,7 @@ groups = [
     ("controller", "diagnostics diagnostics/* live now_ms sched_log", "Адаптер", "service/src/main.rs", "Локальные снимки состояния и журнал. Нет полной телеметрии роутера."),
     ("controller", "classify* detect_cli ask hello ech trigger", "Частично", "engine/src/path.rs", "Разбор реального клиентского обмена. Профили ECH и все вердикты контроллера не перенесены."),
     ("controller", "https_probe initial_https_recovery r2o_fallback r2o_tls response tls12 verify http_search", "Частично", "engine/src/path/followup.rs", "Отдельная проверка прямого TLS на наблюдавшейся цели и проверка HTTP. Без доказательства Finished и входа в аккаунт."),
-    ("controller", "r2o_quic_http3", "Адаптер", "service/src/http3.rs", "Самостоятельный GET на наблюдавшемся UDP/443, до 50 датаграмм и пяти секунд. Коды HTTP и ошибки транспорта учитываются отдельно."),
+    ("controller", "r2o_quic_http3", "Адаптер", "service/src/http3.rs", "Самостоятельный GET на наблюдавшемся UDP/443, рост DATA после 50 датаграмм, предел 320 датаграмм и 5 с. Полное тело, прогресс и ошибки учитываются отдельно."),
     ("controller", "quic_* r2o_quic_*", "Частично", "engine/src/path.rs", "Обработка Initial и сверка CID. Данные QUIC клиента остаются зашифрованными."),
     ("controller", "r2o_resource* r2o_rx_volume r2o_late_rx recv_ttl", "Пробел", "engine/src/path.rs", "Нет полной оценки выдачи ресурса, позднего ответа и объёма загрузки."),
     ("controller", "raw_*", "Адаптер", "service/src/raw_probe.rs", "Активная проверка собственного TLS через WinDivert и общую очередь. SYN и повторные передачи принадлежат стеку Windows."),

@@ -114,12 +114,19 @@ fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_ta
     m.raw_tls = 5;
     m.raw_verified = 4;
     m.synthesized = 27;
-    m.h3_started = 6;
+    m.h3_started = 13;
     m.h3_completed = 4;
     m.h3_ok = 3;
     m.h3_http_error = 1;
     m.h3_last_status = Some(403);
     m.h3_bytes = 32768;
+    m.h3_progress = 2;
+    m.h3_progress_status = Some(206);
+    m.h3_partial_bytes = 81000;
+    m.h3_unknown = 6;
+    m.h3_dns = 1;
+    m.h3_limit = 2;
+    m.h3_local = 3;
     let mut report = Report::capture(&Snapshot::default(), 0, false, &VecDeque::new(), None);
     let (tx, rx) = mpsc::channel();
     tx.send(s).unwrap();
@@ -144,6 +151,14 @@ fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_ta
     );
     assert_eq!((m.synthesized, m.h3_ok, m.h3_http_error), (27, 3, 1));
     assert_eq!((m.h3_last_status, m.h3_bytes), (Some(403), 32768));
+    assert_eq!(
+        (m.h3_progress, m.h3_progress_status, m.h3_partial_bytes),
+        (2, Some(206), 81000)
+    );
+    assert_eq!(
+        (m.h3_unknown, m.h3_dns, m.h3_limit, m.h3_local),
+        (6, 1, 2, 3)
+    );
     let queued = &decoded.path_checks[1];
     assert_eq!(queued.target.transport, 17);
     assert!(queued.target.host.is_empty() && queued.promoted);

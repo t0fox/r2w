@@ -214,14 +214,9 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             }
             if page == 7 {
                 let d = v.ui.global::<D>();
-                let value = |label: &str| {
-                    d.get_rows()
-                        .iter()
-                        .find(|row| row.label == label)
-                        .unwrap()
-                        .value
-                        .to_string()
-                };
+                let detail =
+                    |label: &str| d.get_rows().iter().find(|row| row.label == label).unwrap();
+                let value = |label: &str| detail(label).value.to_string();
                 let m = &data.stats;
                 assert_eq!(
                     value("Отправлено  /  получен ACK"),
@@ -235,11 +230,35 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                     value("Успешные 2xx–3xx  /  ошибки HTTP"),
                     format!("{}  /  {}", m.h3_ok, m.h3_http_error)
                 );
+                for (title, status, bytes) in [
+                    (
+                        "Код последнего полного ответа",
+                        m.h3_last_status,
+                        m.h3_bytes,
+                    ),
+                    (
+                        "Последний код при частичной передаче",
+                        m.h3_progress_status,
+                        m.h3_partial_bytes,
+                    ),
+                ] {
+                    let entry = detail(title);
+                    assert_eq!(
+                        entry.value.as_str(),
+                        status.map_or_else(|| "—".to_owned(), |v| v.to_string())
+                    );
+                    assert!(entry.note.ends_with(&screen::traffic(bytes)));
+                }
                 assert_eq!(
-                    value("Последний код HTTP"),
-                    m.h3_last_status
-                        .map_or_else(|| "—".to_owned(), |v| v.to_string())
+                    value("Неполные ответы с прогрессом"),
+                    m.h3_progress.to_string()
                 );
+                let unknown = detail("Неопределённый результат");
+                assert_eq!(unknown.value.as_str(), m.h3_unknown.to_string());
+                assert!(unknown.note.contains(&format!(
+                    "DNS {} · лимит {} · локальные ошибки {}",
+                    m.h3_dns, m.h3_limit, m.h3_local
+                )));
                 assert_eq!(
                     value("Применения синтезированных планов"),
                     m.synthesized.to_string()
@@ -250,6 +269,15 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 assert!(rows.iter().any(|r| r.id == "fold:system:http3"));
                 assert!(!rows.iter().any(|r| r.label == "Ответ TLS  /  проверено"));
                 v.action("fold:system:raw");
+                v.action("fold:system:http3");
+                let rows = v.ui.global::<D>().get_rows();
+                assert!(rows.iter().any(|r| r.label == "Ответ TLS  /  проверено"));
+                assert!(
+                    !rows
+                        .iter()
+                        .any(|r| r.label == "Неполные ответы с прогрессом")
+                );
+                v.action("fold:system:http3");
                 v.action("fold:system:discovery");
                 let rows = v.ui.global::<D>().get_rows();
                 assert!(rows.row_count() < before);
