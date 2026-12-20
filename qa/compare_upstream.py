@@ -187,7 +187,7 @@ check("engine/src/boxes.rs", fragment(discovery, "fn volume_bucket(", "impl Rank
       .replace("crate::catalog::Fingerprint", "Fingerprint"))
 
 subprocess.run([sys.executable, "-B", str(root / "qa/modules.py"), str(args.upstream), "--check"], check=True)
-subprocess.run([sys.executable, "-B", str(root / "qa/test_browser_results.py")], check=True)
+subprocess.run([sys.executable, "-B", str(root / "qa/test_browser_results.py"), "-v"], check=True)
 
 if args.against:
     head = git("rev-parse", "--verify", "--end-of-options",

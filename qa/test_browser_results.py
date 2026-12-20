@@ -1,7 +1,7 @@
 """Автономные проверки критериев Chrome и окна диагностики. Windows не нужна."""
 import unittest
 
-from browser_results import controls, evaluate, markdown, matrix, probe_counters, probe_report, probe_window
+from browser_results import cold_start, controls, evaluate, markdown, matrix, probe_counters, probe_report, probe_window
 
 
 PAGE = dict(domain="discord.com", http=200, text_length=230, internal_links=2, loaded_images=5,
@@ -19,6 +19,31 @@ def snapshot(pending=0, probe="", epoch="1", **changes):
 
 
 class BrowserResults(unittest.TestCase):
+    def test_one_reset_before_capture_and_no_retry_on_background_traffic(self):
+        calls = []
+        def read(cmd):
+            calls.append(cmd)
+            enabled = cmd == "--enable"
+            return dict(running=True, desired=enabled, enabled=enabled, error="",
+                        catalog=[] if cmd == "--clear" else [{}], boxes=[], experience=[])
+        self.assertEqual(cold_start(read)["catalog"], [])
+        self.assertEqual(calls, ["--disable", "--clear", "--enable"])
+
+    def test_uncleared_state_or_failed_command_stops_before_chrome(self):
+        for key in ["catalog", "boxes", "experience", "prior_plans", "domain_state",
+                    "error", "enabled", "desired", "running"]:
+            calls = []
+            def read(cmd):
+                calls.append(cmd)
+                data = dict(running=True, enabled=False, desired=False, error="",
+                            catalog=[], boxes=[], experience=[])
+                if cmd == "--clear":
+                    data[key] = False if key == "running" else True if key in ("enabled", "desired") else [1]
+                return data
+            with self.assertRaises(RuntimeError, msg=key):
+                cold_start(read)
+            self.assertEqual(calls, ["--disable", "--clear"])
+
     def test_two_of_three_and_controls_are_separate(self):
         challenge = dict(PAGE, challenge=True)
         report = matrix([[PAGE], [challenge], [PAGE]], ["discord.com"])

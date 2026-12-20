@@ -218,9 +218,7 @@ jobs:
           $root = "$env:ProgramFiles\R2W Desktop"
           $svc = "$root\app\r2w-service.exe"
           try {
-            & $svc --enable | Out-Null
-            & $svc --clear | Out-Null
-            python -X utf8 qa/windows_browser.py
+            python -X utf8 qa/windows_browser.py --cold-start
             if ($LASTEXITCODE) {throw 'browser measurement'}
             python -X utf8 qa/compare.py
             if ($LASTEXITCODE) {throw 'browser controls'}

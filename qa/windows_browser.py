@@ -1,4 +1,5 @@
 """Измерения публичных страниц в отдельных сеансах Chrome на одноразовой Windows с включённым R2W и пустым каталогом. Вход в учётные записи, прохождение проверок и отправка форм исключены."""
+import argparse
 import json
 import os
 import pathlib
@@ -7,7 +8,7 @@ import time
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright, Error
-from browser_results import advanced, matrix, probe_report, probe_window
+from browser_results import advanced, cold_start, matrix, probe_report, probe_window
 
 SERVICE = pathlib.Path(os.environ["ProgramFiles"]) / "R2W Desktop" / "app" / "r2w-service.exe"
 OUT = pathlib.Path("build/browser.json")
@@ -21,12 +22,20 @@ URLS = {
 }
 
 
-def snapshot():
-    obj = json.loads(subprocess.check_output([str(SERVICE), "--status"]))
-    if not obj["enabled"]:
-        raise RuntimeError("Enable R2W before measuring")
+def read_service(command):
+    return json.loads(subprocess.check_output([str(SERVICE), command], timeout=15))
+
+
+def summary(obj):
     return {"count": len(obj["catalog"]), "stats": obj["stats"],
             "working_set": obj["memory"], "cpu": obj["cpu"]}
+
+
+def snapshot():
+    obj = read_service("--status")
+    if not obj["enabled"]:
+        raise RuntimeError("Enable R2W before measuring")
+    return summary(obj)
 
 
 def measure_probe(last_round):
@@ -234,9 +243,18 @@ def measure(page, name, url):
 
 if __name__ == "__main__":
     OUT.parent.mkdir(exist_ok=True)
-    results = {"start": snapshot(), "rounds": []}
-    if results["start"]["count"] != 0:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cold-start", action="store_true",
+                        help="На одноразовой Windows CI отключить службу, очистить каталог и включить обработку")
+    args = parser.parse_args()
+    if args.cold_start and os.getenv("GITHUB_ACTIONS") != "true":
+        parser.error("--cold-start предназначен для одноразовой Windows CI")
+    start = summary(cold_start(read_service)) if args.cold_start else snapshot()
+    if start["count"] != 0:
         raise RuntimeError("Перед первым проходом Chrome каталог должен быть пуст")
+    results = {"start": start, "rounds": [], "before_browser": snapshot()}
+    print("После очистки", start["count"], "до запуска Chrome", results["before_browser"]["count"], flush=True)
+    OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")
     with sync_playwright() as pw:
         for index in range(3):
             current = []

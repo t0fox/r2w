@@ -2,6 +2,26 @@
 from collections import Counter
 
 
+def cold_start(read):
+    """На одноразовом стенде фиксируем очистку до возобновления перехвата."""
+    def command(name, enabled):
+        reply = read(name)
+        if (reply["running"] is not True or reply["enabled"] is not enabled
+                or reply["desired"] is not enabled or reply["error"]):
+            raise RuntimeError(f"Служба не подтвердила {name}")
+        return reply
+
+    command("--disable", False)
+    cleared = command("--clear", False)
+    if (cleared["catalog"] != [] or cleared["boxes"] != [] or cleared["experience"] != []
+            or cleared.get("prior_plans") or cleared.get("domain_state")):
+        raise RuntimeError("Каталог не пуст после единственной очистки")
+    # Фоновые соединения Windows могут попасть в каталог уже при включении.
+    # Их счётчик публикуем отдельно. Повторный сброс изменил бы эксперимент.
+    command("--enable", True)
+    return cleared
+
+
 def advanced(sample):
     return (isinstance(sample, dict) and 4 <= sample["progress_s"] <= 8
             and sample["decoded_frames"] > 30 and sample["height"] > 0)
