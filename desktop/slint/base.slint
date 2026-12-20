@@ -27,6 +27,7 @@ export struct Item {
     id: string, label: string, value: string, note: string, tone: int, depth: int,
     opened: bool, step: int, mark: int, toggle: bool, checked: bool, disabled: bool, header: bool,
 }
+export struct WavePixel {x: int, y: int, bronze: bool, at: float}
 export struct Metric { label: string, value: string, tone: int, id: string }
 export global D {
     in-out property <string> catalog-history-total;
@@ -64,6 +65,25 @@ export global D {
     in-out property <string> progress-label;
     in-out property <string> graph-stats;
     in-out property <[Item]> routes;
+    in-out property <[Item]> telegram-lanes;
+    in-out property <[Item]> telegram-dcs;
+    in-out property <[Metric]> telegram-client;
+    in-out property <string> telegram-ack;
+    in-out property <int> telegram-gates;
+    in-out property <string> telegram-caption;
+    in-out property <image> telegram-links;
+    in-out property <image> telegram-pattern;
+    in-out property <image> telegram-spot;
+    in-out property <float> telegram-drift;
+    in-out property <bool> telegram-hover;
+    in-out property <bool> telegram-paused;
+    in-out property <int> telegram-focus: -1;
+    in-out property <float> telegram-x: 50;
+    in-out property <float> telegram-y: 50;
+    in-out property <bool> telegram-compact;
+    in-out property <int> telegram-width: 960;
+    in-out property <int> telegram-height: 310;
+    in-out property <float> telegram-scale: 1;
     in-out property <[string]> titles;
     in-out property <int> choice;
     in-out property <int> choice-top;
@@ -152,9 +172,17 @@ export global D {
     in-out property <float> load;
     in-out property <bool> cpu-folded;
     in-out property <bool> ram-folded;
+    in-out property <bool> resources-mobile;
+    in-out property <bool> cpu-mobile-folded;
+    in-out property <bool> ram-mobile-folded: true;
+    out property <bool> active-cpu-folded: self.resources-mobile ? self.cpu-mobile-folded : self.cpu-folded;
+    out property <bool> active-ram-folded: self.resources-mobile ? self.ram-mobile-folded : self.ram-folded;
     in-out property <float> cpu-engine-load;
     in-out property <float> cpu-gui-load;
-    in-out property <float> ram-share;
+    in-out property <float> ram-share: -1;
+    in-out property <float> ram-engine-kib;
+    in-out property <float> ram-gui-kib;
+    in-out property <int> ram-hover;
     in-out property <int> slot-count;
     in-out property <float> capacity;
     in-out property <string> slots;
@@ -175,15 +203,21 @@ export global D {
     in-out property <[Metric]> counters;
     in-out property <[string]> filters;
     in-out property <[string]> badges;
-    in-out property <image> wave;
-    in-out property <image> wave-back;
-    in-out property <bool> wave-light;
+    pure callback wave-raster(float, float, float, float, float, bool) -> image;
+    callback wave-pointer(float, float, bool);
+    callback wave-fade(bool);
+    in-out property <bool> wave-paused;
+    in-out property <bool> wave-hover;
+    in-out property <[WavePixel]> wave-trail;
+    in-out property <float> wave-now;
     in-out property <float> swell;
     in-out property <float> drift;
     in-out property <int> brand-step;
-    in-out property <image> ring;
-    in-out property <image> chart;
-    in-out property <image> history;
+    in-out property <int> chart-serial;
+    in-out property <int> history-serial;
+    in-out property <string> chart-ceiling;
+    pure callback chart(int, int, bool, int) -> image;
+    pure callback history(int, int, bool, int) -> image;
     in-out property <image> globe;
     callback action(string);
     callback cursor(float, bool);

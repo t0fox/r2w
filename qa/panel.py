@@ -74,6 +74,16 @@ snapshot = dict(catalog_revision="fixture", network_epoch="1", process_times=Non
                              ])), dc_checks=checks, meta_enabled=True, protection=[])
 fixture = base / "snapshot.json"
 fixture.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+# Перемещения в окне Slint должны менять нужный участок кадра. Смена
+# расцветки логотипа пошла бы в зачёт при сравнении снимков целиком.
+charts = base / "charts"
+subprocess.run([exe, "--ui-test", charts, fixture, "charts"], cwd=base, timeout=45, check=True)
+changed = json.loads((charts / "changes.json").read_bytes())
+assert set(changed) == {"engine", "panel", "wave", "wave_hover", "globe", "globe_hover"}
+assert min(changed.values()) > 20, changed
+for part in ("overview", "cpu", "engine", "panel", "wave", "routes", "globe", "transport", "dc",
+             "overview-light", "history", "routes-small"):
+    assert (charts / (part + ".png")).stat().st_size > 5000
 runs = []
 for size in ("normal", "small", "large"):
     shots = base / size
@@ -375,6 +385,7 @@ coverage = {
 }
 
 result = dict(sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),coverage=coverage,frames=60,worker_frames=3,worker_invalid_frames=3,catalog_frames=30,catalog=details,navigation=navigation,large_box=large_filters,synthetic_layout_14_ids=dict(rechecking=25,result=layout),maximum=limit,filters=filtered,sizes=runs,bindings=len(catalog),history=len(history))
+result["chart_pixels"] = changed
 (root / "build/slint-test.json").write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
 print(base, result)
 if "--upstream" in sys.argv[2:]:

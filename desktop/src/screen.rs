@@ -7,7 +7,7 @@ use std::fmt::Display;
 use std::rc::Rc;
 mod boxes;
 mod families;
-mod telegram;
+pub(crate) mod telegram;
 pub use boxes::{boxes, filter_targets, inspector, toggle_covered};
 pub const TITLES: [&str; 10] = [
     "Обзор",
@@ -1105,6 +1105,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             rows.extend(routes.iter().cloned())
         }
         sync(d.get_routes(), routes, |m| d.set_routes(m));
+        telegram::diagram(d, s);
         let dc: Vec<_> = engine::TELEGRAM_DCS
             .into_iter()
             .map(|id| {
@@ -1145,6 +1146,10 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             })
             .collect();
 
+        if !d.get_diagram() {
+            rows.push(head("Дата-центры", "Сеансы и проверки"));
+            rows.extend(dc.iter().cloned());
+        }
         sync(d.get_dc(), dc, |m| d.set_dc(m));
         telegram::details(&mut rows, a, d.get_tg_details());
         if s.telegram_status.starts_with("SOCKS5 ·") {

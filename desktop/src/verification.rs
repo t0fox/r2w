@@ -1,6 +1,7 @@
 //! Изолированный проход по представлениям. Не открывает канал управления движком.
 use super::*;
 use slint::Model;
+mod charts;
 mod geneva;
 mod refresh;
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -25,11 +26,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         snapshot: snapshot.clone(),
         index: Some(index),
     });
+    if args.get(3).is_some_and(|s| s == "wave") {
+        return wave(v);
+    }
     if args.get(3).is_some_and(|s| s == "scroll") {
         return scroll(v, args.get(4).ok_or("Нет страницы")?.parse()?);
     }
     if args.get(3).is_some_and(|s| s == "refresh") {
         return refresh::run(v, rx, dir, snapshot);
+    }
+    if args.get(3).is_some_and(|s| s == "charts") {
+        return charts::run(v, &dir);
     }
     // Первый опрос запущен до перехода. После старого ответа нужен
     // ровно один текущий отчёт, даже если диагностику открывали дважды.
@@ -90,6 +97,30 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     slint::run_event_loop_until_quit()?;
     Ok(())
 }
+// Для замера CPU нужен активный статус карточки. Обработка сети при этом
+// не включается, а из действий окна разрешена только локальная пауза.
+fn wave(v: View) -> Result<(), Box<dyn std::error::Error>> {
+    v.ui.window().set_size(slint::LogicalSize::new(1180., 780.));
+    let d = v.ui.global::<D>();
+    d.set_motion(true);
+    d.on_action(|name| {
+        if name == "wave" {
+            with_view(|v| v.action("wave"));
+            move_timer();
+        }
+    });
+    v.ui.window().on_close_requested(|| {
+        quit();
+        slint::CloseRequestResponse::HideWindow
+    });
+    track_motion(&v.ui);
+    APP.with_borrow_mut(|app| app.view = Some(v));
+    move_timer();
+    slint::Timer::single_shot(Duration::from_secs(90), quit);
+    slint::run_event_loop_until_quit()?;
+    Ok(())
+}
+
 // Воспроизводим обновления графиков на тестовом снимке без запроса к службе.
 fn scroll(mut v: View, page: i32) -> Result<(), Box<dyn std::error::Error>> {
     if !matches!(page, 0 | 3 | 7) {
@@ -150,6 +181,9 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
         v.ui.global::<D>().set_light(light);
         for page in 0..10 {
             v.navigate(page);
+            if page == 3 {
+                charts::layout_routes(&mut v)?;
+            }
             let d = v.ui.global::<D>();
             if page == 0 {
                 checks += 1;
@@ -157,14 +191,16 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             }
             let shot = v.ui.window().take_snapshot()?;
             if page == 0 {
-                assert!(d.get_wave().size().width > 0 && d.get_wave_back().size().width > 0);
                 d.set_cpu_folded(true);
                 d.set_ram_folded(true);
+                d.set_cpu_mobile_folded(true);
+                d.set_ram_mobile_folded(true);
                 v.action("cpu");
                 snapshot(&v, &dir, &format!("folded-overview-{mode}"))?;
                 let d = v.ui.global::<D>();
                 d.set_cpu_folded(false);
                 d.set_ram_folded(false);
+                d.set_cpu_mobile_folded(false);
                 v.action("cpu");
             }
             if page == 1 {

@@ -386,14 +386,19 @@ fn action(id: &str) {
 }
 fn move_timer() {
     APP.with_borrow(|app| {
-        let run = app.view.as_ref().is_some_and(|v| v.motion());
-        if run && !app.animate.running() {
-            app.animate
-                .start(TimerMode::Repeated, Duration::from_millis(33), || {
-                    with_view(View::frame)
-                });
-        } else if !run {
+        let Some(view) = app.view.as_ref().filter(|v| v.motion()) else {
             app.animate.stop();
+            return;
+        };
+        let d = view.ui.global::<D>();
+        let signal =
+            d.get_page() == 0 && d.get_enabled() && !d.get_failed() && !d.get_wave_paused();
+        let interval = Duration::from_millis(if signal { 16 } else { 33 });
+        if !app.animate.running() {
+            app.animate
+                .start(TimerMode::Repeated, interval, || with_view(View::frame));
+        } else if app.animate.interval() != interval {
+            app.animate.set_interval(interval);
         }
     })
 }

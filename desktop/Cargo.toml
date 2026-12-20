@@ -13,6 +13,7 @@ engine.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18", "unstable-winit-030", "system-tray"] }
 serde.workspace = true
 png = "0.18"
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 arboard = { version = "3.7", default-features = false }
 serde_json.workspace = true
 sha2.workspace = true

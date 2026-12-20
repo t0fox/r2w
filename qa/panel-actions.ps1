@@ -65,7 +65,17 @@ function Save-PanelRegion([string]$Name,[int]$Left,[int]$Top,[int]$Width,[int]$H
     } finally { $frame.Dispose() }
 }
 function Start-PanelWindow {
-    $p=Start-Process $exe -WorkingDirectory $dir.FullName -WindowStyle Hidden -PassThru -RedirectStandardError "$dir\panel.err"
+    $options=@{}
+    if ($MeasureMotion) {
+        @{
+            version='test';enabled=$true;running=$true;desired=$true;network='test'
+            error='';probe='';cpu=0;memory=0;stats=@{};catalog=@();log=@()
+            telegram=$false;telegram_status=''
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath "$dir\wave.json" -Encoding utf8NoBOM
+        $options.ArgumentList=@('--ui-test','frames','wave.json','wave')
+    }
+    $p=Start-Process $exe -WorkingDirectory $dir.FullName -WindowStyle Hidden -PassThru -RedirectStandardError "$dir\panel.err" @options
     for ($i=0;$i -lt 100;$i++) {
         $p.Refresh()
         if ($p.MainWindowTitle -eq 'R2W Portable') {break}
@@ -77,6 +87,10 @@ function Start-PanelWindow {
 }
 function Stop-PanelWindow {
     if (!$app.HasExited) {
+        if ($MeasureMotion) {
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode) {throw 'Ошибка выхода из замера волны'}
+            return
+        }
         $stop=Start-Process $exe -WindowStyle Hidden -PassThru -ArgumentList --shutdown-ui
         if (!$stop.WaitForExit(15000) -or !$app.WaitForExit(15000) -or $app.ExitCode) {throw 'Ошибка выхода'}
     }
@@ -96,8 +110,8 @@ if ($MeasureMotion) {
         foreach ($animated in $true,$false,$false,$true) {
             if ($animated -ne $active) {
                 Invoke-PanelClick 1113 134
-                $active=!(Get-Content $settings -Raw | ConvertFrom-Json).still
-                if ($active -ne $animated) {throw 'Не переключилась анимация'}
+                $active=$animated
+                if (Test-Path -LiteralPath $settings) {throw 'Пауза волны изменила настройки панели'}
             }
             Start-Sleep 2
             # Снимки меняют нагрузку. Сверяем только область волны до замера CPU.

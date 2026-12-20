@@ -1,0 +1,253 @@
+// Карточка RSS из r2o-panel/assets/{panel.js,panel.css,panel-motion.js}
+// (R2O e34cb8a, AGPL-3.0-only). В Windows два процесса, Datapath и Panel.
+import { D, Heading, Label, Glyph } from "base.slint";
+
+export global MemoryText {
+    out property <float> total: D.ram-engine-kib + D.ram-gui-kib;
+    out property <bool> partial: self.total > 0 && (D.ram-engine-kib == 0 || D.ram-gui-kib == 0);
+    out property <string> brief: (self.partial ? "≈ " : "") + self.amount(self.total, "—");
+
+    pure function tenths(value: float, zero: bool) -> string {
+        let n = round(value * 10);
+        return floor(n / 10) + (zero || mod(n, 10) != 0 ? "," + mod(n, 10) : "");
+    }
+    public pure function amount(kib: float, empty: string) -> string {
+        if kib <= 0 { return empty; }
+        if kib * 1024 < 104857 { return round(kib) + " КиБ"; }
+        if kib >= 1048576 { return self.tenths(kib / 1048576, true) + " ГиБ"; }
+        return self.tenths(kib / 1024, true) + " МиБ";
+    }
+    public pure function percent(share: float) -> string {
+        return (share > 0 && share < 0.001 ? "< 0,1" : self.tenths(share * 100, false)) + "%";
+    }
+    public function open(source: int) {
+        D.graph-mode = 0;
+        D.graph-source = source;
+        D.navigate(7);
+    }
+}
+
+// Анимация счётчика только между известными замерами. Отсутствие RSS
+// и первое показание не заставляют значение проходить через ноль.
+component MemoryValue inherits Label {
+    in property <float> kib;
+    in property <string> empty: "Нет данных";
+    private property <bool> tween;
+    private property <float> target;
+    private property <float> shown: self.target;
+    init => { root.target = root.kib; }
+    changed kib => {
+        root.tween = root.target > 0 && root.kib > 0;
+        root.target = root.kib;
+    }
+    animate shown { duration: D.motion && root.tween ? 420ms : 0ms; easing: ease-out; }
+    text: MemoryText.amount(self.shown, self.empty);
+}
+
+// Координаты SVG 160 × 160. Slint уменьшает viewbox на ширину обводки,
+// поэтому задаём внутренний квадрат так, чтобы радиус оставался равен 70.
+component MemoryArc inherits Path {
+    in property <float> offset;
+    in property <float> share;
+    in property <float> entry;
+    in property <bool> active;
+    in property <bool> dim;
+    in property <color> ink;
+    private property <float> weight: self.active ? 16 : 12;
+    private property <float> grow: self.active && D.motion ? 1.015 : 1;
+    private property <float> mid: 80 - self.weight / 2;
+    private property <angle> start: self.offset * 360deg - (1 - self.entry) * 35deg;
+    private property <float> span: self.share - min(0.0085, self.share * 0.24);
+    private property <angle> end: self.start + self.span * 360deg;
+    in property <length> diameter;
+    width: self.diameter * self.grow;
+    height: self.width;
+    visible: self.share > 0;
+    viewbox-width: self.mid * 2;
+    viewbox-height: self.mid * 2;
+    stroke: self.ink;
+    stroke-width: self.width * self.weight / 160;
+    opacity: self.dim ? 0.46 : 1;
+    animate grow, opacity { duration: D.motion ? 160ms : 0ms; easing: ease-out; }
+    MoveTo { x: root.mid + 70 * sin(root.start); y: root.mid - 70 * cos(root.start); }
+    ArcTo {
+        radius-x: 70; radius-y: 70;
+        x: root.mid + 70 * sin(root.end); y: root.mid - 70 * cos(root.end);
+        large-arc: root.span > 0.5; sweep: true;
+    }
+}
+
+component MemoryPart inherits Rectangle {
+    in property <int> id;
+    in property <float> kib;
+    in property <float> share;
+    in property <string> name;
+    in property <bool> small;
+    in property <bool> active;
+    in property <color> ink;
+    in property <image> glyph;
+    out property <bool> hovered: hit.has-hover;
+    out property <bool> focused: keyboard.has-focus;
+    private property <length> pad: self.small ? 1px : 6px;
+    private property <length> inset: self.pad + 28px + (self.small ? 6px : 9px);
+    private property <bool> lit: self.active || self.hovered || self.focused;
+    height: 42px;
+    background: self.lit ? D.raised : transparent;
+    border-radius: 8px; border-width: 1px;
+    border-color: keyboard.has-focus ? D.focus : transparent;
+    accessible-role: button;
+    accessible-label: "Открыть диагностику памяти · " + self.name + " · " + value.text
+        + (self.share > 0 ? " · " + MemoryText.percent(self.share) + " от суммы RSS" : "");
+    accessible-action-default => { MemoryText.open(root.id); }
+    keyboard := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { MemoryText.open(root.id); return accept; }
+            return reject;
+        }
+    }
+    Rectangle {
+        private property <float> scale: D.motion && root.lit ? 1.08 : 1;
+        animate scale { duration: D.motion ? 160ms : 0ms; easing: ease-out; }
+        x: root.pad + 14px - self.width / 2;
+        width: 28px * self.scale; height: self.width; border-radius: 8px * self.scale;
+        background: root.ink.mix(D.surface, 0.11);
+        Glyph { width: 16px * parent.scale; height: self.width; source: root.glyph; ink: root.ink; }
+    }
+    Label {
+        x: root.inset; y: 7px; height: 19px; width: value.x - self.x - 4px;
+        text: root.name; font-size: root.small ? 12.8px : 13.76px; font-weight: 600;
+    }
+    value := MemoryValue {
+        x: root.width - root.pad - self.width; y: 7px; height: 19px;
+        kib: root.kib; color: root.kib > 0 ? D.ink : D.sub;
+        font-family: "R2W Mono"; font-weight: 400; font-size: root.small ? 12px : 12.8px;
+    }
+    Rectangle {
+        x: root.inset; width: parent.width - self.x - root.pad; y: 30px;
+        height: 3px; border-radius: 1.5px; background: D.line;
+        Rectangle {
+            private property <float> fraction: root.share;
+            animate fraction { duration: D.motion ? 360ms : 0ms; easing: ease-out; }
+            x: 0px; width: parent.width * self.fraction;
+            height: 3px; border-radius: 1.5px; background: root.ink;
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { MemoryText.open(root.id); } }
+}
+
+export component MemoryBody inherits Rectangle {
+    in property <bool> mobile;
+    private property <bool> small: self.width <= 435px;
+    private property <length> column: self.width * (self.small ? 0.388 : 0.4085);
+    private property <length> legend: self.mobile ? 0px : self.column + self.width * (self.small ? 0.03 : 0.05);
+    private property <length> legend-y: self.mobile ? 106px : 77px;
+    private property <float> service: max(0, D.ram-share);
+    private property <float> panel: D.ram-share < 0 ? 0 : 1 - D.ram-share;
+    private property <bool> entered;
+    private property <float> entry: self.entered || !D.motion ? 1 : 0;
+    animate entry { duration: D.motion ? 550ms : 0ms; easing: ease-out; }
+    init => {
+        D.ram-hover = 0;
+        root.entered = !D.motion;
+        if D.motion { entrance.start(); }
+    }
+    entrance := Timer { interval: 12ms; running: false; triggered => { root.entered = true; self.stop(); } }
+
+    // Строка и дуга управляют одной подсветкой. Внутренность кольца
+    // показывает общую сумму, пустой процесс не подсвечивает соседнюю дугу.
+    private property <int> part: engine.hovered ? 1 : gui.hovered ? 2 : summary-hit.has-hover ?
+        self.at-cursor(summary-hit.mouse-x - ring.x, summary-hit.mouse-y - ring.y) :
+        engine.focused ? 1 : gui.focused ? 2 : 0;
+    private property <int> selected: D.active-ram-folded ? 0 :
+        self.part == 1 && self.service > 0 ? 1 : self.part == 2 && self.panel > 0 ? 2 : 0;
+    changed selected => { D.ram-hover = root.selected; }
+    pure function at-cursor(x: length, y: length) -> int {
+        let dx = x / max(ring.width, 1px) - 0.5;
+        let dy = y / max(ring.height, 1px) - 0.5;
+        let r = sqrt(dx * dx + dy * dy) * 160;
+        if r < 61 || r > 80 { return 0; }
+        let turn = atan2(dx, -dy) / 360deg + (1 - root.entry) * 35 / 360;
+        return turn - floor(turn) < root.service ? 1 : 2;
+    }
+    summary := Rectangle {
+        x: root.mobile ? 0px : (root.column - self.width) / 2;
+        y: root.mobile ? 10px : 119px - self.height / 2;
+        width: root.mobile ? root.width : min(root.column, 204px);
+        height: root.mobile ? 80px : self.width;
+        background: root.mobile ? D.deep : transparent;
+        border-radius: root.mobile ? 10px : self.width / 2;
+        border-width: 1px; border-color: summary-key.has-focus ? D.focus : transparent;
+        accessible-role: button;
+        accessible-label: "Открыть диагностику памяти · Сумма RSS · " + MemoryText.brief;
+        accessible-action-default => { MemoryText.open(0); }
+        summary-key := FocusScope {
+            width: 0px;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space { MemoryText.open(0); return accept; }
+                return reject;
+            }
+        }
+        ring := Rectangle {
+            width: (root.mobile ? 64px : parent.width) * (0.91 + 0.09 * root.entry);
+            height: self.width;
+            x: (parent.width - self.width) / 2 - (root.mobile ? 64px : 0px);
+            opacity: 0.1 + 0.9 * root.entry;
+            Path {
+                width: parent.width; height: self.width;
+                viewbox-width: 148; viewbox-height: 148;
+                stroke: D.line; stroke-width: self.width * 12 / 160;
+                commands: "M74 4 A70 70 0 1 1 74 144 A70 70 0 1 1 74 4 Z";
+            }
+            MemoryArc { diameter: ring.width; entry: root.entry; share: root.service; ink: D.amber; active: root.selected == 1; dim: root.selected == 2; }
+            MemoryArc { diameter: ring.width; entry: root.entry; offset: root.service; share: root.panel; ink: D.ok; active: root.selected == 2; dim: root.selected == 1; }
+        }
+        caption := Rectangle {
+            private property <length> size: root.mobile ? 18.56px : clamp(16.8px, root.width * 0.053, 26.4px);
+            private property <float> detail: root.selected == 0 ? 0 : 1;
+            animate detail { duration: D.motion && root.selected != 0 ? 170ms : 0ms; easing: ease-out; }
+            width: root.mobile ? 130px : parent.width * 0.76;
+            height: self.size * 1.24 + 20px;
+            x: root.mobile ? parent.width / 2 - 16px : (parent.width - self.width)/2;
+            y: (parent.height - self.height)/2 + (root.selected != 0 ? 3px * (1 - self.detail) : 0px);
+            opacity: root.selected != 0 ? self.detail : 1;
+            MemoryValue {
+                kib: MemoryText.total; empty: "—"; visible: root.selected == 0;
+                y: 0px; width: parent.width; height: parent.size * 1.24;
+                font-size: self.text.character-count >= 10 ? min(parent.size, parent.width / 6.35) : parent.size;
+                font-weight: 750;
+                horizontal-alignment: root.mobile ? left : center;
+            }
+            if root.selected != 0: Heading {
+                y: 0px; width: parent.width; height: parent.size * 1.24;
+                font-size: parent.size; font-weight: 750;
+                horizontal-alignment: root.mobile ? left : center;
+                text: MemoryText.percent(root.selected == 1 ? root.service : root.panel);
+                color: root.selected == 1 ? D.amber : D.ok;
+            }
+            Label {
+                y: parent.height - 16px; height: 16px; width: parent.width;
+                horizontal-alignment: root.mobile ? left : center;
+                text: root.selected == 1 ? "Движок" : root.selected == 2 ? "Панель" : "Сумма RSS";
+                font-size: 12.48px; font-weight: 550; color: D.sub;
+            }
+        }
+        summary-hit := TouchArea { mouse-cursor: pointer; clicked => { MemoryText.open(0); } }
+    }
+    engine := MemoryPart {
+        x: root.legend; y: root.legend-y; width: root.width - self.x;
+        id: 1; name: "Движок"; glyph: @image-url("assets/datapath.svg"); ink: D.amber;
+        kib: D.ram-engine-kib; share: root.service; small: root.small; active: root.selected == 1;
+    }
+    gui := MemoryPart {
+        x: root.legend; y: root.legend-y + engine.height; width: root.width - self.x;
+        id: 2; name: "Панель"; glyph: @image-url("assets/panel.svg"); ink: D.ok;
+        kib: D.ram-gui-kib; share: root.panel; small: root.small; active: root.selected == 2;
+    }
+    Rectangle { width: 100%; y: 238px; height: 1px; background: D.line; }
+    Label {
+        y: 245px; width: 100%; height: 38px; font-size: 12.48px; wrap: word-wrap; color: D.dim;
+        text: MemoryText.total <= 0 ? "Данные о памяти процессов недоступны." :
+            (MemoryText.partial ? "Показан доступный RSS. " : "") + "Общие страницы могут учитываться несколько раз.";
+    }
+}

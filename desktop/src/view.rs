@@ -39,7 +39,26 @@ struct Preferences {
     still: bool,
     compact: bool,
     collect: bool,
+    cpu_folded: bool,
+    ram_folded: bool,
+    cpu_mobile_folded: bool,
+    // В узком окне по умолчанию видна только сводка RSS.
+    ram_mobile_open: bool,
 }
+#[test]
+fn resource_cards_keep_both_layouts_in_legacy_preferences() {
+    let mut prefs: Preferences = serde_json::from_str(r#"{"light":true,"still":true}"#).unwrap();
+    assert!(!prefs.cpu_folded && !prefs.ram_folded);
+    assert!(!prefs.cpu_mobile_folded && !prefs.ram_mobile_open);
+    prefs.cpu_folded = true;
+    prefs.ram_mobile_open = true;
+    let saved = serde_json::to_string(&prefs).unwrap();
+    let restored: Preferences = serde_json::from_str(&saved).unwrap();
+    assert!(restored.light && restored.still);
+    assert!(restored.cpu_folded && !restored.ram_folded);
+    assert!(!restored.cpu_mobile_folded && restored.ram_mobile_open);
+}
+
 fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
     local_data()
         .ok()
@@ -71,6 +90,8 @@ pub struct View {
     geneva_edit: Option<Command>,
     last: Instant,
     clock: Instant,
+    wave_clock: graphics::wave::Clock,
+    telegram_flow: graphics::telegram::Flow,
     toast_at: Instant,
     ready: bool,
     pending: usize,
@@ -80,18 +101,22 @@ pub struct View {
     plot_at: u64,
     archive_at: u64,
     needs_graph: bool,
-    ring: Option<i32>,
     frozen: Option<Snapshot>,
 }
 impl View {
     pub fn new(ui: Panel, tx: mpsc::Sender<Job>, page: i32, update: &str) -> Self {
         let d = ui.global::<D>();
         let prefs: Preferences = load("panel.json");
+        graphics::wave::bind(&ui);
         d.set_portable(PORTABLE);
         d.set_light(prefs.light);
         d.set_motion(!prefs.still);
         d.set_collecting(prefs.collect);
         d.set_compact(prefs.compact);
+        d.set_cpu_folded(prefs.cpu_folded);
+        d.set_ram_folded(prefs.ram_folded);
+        d.set_cpu_mobile_folded(prefs.cpu_mobile_folded);
+        d.set_ram_mobile_folded(!prefs.ram_mobile_open);
         d.set_titles(strings(&screen::TITLES));
         d.set_update(update.into());
         d.set_version(format!("R2W   v{}", engine::VERSION).into());
@@ -117,13 +142,14 @@ impl View {
             ready: false,
             last: Instant::now(),
             clock: Instant::now(),
+            wave_clock: graphics::wave::Clock::default(),
+            telegram_flow: Default::default(),
             toast_at: Instant::now(),
-            archive: vec![],
-            recent: vec![],
+            archive: Default::default(),
+            recent: Default::default(),
             plot_at: 0,
             archive_at: 0,
             needs_graph: true,
-            ring: None,
             frozen: None,
         };
         let now = engine::now();
@@ -335,9 +361,16 @@ impl View {
         self.worker_request = None;
         d.set_worker_edit(false);
         d.set_tg_details(false);
+        d.set_telegram_hover(false);
+        d.set_telegram_focus(-1);
         d.set_exclusions_open(false);
         d.set_geneva_open(false);
         d.set_program_scope("".into());
+        if d.get_page() == 0 && page != 0 {
+            d.set_ram_hover(0);
+            d.invoke_wave_fade(true);
+            self.wave_clock.tick(Instant::now(), false);
+        }
         d.set_page(page);
         // Если ответ предыдущей страницы ещё в пути, запрашиваем отчёт
         // сразу после него. Повторные переходы не создают очередь запросов.
@@ -385,7 +418,14 @@ impl View {
             }
             1 => screen::live(&d, self.frozen.as_ref().unwrap_or(s), &self.open),
             2 => screen::boxes(&d, s, &self.index, &self.open),
-            3..=5 => screen::services(&d, s, page),
+            3 => {
+                let rows = screen::services(&d, s, page);
+                let t = self.clock.elapsed().as_secs_f32();
+                self.telegram_flow.update(s, self.motion(), t);
+                self.telegram_flow.frame(&d, t);
+                rows
+            }
+            4..=5 => screen::services(&d, s, page),
             8 => screen::logs(&d, s),
             _ => screen::system(&d, s, page, &self.open),
         };
@@ -406,6 +446,7 @@ impl View {
             && (d.get_page() == 0 && d.get_hero_visible()
                 || d.get_page() == 3
                     && d.get_diagram()
+                    && !d.get_telegram_paused()
                     && !d.get_worker_edit()
                     && d.get_hero_visible())
     }
@@ -417,20 +458,15 @@ impl View {
         }
         match d.get_page() {
             0 => {
-                let light = d.get_light();
-                if d.get_wave_light() != light || d.get_wave().size().width == 0 {
-                    d.set_wave_back(graphics::wave(false, light));
-                    d.set_wave(graphics::wave(true, light));
-                    d.set_wave_light(light);
-                }
-                // Два независимых цикла swell/drift без отдельного таймера.
-                if d.get_motion() {
-                    let phase = |period: f32| 0.5 - 0.5 * (t * std::f32::consts::PI / period).cos();
-                    d.set_swell(phase(10.));
-                    d.set_drift(phase(7.));
+                let playing =
+                    self.motion() && d.get_enabled() && !d.get_failed() && !d.get_wave_paused();
+                let (swell, drift) = self.wave_clock.tick(Instant::now(), playing);
+                if playing {
+                    d.set_swell(swell);
+                    d.set_drift(drift);
                 }
             }
-            3 => d.set_globe(graphics::globe(t, d.get_light())),
+            3 => self.telegram_flow.frame(&d, t),
             _ => (),
         }
     }
@@ -463,12 +499,9 @@ impl View {
                 p.engine as f64 / total
             };
             d.set_ram_share(share as f32);
-            let ratio = (share * 360.) as i32;
-            if !d.get_ram_folded() && (self.needs_graph || self.ring != Some(ratio)) {
-                d.set_ring(graphics::ring(ratio as f32 / 360., d.get_light()));
-                self.ring = Some(ratio)
-            }
-            if d.get_cpu_folded() {
+            d.set_ram_engine_kib(p.engine as f32 / 1024.);
+            d.set_ram_gui_kib(p.panel as f32 / 1024.);
+            if d.get_active_cpu_folded() {
                 // При раскрытии обработчик «cpu» сразу запросит свежий график.
                 self.needs_graph = false;
                 return;
@@ -480,13 +513,24 @@ impl View {
                 .iter()
                 .map(|p| (p.at, p.system))
                 .collect();
-            d.set_chart(graphics::plot(
-                &self.recent,
-                now,
-                if d.get_cpu_range() == 0 { 60 } else { 300 },
-                true,
-                d.get_light(),
-            ));
+            let span = if d.get_cpu_range() == 0 { 60 } else { 300 };
+            let peak = self
+                .recent
+                .iter()
+                .filter(|(at, _)| now.saturating_sub(*at) <= span)
+                .filter_map(|(_, n)| *n)
+                .reduce(f64::max);
+            d.set_chart_ceiling(peak.map_or_else(Default::default, |v| {
+                format!("{}%", graphics::ceiling(v)).into()
+            }));
+            let chart = graphics::Plot {
+                points: self.recent.clone(),
+                end: now,
+                span,
+                cpu: true,
+            };
+            d.on_chart(move |w, h, light, _| chart.render(w, h, light));
+            d.set_chart_serial(d.get_chart_serial().wrapping_add(1));
         } else if self.needs_graph || now.abs_diff(self.archive_at) >= 15 {
             let span = if d.get_graph_range() == 0 {
                 7200
@@ -503,7 +547,14 @@ impl View {
                 .collect();
             let peak = self.archive.iter().filter_map(|(_, v)| *v).reduce(f64::max);
             self.archive_at = now;
-            d.set_history(graphics::plot(&self.archive, now, span, cpu, d.get_light()));
+            let chart = graphics::Plot {
+                points: self.archive.clone(),
+                end: now,
+                span,
+                cpu,
+            };
+            d.on_history(move |w, h, light, _| chart.render(w, h, light));
+            d.set_history_serial(d.get_history_serial().wrapping_add(1));
             let text = if self.archive.is_empty() {
                 "Нет измерений за период. Для записи включите сбор при открытой панели.".to_owned()
             } else {
@@ -1226,7 +1277,14 @@ impl View {
                 d.set_tg_details(!d.get_tg_details());
                 self.render()
             }
+            "tg-pause" if d.get_motion() && d.get_page() == 3 => {
+                d.set_telegram_paused(!d.get_telegram_paused());
+                self.frame();
+            }
+            "tg-frame" => self.frame(),
             "routes" => {
+                d.set_telegram_hover(false);
+                d.set_telegram_focus(-1);
                 self.frame();
                 self.render()
             }
@@ -1259,6 +1317,10 @@ impl View {
                     Err(e) => self.toast(e.to_string()),
                 }
             }
+            "wave" if d.get_motion() && d.get_page() == 0 => {
+                d.set_wave_paused(!d.get_wave_paused());
+                self.frame();
+            }
             "light" | "motion" | "compact" | "collect" => {
                 match cmd {
                     "light" => {
@@ -1282,6 +1344,13 @@ impl View {
                 self.needs_graph = true;
                 self.frame();
                 self.render()
+            }
+            "fold-resources" => {
+                self.prefs.cpu_folded = d.get_cpu_folded();
+                self.prefs.ram_folded = d.get_ram_folded();
+                self.prefs.cpu_mobile_folded = d.get_cpu_mobile_folded();
+                self.prefs.ram_mobile_open = !d.get_ram_mobile_folded();
+                self.save("panel.json", &self.prefs);
             }
             "cpu" | "graph" => {
                 self.needs_graph = true;

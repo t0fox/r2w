@@ -3,6 +3,8 @@ import { D, Item, Label, Heading, Mono, Glyph, Card, Btn, Field, Line, Switch } 
 import { BoxInspector, CatalogLine, CatalogMetrics, CatalogTabs } from "boxes.slint";
 import { Strip, Plot } from "dashboard.slint";
 
+import { TelegramFlow } from "telegram-flow.slint";
+
 component Services inherits Card {
     private property <bool> narrow: tg && self.width < 816px;
     height: narrow ? 228px : 190px;
@@ -60,14 +62,33 @@ component Services inherits Card {
     }
 }
 component Routes inherits Card {
-    height: D.worker-edit ? 382px : D.diagram ? 414px : 72px;
+    private property <length> stage-width: self.width - 38px;
+    private property <length> stage-height: stage-width < 735px ? clamp(stage-width * 625 / 360, 600px, 700px) : stage-width * 310 / 960;
+    height: D.worker-edit ? 382px : D.diagram ? root.stage-height + 126px : 119px;
     animate height {duration: D.fast; easing: ease-out;}
     clip: true;
     Heading {x: 20px; y: 17px; height: 38px; text: "Маршруты";}
-    Btn { x: parent.width - 354px; y: 17px; width: 115px; height: 36px; text: "Настроить"; selected: D.worker-edit; enabled: D.ready && !D.busy; clicked => { D.action("workers"); } }
-    HorizontalLayout {x: parent.width - 232px; width: 212px; height: 36px; y: 17px; spacing: 5px;
-        for name[i] in ["Схема", "Сводка"]: Btn {text: name; selected: !D.worker-edit && D.diagram == (i == 0); clicked => {D.worker-edit = false; D.diagram = i == 0; D.action("routes");}}
-        Btn {width: 36px; text: D.motion ? "Ⅱ" : "▶"; clicked => {D.action("motion");}}
+    Btn { x: controls.x - self.width - 10px; y: 17px; width: 112px; height: 36px; text: "Настроить"; selected: D.worker-edit; enabled: D.ready && !D.busy; clicked => { D.action("workers"); } }
+    controls := Rectangle {
+        x: parent.width - self.width - (D.motion && D.diagram && !D.worker-edit ? 64px : 20px); y: 16px; height: 38px; width: root.width < 540px ? 144px : 182px;
+        background: D.deep; border-width: 1px; border-color: D.line; border-radius: 10px;
+        HorizontalLayout { padding: 3px; spacing: 2px;
+            for name[i] in ["Схема", "Сводка"]: Btn {
+                text: name; flat: true; selected: !D.worker-edit && D.diagram == (i == 0);
+                clicked => {D.worker-edit = false; D.diagram = i == 0; D.action("routes");}
+            }
+        }
+    }
+    if D.motion && D.diagram && !D.worker-edit: Rectangle {
+        x: parent.width - 56px; width: 36px; height: 36px; y: 17px;
+        border-radius: 18px; border-width: 1px; border-color: pause.has-hover ? D.acc-line : D.line; background: D.deep;
+        accessible-role: button; accessible-label: !D.telegram-paused ? "Приостановить анимацию" : "Продолжить анимацию";
+        accessible-action-default => {D.action("tg-pause");}
+        Path {
+            width: !D.telegram-paused ? 8px : 10px; height: 11px; fill: pause.has-hover ? D.acc : D.sub;
+            commands: !D.telegram-paused ? "M0 0h3v14H0zM7 0h3v14H7z" : "M0 0v16l13-8z";
+        }
+        pause := TouchArea {mouse-cursor: pointer; clicked => {D.action("tg-pause");}}
     }
     if D.worker-edit: Rectangle {
         x: 20px; y: 68px; width: parent.width - 40px; height: 298px;
@@ -112,41 +133,14 @@ component Routes inherits Card {
         Label { x: 52px; y: 253px; width: parent.width - 190px; height: 40px; text: "Прямой TCP при отказе"; font-size: 13px; wrap: word-wrap; }
         Btn { x: parent.width - 124px; y: 253px; width: 124px; height: 39px; text: "Сохранить"; primary: true; enabled: D.ready && !D.busy && D.worker-ready; clicked => {D.action("workers-save");} }
     }
-    if D.diagram && !D.worker-edit: Card {
-        y: 70px; x: 19px; width: parent.width - 38px; height: 292px; background: D.bg;
-        for section[i] in ["Клиент", "Прокси R2W", "Транспорт", "Дата-центры"]: Label {
-            x: parent.width * (i == 0 ? 0.02 : i == 1 ? 0.25 : i == 2 ? 0.44 : 0.81);
-            y: 12px; height: 24px; text: section; font-weight: 800; font-size: 12px;
-        }
-        Rectangle {y: 159px; height: 1px; width: parent.width * 0.82; background: D.line;}
-        Card {
-            x: 14px; y: 58px; width: parent.width * 0.18; height: 204px;
-            Label {text: "Сейчас"; font-size: 12px; y: 17px; font-weight: 700;}
-            Heading {text: D.tg-clients[0].value; font-size: 27px; color: D.acc; y: 52px;}
-            for cell[i] in [D.tg-clients[1], D.tg-clients[2], D.tg-clients[3]]: Label {
-                y: 102px + i * 28px; width: parent.width - 14px; horizontal-alignment: center;
-                text: cell.label + "   " + cell.value; color: D.sub; font-size: 11px;
-            }
-        }
-        Image {x: parent.width * 0.21; y: 67px; width: parent.width * 0.22; height: 189px; source: D.globe; image-fit: contain;}
-        Mono {x: parent.width * 0.21; y: 253px; text: "TLS   H2   WS"; horizontal-alignment: center; width: parent.width * 0.22; font-size: 11px;}
-        for r[i] in D.routes: Card {
-            x: parent.width * 0.45; y: 44px + i * 49px; width: parent.width * 0.32; height: 45px; border-radius: 8px;
-            Rectangle {x: 9px; y: 16px; width: 6px; height: 6px; border-radius: 3px; background: D.tone(r.tone);}
-            Label {x: 22px; y: 3px; text: r.label; width: parent.width - 29px; font-size: 13px; font-weight: 800;}
-            Label {x: 22px; y: 23px; text: r.value; width: parent.width - 27px; font-size: 12px; color: D.sub;}
-            if r.note != "" && root.width > 780px: Label {
-                x: 110px; y: 4px; width: parent.width - 120px; height: 15px; horizontal-alignment: right;
-                text: r.note; font-size: 11px; color: D.sub;
-            }
-        }
-        for r[i] in D.dc: Card {
-            x: parent.width * 0.805; y: 44px + i * 40px; width: parent.width * 0.18; height: 38px; border-radius: 6px;
-            Label {x: 9px; y: 4px; text: r.label; font-size: 11px; font-weight: 700; color: D.tone(r.tone);}
-            Label {x: 9px; y: 19px; width: parent.width - 14px; text: r.value; font-size: 11px; color: D.sub;}
-        }
+    if D.diagram && !D.worker-edit: TelegramFlow {
+        y: 70px; x: 19px; width: root.stage-width; height: root.stage-height;
     }
-    if D.diagram && !D.worker-edit: Label {x: 20px; y: 366px; height: 43px; wrap: word-wrap; width: parent.width - 40px; text: D.progress-label; color: D.sub; font-size: 13px;}
+    if !D.worker-edit: Label {
+        x: 20px; y: D.diagram ? 76px + root.stage-height : 61px; height: 43px;
+        wrap: word-wrap; width: parent.width - 40px;
+        text: D.diagram ? D.telegram-caption : D.progress-label; color: D.sub; font-size: 13px;
+    }
 }
 component Archive inherits Card {
     height: 314px;
@@ -399,7 +393,7 @@ export component Pages inherits Rectangle {
             changed proxy-problem => {
                 if self.proxy-problem { self.content-y = min(0px, self.visible-height - 370px); }
             }
-            private property <bool> globe-visible: D.page == 3 && self.content-y > -420px;
+            private property <bool> globe-visible: D.page == 3 && self.content-y > -(self.visible-width < 773px ? 770px : (self.visible-width - 38px) * 310 / 960 + 70px);
             changed globe-visible => {
                 if D.page == 3 { D.hero-visible = self.globe-visible; D.moving(); }
             }

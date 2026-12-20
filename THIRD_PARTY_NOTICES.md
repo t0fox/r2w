@@ -87,3 +87,44 @@ service/src/tg_check.rs adapts crates/r2o-telegram/src/dc_discovery.rs and
 diagnostics.rs for the Windows SOCKS listener using tg-ws-proxy-rs.
 service/src/telegram/ adapts R2O's MTProto response observer, fixtures
 and ws_client.rs domain selection at the same revision (AGPL-3.0-only).
+
+Discovery motion, RSS arcs, CPU plots and the Telegram flow diagram follow
+panel-motion.js, panel.js, panel.css and telegram-flow-prototype.js published by
+t0fox under AGPL-3.0-only at
+https://github.com/t0fox/r2o/tree/e34cb8a76cf6de5705290c1a672f4310aa3f286e/crates/r2o-panel/assets .
+The Windows implementation uses native Slint components and Rust rendering.
+
+### tiny-skia 0.12.0
+
+https://github.com/linebender/tiny-skia
+
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -1,0 +1,230 @@
+// Карта telegram-flow-prototype.js из R2O e34cb8a. Уровни, подписи и
+// переключатели отрисовывает Slint, точки орбит и кривые — tiny-skia.
+import { D, Label, Mono } from "base.slint";
+
+component Tile inherits Rectangle {
+    in property <color> tint: D.dim;
+    in property <bool> lit;
+    in property <bool> hot;
+    border-radius: 7px; border-width: 1px; background: D.surface;
+    border-color: hot ? tint : lit ? tint.transparentize(0.34) : D.light ? #b6c8cf : #2e3a44;
+    animate border-color {duration: D.fast;}
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: root.tint.transparentize(root.hot ? 0.82 : root.lit ? 0.91 : 1);
+        animate background {duration: D.fast;}
+    }
+}
+
+export component TelegramFlow inherits Rectangle {
+    private property <bool> small: self.width < 735px;
+    private property <length> ux: self.width / (small ? 360 : 960);
+    private property <length> uy: self.height / (small ? 625 : 310);
+    private property <length> unit: clamp(self.uy, 0.91px, 1.28px);
+    private property <length> cx: self.ux * (small ? 258 : 282);
+    private property <length> cy: self.uy * (small ? 83 : 142);
+    private property <length> diameter: self.uy * (small ? 126 : 158);
+    private property <length> ack-y: self.cy + self.diameter / 2 + self.uy * (small ? 2 : 8);
+    private property <length> lane-x: self.ux * (small ? 16 : 430);
+    private property <length> lane-w: (small ? 328 : 286) * self.ux;
+    private property <length> lane-h: (small ? 72 : 74) * self.uy;
+    private property <length> lane-step: (small ? 88 : 98) * self.uy;
+    private property <length> lane-y: self.uy * (small ? 230 : 76);
+    private property <length> dc-x: self.ux * (small ? 16 : 792);
+    private property <length> dc-w: (small ? 328 : 152) * self.ux;
+    private property <length> dc-h: (small ? 25 : 42) * self.uy;
+    private property <length> dc-step: (small ? 29 : 52) * self.uy;
+    private property <length> dc-y: self.uy * (small ? 469 : 44);
+    private property <int> pw: round(self.width / 1phx);
+    private property <int> ph: round(self.height / 1phx);
+    private property <float> scale: 1px / 1phx;
+    function dimensions() {
+        if self.pw > 0 && self.ph > 0 {
+            D.telegram-width = self.pw;
+            D.telegram-height = self.ph;
+            D.telegram-compact = self.small;
+            D.telegram-scale = self.scale;
+            if !D.motion || D.telegram-paused { root.redraw = true; }
+        }
+    }
+    private property <bool> redraw;
+    Timer {
+        interval: 1ms; running: root.redraw;
+        triggered => {root.redraw = false; D.action("tg-frame");}
+    }
+    init => { root.dimensions(); }
+    changed pw => { self.dimensions(); }
+    changed ph => { self.dimensions(); }
+    changed scale => { self.dimensions(); }
+
+    background: D.bg-deep; border-radius: 12px; clip: true;
+    Image {
+        x: -24px + 20px * D.telegram-drift; y: -24px + 14px * D.telegram-drift;
+        width: parent.width + 48px; height: parent.height + 48px;
+        source: D.telegram-pattern; image-fit: fill;
+    }
+    Image {
+        x: hit.mouse-x - 240px; y: hit.mouse-y - 150px; width: 480px; height: 300px;
+        source: D.telegram-spot; image-fit: fill;
+        opacity: hit.has-hover && D.motion && !D.telegram-paused ? 1 : 0;
+        animate opacity {duration: D.motion ? 180ms : 0ms;}
+    }
+    Image {width: parent.width; height: parent.height; source: D.telegram-links; image-fit: fill;}
+    if !root.small: Label {
+        x: 16 * root.ux; y: 14 * root.uy; height: 20 * root.uy;
+        text: "Клиент"; font-size: 12 * root.unit; font-weight: 700;
+    }
+    if !root.small: Label {
+        x: root.cx - self.width / 2; y: 14 * root.uy; height: 20 * root.uy;
+        text: "Прокси R2W"; font-size: 12 * root.unit; font-weight: 700;
+    }
+    Tile {
+        x: 16 * root.ux; y: (root.small ? 15 : 58) * root.uy;
+        width: (root.small ? 134 : 142) * root.ux; height: (root.small ? 173 : 196) * root.uy;
+        border-radius: 10px;
+        private property <length> pad: min(14 * root.unit, self.width * 0.09);
+        Label {
+            x: parent.pad; y: 11 * root.uy; height: 20 * root.uy;
+            text: root.small ? "Клиент" : "Подключения"; font-size: 12 * root.unit; font-weight: 700;
+        }
+        Label {
+            x: parent.pad; y: 34 * root.uy; height: 40 * root.uy; width: parent.width - 2 * parent.pad;
+            text: D.tg-clients[0].value; font-family: "R2W Display"; font-size: 29 * root.uy;
+            font-weight: 600; color: D.acc;
+        }
+        Label {
+            x: parent.pad; y: 69 * root.uy; height: 20 * root.uy;
+            text: "Активные сессии"; color: D.dim; font-size: 11.5 * root.unit;
+        }
+        Rectangle {x: parent.pad; y: 95 * root.uy; width: parent.width - 2 * parent.pad; height: 1px; background: D.line;}
+        for cell[i] in D.telegram-client: Rectangle {
+            x: parent.pad; width: parent.width - 2 * parent.pad;
+            y: 100 * root.uy + i * self.height;
+            height: (parent.height - 105 * root.uy) / max(1, D.telegram-client.length);
+            Label {x: 0; text: cell.label; color: D.dim; font-size: 11.5 * root.unit;}
+            Mono {width: parent.width * 0.43; x: parent.width - self.width; horizontal-alignment: right;
+                text: cell.value; color: D.ink; font-size: 11 * root.unit;}
+        }
+    }
+    Label {
+        x: root.cx - self.width / 2; y: root.ack-y - self.height / 2;
+        text: D.telegram-ack; color: self.text == "Нет ответов" ? D.dim : D.ok; font-size: 11.5 * root.unit;
+    }
+    HorizontalLayout {
+        width: (root.small ? 156 : 178) * root.uy; height: 18 * root.uy; spacing: 4 * root.uy;
+        x: root.cx - self.width / 2; y: root.ack-y + 13 * root.uy;
+        for gate[i] in ["DNS", "TCP", "TLS", "WS", "MTP"]: Rectangle {
+            private property <color> tint: i < D.telegram-gates ? D.acc : D.dim;
+            border-radius: 4px; background: tint.transparentize(i < D.telegram-gates ? 0.88 : 0.955);
+            border-width: 1px; border-color: tint.transparentize(0.68);
+            Mono {text: gate; color: parent.tint; font-size: (root.small ? 9 : 10) * root.unit;}
+        }
+    }
+    Label {
+        x: root.lane-x; y: root.lane-y - 30 * root.uy; height: 20 * root.uy;
+        text: "Транспорт"; font-size: 12 * root.unit; font-weight: 700;
+    }
+    for lane[i] in D.telegram-lanes: Tile {
+        x: root.lane-x; y: root.lane-y + i * root.lane-step;
+        width: root.lane-w; height: root.lane-h; hot: D.telegram-focus == i;
+        tint: i == 0 ? (D.light ? #77549b : #b7a1ec) : D.acc; lit: lane.tone != 0;
+        Rectangle {
+            width: 6.4 * root.unit; height: self.width; border-radius: self.width / 2;
+            x: 15 * root.unit - self.width / 2; y: parent.height / 2 - 9 * root.uy - self.height / 2;
+            background: parent.tint;
+        }
+        Label {
+            x: 26 * root.unit; width: badge.x - self.x - 6 * root.unit;
+            y: parent.height / 2 - 18 * root.uy; height: 18 * root.uy;
+            text: lane.label == "Прокси Cloudflare по HTTP/2" && self.width < 195 * root.unit ? "Cloudflare HTTP/2" : lane.label;
+            font-size: 13 * root.unit; font-weight: 700;
+        }
+        Label {
+            x: 26 * root.unit; width: badge.x - self.x - 6 * root.unit;
+            y: parent.height / 2; height: 18 * root.uy;
+            text: lane.note; color: D.dim; font-size: 11.5 * root.unit;
+        }
+        badge := Rectangle {
+            x: parent.width - self.width - 10 * root.unit;
+            width: state.preferred-width + 14 * root.unit; height: 22 * root.unit;
+            private property <color> ink: parent.lit ? parent.tint : D.dim;
+            border-radius: 4px; border-width: 1px; border-color: ink.transparentize(0.6); background: ink.transparentize(0.94);
+            state := Label {text: lane.value; color: parent.ink; font-size: 11.5 * root.unit; font-weight: 700;}
+        }
+    }
+    Label {
+        x: root.dc-x; y: root.dc-y - 30 * root.uy; height: 20 * root.uy;
+        text: "Дата-центры"; font-size: 12 * root.unit; font-weight: 700;
+    }
+    for dc[i] in D.telegram-dcs: Tile {
+        x: root.dc-x; y: root.dc-y + i * root.dc-step;
+        width: root.dc-w; height: root.dc-h; hot: D.telegram-focus == 2 + i;
+        lit: dc.tone > 0; tint: self.lit ? D.tone(dc.tone) : D.dim; border-radius: 6px;
+        Rectangle {x: 8 * root.unit; y: 11 * root.uy; height: 4 * root.unit; width: self.height; border-radius: self.height / 2; background: parent.tint;}
+        Mono {
+            x: 19 * root.unit; y: 3 * root.uy; height: 20 * root.uy;
+            text: dc.label; font-size: 11 * root.unit; color: parent.lit ? D.ink : D.dim;
+        }
+        if !root.small: Mono {
+            x: parent.width - self.width - 10 * root.unit; y: 3 * root.uy; height: 20 * root.uy;
+            text: dc.value; font-size: 11 * root.unit; color: parent.tint;
+        }
+        Label {
+            x: (root.small ? 58 : 19) * root.unit; y: (root.small ? 3 : 19) * root.uy;
+            width: parent.width - self.x - 10 * root.unit; height: 20 * root.uy;
+            text: root.small && parent.lit ? dc.value + " · " + dc.note : dc.note;
+            horizontal-alignment: root.small ? right : left; color: root.small ? parent.tint : D.dim;
+            font-size: 11.5 * root.unit;
+        }
+    }
+    Image {
+        source: D.globe; image-fit: fill;
+        width: root.diameter * 2.5; height: self.width;
+        x: root.cx - self.width / 2; y: root.cy - self.height / 2;
+    }
+    Rectangle {
+        border-radius: root.border-radius; border-width: 1px;
+        border-color: hit.has-hover && D.motion && !D.telegram-paused ? D.acc-line : D.line;
+        animate border-color {duration: D.fast;}
+    }
+    if D.telegram-focus >= 0: Rectangle {
+        private property <bool> lane: D.telegram-focus < 2;
+        private property <int> index: self.lane ? D.telegram-focus : D.telegram-focus - 2;
+        private property <length> item-y: self.lane ? root.lane-y + self.index * root.lane-step : root.dc-y + self.index * root.dc-step;
+        x: max(4px, (self.lane ? root.lane-x + root.lane-w : root.dc-x + root.dc-w) - self.width);
+        y: self.item-y - self.height - 4px;
+        height: 28px; width: min(tip.preferred-width + 22px, root.width - 8px);
+        border-width: 1px; border-radius: 6px; border-color: D.line-strong; background: D.overlay;
+        tip := Label {
+            width: parent.width - 18px; horizontal-alignment: center; font-size: 12px;
+            text: parent.lane ?
+                D.telegram-lanes[parent.index].label + " · " + D.telegram-lanes[parent.index].value + " · " + D.telegram-lanes[parent.index].note :
+                D.telegram-dcs[parent.index].label + " · " + D.telegram-dcs[parent.index].value + " · " + D.telegram-dcs[parent.index].note;
+        }
+    }
+    hit := TouchArea {
+        pure function focus-item() -> int {
+            if !self.has-hover {return -1;}
+            if self.mouse-x >= root.lane-x && self.mouse-x <= root.lane-x + root.lane-w && self.mouse-y >= root.lane-y {
+                let lane = floor((self.mouse-y - root.lane-y) / root.lane-step);
+                if lane < 2 && self.mouse-y - root.lane-y - lane * root.lane-step <= root.lane-h {return lane;}
+            }
+            if self.mouse-x >= root.dc-x && self.mouse-x <= root.dc-x + root.dc-w && self.mouse-y >= root.dc-y {
+                let dc = floor((self.mouse-y - root.dc-y) / root.dc-step);
+                if dc < 5 && self.mouse-y - root.dc-y - dc * root.dc-step <= root.dc-h {return dc + 2;}
+            }
+            return -1;
+        }
+        function track() {
+            if D.telegram-focus != self.focus-item() {
+                D.telegram-focus = self.focus-item();
+                if !D.motion || D.telegram-paused { root.redraw = true; }
+            }
+            D.telegram-x = 50 + 100 * (self.mouse-x - root.cx) / root.diameter;
+            D.telegram-y = 50 + 100 * (self.mouse-y - root.cy) / root.diameter;
+            D.telegram-hover = self.has-hover && D.telegram-x >= 0 && D.telegram-x <= 100 && D.telegram-y >= 0 && D.telegram-y <= 100;
+        }
+        pointer-event(evt) => {if evt.kind == PointerEventKind.move {self.track();}}
+        changed has-hover => {self.track();}
+    }
+}
