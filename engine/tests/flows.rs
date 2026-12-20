@@ -2754,3 +2754,43 @@ fn raw_alternative_is_limited_and_only_follows_a_sent_direct_hello() {
         assert!(e.config.catalog.rows.is_empty());
     }
 }
+
+#[test]
+fn field_trace_is_opt_in_relative_and_scoped() {
+    let mut e = init();
+    let mut cap = Capture::default();
+    let p = frame(false, true, 443, false, HELLO);
+    e.process(&p, true, 5, &mut cap);
+    assert!(e.field_trace().is_empty());
+    e.reset("B".into());
+    e.enable_field_trace();
+    let mut syn = frame(false, true, 443, false, &[]);
+    syn[33] = 2;
+    syn[24..28].copy_from_slice(&(u32::MAX - 31).to_be_bytes());
+    e.process(&syn, true, 5, &mut cap);
+    assert!(e.field_trace().is_empty());
+    e.process(&p, true, 5, &mut cap);
+    e.process(&p, true, 5, &mut cap);
+    e.process(
+        &frame(false, false, 443, false, &server()),
+        false,
+        5,
+        &mut cap,
+    );
+    let rows = e.field_trace();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][2], 2);
+    assert_eq!(rows[0][7], 0);
+    assert_eq!(rows[1][7], 1);
+    assert_ne!(rows[2][5] & 256, 0);
+    assert_eq!(rows[3][4], 0);
+    assert_eq!(rows[3][7], 0);
+    assert_eq!(rows[3][8], 1032);
+    e.reset("C".into());
+    assert!(e.field_trace().is_empty());
+    let mut other = p.clone();
+    let i = other.windows(11).position(|w| w == b"youtube.com").unwrap();
+    other[i..i + 11].copy_from_slice(b"example.org");
+    e.process(&other, true, 5, &mut cap);
+    assert!(e.field_trace().is_empty());
+}

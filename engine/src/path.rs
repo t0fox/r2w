@@ -121,6 +121,7 @@ pub use followup::{
     public as public_endpoint,
 };
 mod early;
+mod trace;
 mod voice;
 struct Opening {
     reference_ttl: Option<u8>,
@@ -148,6 +149,7 @@ pub struct Engine {
     // Адаптер диагностики удерживает сильную ссылку только во время проверки.
     // При отмене ссылка освобождается даже при аварийной остановке задачи.
     pub diagnostic_hosts: std::sync::Weak<Vec<String>>,
+    trace: Option<trace::Trace>,
     flows: HashMap<Key, Flow>,
     syn: HashMap<Key, Opening>,
     early: early::Plans,
@@ -171,6 +173,15 @@ pub struct Engine {
     pub log: std::collections::VecDeque<String>,
 }
 impl Engine {
+    pub fn enable_field_trace(&mut self) {
+        self.trace = Some(Default::default());
+    }
+    pub fn field_trace(&self) -> Vec<[u32; 10]> {
+        self.trace
+            .as_ref()
+            .map(trace::Trace::snapshot)
+            .unwrap_or_default()
+    }
     pub fn network_epoch(&self) -> u64 {
         self.generation
     }
@@ -232,6 +243,9 @@ impl Engine {
         self.publish_counters();
         if context != self.network {
             self.domains = Default::default();
+        }
+        if self.trace.is_some() {
+            self.enable_field_trace();
         }
         self.network = context;
         self.flows.clear();
@@ -677,6 +691,10 @@ impl Engine {
                 || (data.len() == 74 && data[0] == 0)
                 || (data.first().is_some_and(|b| *b < 192) && self.media.contains_key(&k)))
         {
+            if let Some(tr) = &mut self.trace {
+                let discovery = out && data.len() == 74 && data.starts_with(&[0, 1, 0, 70]);
+                tr.packet(k, at, out, None, v.hop_limit, data.len(), discovery);
+            }
             self.voice(k, p, data, out, at, io);
             return None;
         }
@@ -685,6 +703,11 @@ impl Engine {
                 return None;
             }
             k.client_cid = client_cid(data, out)?;
+        }
+        if let Some(tr) = &mut self.trace
+            && peer.port() != 80
+        {
+            tr.packet(k, at, out, tcp.as_ref(), v.hop_limit, data.len(), false);
         }
         // Если сокет закрыли до ClientHello, освобождаем место сразу.
         // Запоздалое закрытие старого соединения не отменяет новый SYN.
@@ -1032,6 +1055,9 @@ impl Engine {
             self.syn.remove(&k);
             self.early.forget(&k);
             return None;
+        }
+        if let Some(tr) = &mut self.trace {
+            tr.identify(&k, &target.host);
         }
         if target.transport == 17 || target.endpoint.port() == 443 {
             self.protector

@@ -61,6 +61,16 @@ try {
     $helper=Get-SessionCleanupProcess
     $helper.Refresh()
     $cpu=$helper.TotalProcessorTime.TotalMilliseconds
+    if ($env:R2W_FIELD_METRICS -eq '1') {
+        $pathReport=Join-Path $base 'R2W.data\field.json'
+        for($i=0;$i -lt 15;$i++) {
+            if(Test-Path $pathReport){break}
+            Start-Sleep 1
+        }
+        $report=Get-Content $pathReport -Raw | ConvertFrom-Json
+        if ($report.Count -ne 2 -or $report[0].Count -ne 20) {throw 'Expected numeric field counters'}
+        foreach ($row in $report[1]) { if ($row.Count -ne 10) { throw 'Unexpected trace row' } }
+    }
     $watch=[Diagnostics.Stopwatch]::StartNew()
     if ((Test-Path "$runtime\state.json") -or !(Test-Path $state)) {throw 'Worker did not complete IPC handshake'}
     Write-Host 'Portable worker connected'

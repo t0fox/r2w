@@ -384,6 +384,7 @@ impl Service {
             probe: self.probe.lock().unwrap().clone(),
             cpu: self.metrics.0,
             memory: self.metrics.1,
+            field_trace: e.field_trace(),
             stats: e.live_stats(),
             path_checks: if brief {
                 Vec::new()
@@ -468,6 +469,9 @@ fn run(
     };
     let disk = Disk(std::env::current_exe()?.with_file_name("state.json"));
     let mut engine = Engine::default();
+    if owner.is_some() && std::env::args().nth(3).as_deref() == Some("--field-trace") {
+        engine.enable_field_trace();
+    }
     let (config, folded, cleaned) = disk.load_for_service()?;
     engine.config = config;
     if cleaned && owner.is_none() {

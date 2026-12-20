@@ -172,7 +172,11 @@ impl Session {
         let rt = Runtime::unpack(&c)?;
         let path = wide(&rt.path.join(FILES[0].0));
         let folder = wide(&rt.path);
-        let args = wide(Path::new(&format!("--session {}", std::process::id())));
+        let trace = if field_mode() { " --field-trace" } else { "" };
+        let args = wide(Path::new(&format!(
+            "--session {}{trace}",
+            std::process::id()
+        )));
         let mut launch = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -210,42 +214,7 @@ impl Session {
     fn request(&mut self, op: Command) -> io::Result<Snapshot> {
         let mut s = request_session(self.pid, op.clone())?;
         self.stop_acknowledged |= op == Command::Stop;
-        // Only the experimental portable panel writes this local, numeric snapshot.
-        // Never export a Snapshot, catalog, host, user setting or packet.
-        if std::env::var_os("R2W_FIELD_METRICS").as_deref() == Some(std::ffi::OsStr::new("1"))
-            && s.enabled
-            && let Ok(dir) = data()
-        {
-            let v = &s.stats;
-            let fields = [
-                v.packets,
-                v.applied,
-                v.ack,
-                v.connected,
-                v.protocol,
-                v.application,
-                v.timeouts,
-                v.local_errors,
-                v.syn_started,
-                v.syn_verified,
-                v.tls_alerts,
-                v.h3_started,
-                v.h3_completed,
-                v.h3_timeout,
-                v.voice_requests,
-                v.voice_replies,
-                v.voice_timeouts,
-                v.voice_in,
-                v.voice_out,
-                v.voice_stage as u64,
-            ];
-            if let Ok(bytes) = serde_json::to_vec(&fields) {
-                let tmp = dir.join("field.tmp");
-                if fs::write(&tmp, bytes).is_ok() {
-                    let _ = fs::rename(tmp, dir.join("field.json"));
-                }
-            }
-        }
+        write_field(&s);
         self.rt.forget_bootstrap();
         if s.version != VERSION {
             return Err(io::Error::other("Версия движка отличается от версии R2W."));
@@ -428,6 +397,47 @@ pub fn request(op: Command) -> io::Result<Snapshot> {
     }
     result
 }
+fn field_mode() -> bool {
+    std::env::var_os("R2W_FIELD_METRICS").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+fn write_field(s: &Snapshot) {
+    // Only the experimental portable panel writes this local, numeric snapshot.
+    // Never export a Snapshot, catalog, host, user setting or packet.
+    if field_mode()
+        && s.enabled
+        && let Ok(dir) = data()
+    {
+        let v = &s.stats;
+        let fields = [
+            v.packets,
+            v.applied,
+            v.ack,
+            v.connected,
+            v.protocol,
+            v.application,
+            v.timeouts,
+            v.local_errors,
+            v.syn_started,
+            v.syn_verified,
+            v.tls_alerts,
+            v.h3_started,
+            v.h3_completed,
+            v.h3_timeout,
+            v.voice_requests,
+            v.voice_replies,
+            v.voice_timeouts,
+            v.voice_in,
+            v.voice_out,
+            v.voice_stage as u64,
+        ];
+        if let Ok(bytes) = serde_json::to_vec(&(fields, &s.field_trace)) {
+            let tmp = dir.join("field.tmp");
+            if fs::write(&tmp, bytes).is_ok() {
+                let _ = fs::rename(tmp, dir.join("field.json"));
+            }
+        }
+    }
+}
 pub fn checkpoint() {
     let Ok(mut slot) = SESSION.try_lock() else {
         return;
@@ -436,7 +446,10 @@ pub fn checkpoint() {
         if !s.alive() {
             slot.take();
         } else if let Ok(brief) = request_session(s.pid, Command::Overview)
-            && brief.catalog_revision != s.revision
+            && {
+                write_field(&brief);
+                brief.catalog_revision != s.revision
+            }
         {
             let _ = s.request(Command::Status);
         }

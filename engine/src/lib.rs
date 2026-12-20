@@ -340,6 +340,8 @@ pub struct DcCheck {
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_trace: Vec<[u32; 10]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusions: Option<Exclusions>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
