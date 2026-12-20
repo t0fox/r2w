@@ -60,7 +60,7 @@ struct Flow {
     picked: Option<PlanRef>,
     resource: Option<u64>,
     reference_ttl: Option<u8>,
-    repeated: bool,
+    repeats: u8,
     received_payload: bool,
     client_fin: bool,
     signal: Option<BoxSignal>,
@@ -161,6 +161,8 @@ pub struct Engine {
     voice_serial: u64,
     next_id: u64,
     failed: HashMap<Target, Trial>,
+    // Временный порядок для нового сокета. Не является отказом или записью каталога.
+    stalled: HashMap<Target, (Instant, u16)>,
     domains: Domains,
     generation: u64,
     pub(crate) protector: Protector,
@@ -259,6 +261,7 @@ impl Engine {
         self.protector.reset();
         self.media.clear();
         self.failed.clear();
+        self.stalled.clear();
         self.own.clear();
         // До завершения исполнителя Quinn ещё может передать Initial после
         // сброса. Порт освобождает его владелец, в том числе при отмене.
@@ -347,7 +350,7 @@ impl Engine {
         }
         if let Some(signal) = f.signal {
             entry.fingerprint.observe(signal, f.reference_ttl);
-            if f.repeated && !f.received_payload {
+            if f.repeats != 0 && !f.received_payload {
                 entry.fingerprint.observe(BoxSignal::Repeat, None);
             }
             let catalog = &mut self.config.catalog;
@@ -415,6 +418,7 @@ impl Engine {
             .retain(|_, part| at.saturating_duration_since(part.at) < Duration::from_secs(5));
         self.failed
             .retain(|_, t| at.saturating_duration_since(t.last).as_secs() < 90);
+        self.stalled.retain(|_, (until, _)| at < *until);
         self.voice_tick(at);
         let lost: Vec<_> = self
             .flows
@@ -794,6 +798,7 @@ impl Engine {
                 f.received_payload |= !data.is_empty();
                 if !f.acked {
                     f.acked = true;
+                    self.stalled.remove(&f.target);
                     self.stats
                         .client_tls
                         .promote(f, ClientTlsLevel::Ack, "transport-only");
@@ -1222,6 +1227,17 @@ impl Engine {
                     }
                 }
             }
+            // Не подменяем точную привязку или проверенную подсказку.
+            // Уже отвергнутые варианты не возвращаем вперёд очереди.
+            if cached.is_none()
+                && probe.is_none()
+                && let Some(&(until, mask)) = self.stalled.get(&target)
+                && at < until
+                && let Some(i) = list.iter().position(|r| r.bit() & (mask | tried) == 0)
+                && i > 0
+            {
+                list[..=i].rotate_right(1);
+            }
             if tried != 0 {
                 self.stats.fallbacks += 1;
             }
@@ -1262,7 +1278,29 @@ impl Engine {
                 return None;
             }
             self.stats.retries += 1;
-            old.repeated |= old.target.transport == 6 && !old.acked;
+            if old.target.transport == 6 && !old.acked {
+                old.repeats = old.repeats.saturating_add(1);
+                // Клиент может закрыться до пятисекундного тайм-аута. Не меняем
+                // план внутри потока: ACK нельзя приписать конкретному повтору.
+                let elapsed = at.saturating_duration_since(old.start);
+                if old.repeats >= 3
+                    && elapsed >= Duration::from_secs(1)
+                    && elapsed < Duration::from_secs(5)
+                    && !old.client_fin
+                    && !old.received_payload
+                    && !old.superseded
+                    && !old.warm
+                    && !manual
+                    && !address_only
+                    && (self.stalled.len() < 128 || self.stalled.contains_key(&target))
+                {
+                    let entry = self.stalled.entry(target).or_insert((at, 0));
+                    if at >= entry.0 {
+                        *entry = (at + Duration::from_secs(20), 0);
+                    }
+                    entry.1 |= chosen.bit();
+                }
+            }
             self.flows.insert(k, old);
             return Some(chosen != Recipe::Direct);
         }
@@ -1350,7 +1388,7 @@ impl Engine {
                 None
             },
             reference_ttl,
-            repeated: false,
+            repeats: 0,
             received_payload: false,
             client_fin: false,
             signal: None,
@@ -1396,3 +1434,6 @@ fn udp_with_payload(packet: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
     reply[off - 4..off - 2].copy_from_slice(&(payload.len() as u16 + 8).to_be_bytes());
     Some(reply)
 }
+
+#[cfg(test)]
+mod stalled_tests;
