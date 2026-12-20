@@ -2,6 +2,7 @@
 //! Посылаем новый req_pq_multi без авторизации через свой SOCKS по фиксированной карте DC.
 //! Диагностика не обращается к сеансу пользователя или данным аккаунта.
 use engine::DcCheck;
+use futures_util::{StreamExt, stream};
 use std::{
     io,
     net::Ipv4Addr,
@@ -19,6 +20,41 @@ use tokio::{
 };
 
 pub type Results = Arc<Mutex<Vec<DcCheck>>>;
+
+// Как в r2o-telegram/src/diagnostics.rs, прогресс публикуется для каждого
+// маршрута независимо от соседних DC и второго класса трафика.
+const MAX_PARALLEL_ROUTES: usize = 3;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(13);
+
+fn routes() -> impl Iterator<Item = (u8, bool)> {
+    engine::TELEGRAM_DCS
+        .into_iter()
+        .flat_map(|dc| [(dc, false), (dc, true)])
+}
+
+pub(super) fn pending() -> Vec<DcCheck> {
+    routes()
+        .map(|(dc, media)| DcCheck {
+            via: String::new(),
+            dc,
+            media,
+            stage: "pending".into(),
+            ms: 0,
+        })
+        .collect()
+}
+
+async fn run_checks<F: Future<Output = DcCheck>>(report: &Results, check: impl Fn(u8, bool) -> F) {
+    stream::iter(routes().enumerate())
+        .for_each_concurrent(MAX_PARALLEL_ROUTES, |(index, (dc, media))| {
+            let result = check(dc, media);
+            async move {
+                let result = result.await;
+                report.lock().unwrap()[index] = result;
+            }
+        })
+        .await;
+}
 
 pub(crate) fn plain_probe_request() -> io::Result<([u8; 16], [u8; 40])> {
     let mut nonce = [0u8; 16];
@@ -148,40 +184,86 @@ pub async fn listen(
 ) {
     let activity = activity.as_ref();
     while let Some(_scope) = work.recv().await {
-        // Одна пара на каждый DC. Остановка сервера отменяет незавершённые проверки.
-        for (index, dc) in engine::TELEGRAM_DCS.into_iter().enumerate() {
-            let one = |media| async move {
-                let started = Instant::now();
-                let mut via = String::new();
-                let result = tokio::time::timeout(
-                    Duration::from_secs(13),
-                    exchange(11443, &mut via, dc, media, activity),
-                )
-                .await;
-                DcCheck {
-                    via,
-                    dc,
-                    media,
-                    stage: match result {
-                        Ok(Ok(true)) => "ok",
-                        Err(_) => "timeout",
-                        Ok(Ok(false)) => "invalid",
-                        Ok(Err(_)) => "unavailable",
-                    }
-                    .into(),
-                    ms: started.elapsed().as_millis() as u64,
+        // Без отделённых задач. Остановка сервера отменяет и активные проверки.
+        run_checks(&report, |dc, media| async move {
+            let started = Instant::now();
+            let mut via = String::new();
+            let result = tokio::time::timeout(
+                CHECK_TIMEOUT,
+                exchange(11443, &mut via, dc, media, activity),
+            )
+            .await;
+            DcCheck {
+                via,
+                dc,
+                media,
+                stage: match result {
+                    Ok(Ok(true)) => "ok",
+                    Err(_) => "timeout",
+                    Ok(Ok(false)) => "invalid",
+                    Ok(Err(_)) => "unavailable",
                 }
-            };
-            let (a, b) = tokio::join!(one(false), one(true));
-            let start = index * 2;
-            report.lock().unwrap()[start..start + 2].clone_from_slice(&[a, b]);
-        }
+                .into(),
+                ms: started.elapsed().as_millis() as u64,
+            }
+        })
+        .await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_chat_does_not_hide_media_or_block_later_dcs() {
+        let report = Arc::new(Mutex::new(pending()));
+        let checks = run_checks(&report, |dc, media| async move {
+            let slow = dc == 1 && !media;
+            if slow {
+                tokio::time::sleep(CHECK_TIMEOUT).await;
+            }
+            DcCheck {
+                dc,
+                media,
+                via: "test".into(),
+                stage: if slow { "timeout" } else { "ok" }.into(),
+                ms: 0,
+            }
+        });
+        tokio::pin!(checks);
+        assert!(futures_util::poll!(&mut checks).is_pending());
+        {
+            let rows = report.lock().unwrap();
+            assert_eq!(rows.len(), 12);
+            assert_eq!(rows[0].stage, "pending");
+            assert!(rows[1..].iter().all(|r| r.stage == "ok"));
+            assert!(rows.iter().map(|r| (r.dc, r.media)).eq(routes()));
+        }
+        checks.await;
+        assert_eq!(report.lock().unwrap()[0].stage, "timeout");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_checks_use_four_waves_of_three_on_full_timeout() {
+        let report = Arc::new(Mutex::new(pending()));
+        let started = tokio::time::Instant::now();
+        run_checks(&report, |dc, media| async move {
+            tokio::time::sleep(CHECK_TIMEOUT).await;
+            DcCheck {
+                dc,
+                media,
+                via: String::new(),
+                stage: "timeout".into(),
+                ms: 13000,
+            }
+        })
+        .await;
+        assert_eq!(started.elapsed(), CHECK_TIMEOUT * 4);
+        let rows = report.lock().unwrap();
+        assert!(rows.iter().all(|r| r.stage == "timeout"));
+        assert!(rows.iter().map(|r| (r.dc, r.media)).eq(routes()));
+    }
 
     #[tokio::test]
     #[ignore = "Требуется доступ к Telegram через CFProxy"]

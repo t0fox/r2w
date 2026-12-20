@@ -1,0 +1,144 @@
+// Компактный список живых поисков из R2O e34cb8a, panel.css:3870–3936.
+// Текст и время обновляются отдельно от анимированной полосы состояния.
+import { D, LiveLine, Card, Line, Label, Mono, Glyph } from "base.slint";
+import { ScrollView } from "std-widgets.slint";
+
+component SearchHead inherits Rectangle {
+    in property <LiveLine> entry;
+    private property <bool> narrow: self.width < 630px;
+    private property <color> ink: entry.data.tone == 0 ? D.dim : D.tone(entry.data.tone);
+    private property <length> tag: self.width - 116px;
+    private property <length> end: narrow ? self.tag : self.tag * 0.63;
+    background: entry.data.opened || hit.has-hover ? D.raised : transparent;
+    border-color: keyboard.has-focus ? D.focus : transparent;
+    border-radius: 8px; border-width: 1px;
+    animate background, border-color {duration: D.fast;}
+    accessible-role: button;
+    accessible-label: entry.data.label + " · " + entry.address + " · " + entry.phase + " · " + entry.elapsed + " · " + entry.data.note;
+    accessible-action-default => { D.action(entry.data.id); }
+    keyboard := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {D.action(root.entry.data.id); return accept;}
+            return reject;
+        }
+    }
+    Rectangle {
+        width: 7px; height: 7px; border-radius: 4px; background: root.ink;
+        x: 7px; y: root.narrow ? 22px : (parent.height - 7px)/2;
+        animate background {duration: D.fast;}
+    }
+    Label {
+        x: 26px; y: root.narrow ? 5px : 10px; height: 21px; width: root.end - self.x - 12px;
+        text: root.entry.data.label; font-size: 13.6px; font-weight: 700;
+    }
+    Mono {
+        x: 26px; y: root.narrow ? 27px : 33px; height: 17px; width: root.end - self.x - 12px;
+        text: root.entry.address; font-size: 11.36px;
+    }
+    status := Label {
+        x: root.narrow ? 26px : root.end; y: root.narrow ? 48px : 17px;
+        width: root.narrow ? min(self.preferred-width + 2px, root.width * 0.6) : root.tag - self.x;
+        height: 19px; text: root.entry.phase; font-size: root.narrow ? 11.84px : 12.64px;
+        color: root.ink;
+    }
+    Rectangle {
+        x: root.narrow ? status.x + status.width + 10px : root.end;
+        y: root.narrow ? 56px : 42px;
+        width: root.narrow ? parent.width - self.x - 8px : root.tag - self.x;
+        height: 3px; border-radius: 2px; background: D.line;
+        Rectangle {
+            x: 0px; width: parent.width * root.entry.data.step / 4; border-radius: 2px; background: root.ink;
+            animate width {duration: D.motion ? 240ms : 0ms; easing: ease-out;}
+        }
+    }
+    Mono {
+        x: root.tag + 5px; width: 75px; y: root.narrow ? 11px : (parent.height - 24px)/2;
+        height: 24px; horizontal-alignment: right; text: root.entry.elapsed; font-size: 12.96px; color: D.sub;
+    }
+    if root.entry.check: Glyph {
+        x: parent.width - 23px; width: 16px; height: 16px; y: root.narrow ? 15px : (parent.height - 16px)/2;
+        source: @image-url("assets/arrow.svg"); ink: hit.has-hover ? D.acc : D.sub;
+    }
+    if !root.entry.check: Path {
+        x: parent.width - 22px; y: root.narrow ? 18px : (parent.height - self.height)/2;
+        width: 13px; height: 10px; stroke-width: 1.5px; viewbox-width: 12; viewbox-height: 10;
+        private property <float> edge: root.entry.data.opened ? 7 : 3;
+        stroke: root.entry.data.opened ? D.acc : D.sub;
+        animate edge {duration: D.motion ? 240ms : 0ms; easing: ease-out;}
+        MoveTo {x: 1; y: parent.edge;}
+        LineTo {x: 6; y: 10 - parent.edge;}
+        LineTo {x: 11; y: parent.edge;}
+    }
+    hit := TouchArea {mouse-cursor: pointer; clicked => {keyboard.focus(); D.action(root.entry.data.id);}}
+}
+
+component PageArrow inherits Rectangle {
+    in property <bool> back;
+    in property <bool> enabled;
+    width: 36px; height: 36px; border-radius: 8px;
+    border-color: keyboard.has-focus ? D.focus : hit.has-hover && enabled ? D.line-strong : D.line;
+    border-width: 1px; background: hit.has-hover && enabled ? D.hover : D.raised;
+    opacity: enabled ? 1 : 0.4;
+    animate background, border-color {duration: D.fast;}
+    accessible-role: button;
+    accessible-label: back ? "Предыдущая страница поисков" : "Следующая страница поисков";
+    accessible-action-default => {root.turn();}
+    function turn() {
+        if self.enabled {D.action(self.back ? "live-prev" : "live-next");}
+    }
+    keyboard := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {root.turn(); return accept;}
+            if event.text == Key.LeftArrow {D.action("live-prev"); return accept;}
+            if event.text == Key.RightArrow {D.action("live-next"); return accept;}
+            return reject;
+        }
+    }
+    Path {
+        width: 8px; height: 12px; stroke-width: 1.5px; stroke: D.sub;
+        commands: root.back ? "M7 1L2 6L7 11" : "M1 1L6 6L1 11";
+    }
+    hit := TouchArea {enabled: root.enabled; mouse-cursor: pointer; clicked => {keyboard.focus(); root.turn();}}
+}
+
+export component LiveCard inherits Card {
+    vertical-stretch: 1;
+    private property <length> pad: self.width < 670px ? 12px : 20px;
+    scroll := ScrollView {
+        x: root.pad; y: 7px; width: parent.width - 2*root.pad; height: parent.height - 65px;
+        content-width: self.visible-width;
+        private property <int> revision: D.live-revision;
+        changed revision => {if self.opened < 0 {self.content-y = 0px;}}
+        private property <int> opened: D.live-open-index;
+        private property <length> head-height: self.visible-width < 630px ? 75px : 63px;
+        // Высота меняется после раскрытия. Дожидаемся фактического размера списка.
+        private property <length> reveal: self.opened < 0 ? 1px :
+            min(0px, max(self.visible-height - self.content-height, -self.opened * self.head-height));
+        changed reveal => {
+            if self.opened >= 0 {self.content-y = self.reveal;}
+        }
+        VerticalLayout {
+            width: scroll.visible-width;
+            if D.live-lines.length == 0: Label {
+                height: 66px; width: scroll.visible-width; font-size: 13px;
+                text: "Нет подходящих поисков. Измените фильтр или дождитесь новых событий.";
+                wrap: word-wrap; color: D.sub; horizontal-alignment: center;
+            }
+            for item in D.live-lines: Rectangle {
+                height: item.data.depth > 0 ? 67px : scroll.head-height;
+                if item.data.depth == 0: Rectangle {height: 1px; y: 0px; background: D.line;}
+                if item.data.depth == 0: SearchHead {y: 1px; height: parent.height - 1px; entry: item;}
+                if item.data.depth > 0: Line {data: item.data; clicked => {D.action(item.data.id);}}
+            }
+        }
+    }
+    Rectangle {
+        x: root.pad; y: scroll.y + scroll.height; width: scroll.width; height: 55px;
+        Rectangle {y: 0px; height: 1px; background: D.line;}
+        Label {x: 0px; text: D.live-range; color: D.sub; font-size: 12.8px;}
+        PageArrow {x: parent.width - 80px; back: true; enabled: !D.live-first;}
+        PageArrow {x: parent.width - 36px; enabled: !D.live-last;}
+    }
+}

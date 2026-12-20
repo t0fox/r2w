@@ -15,6 +15,8 @@ const ADDRESS_LIMIT: usize = 32;
 pub struct Check {
     pub target: Target,
     generation: u64,
+    // Уникален внутри поколения, в том числе у повторных ручных проверок.
+    ticket: u64,
     // Номер клиентского потока начинается с 1. Ноль оставлен для кнопки диагностики.
     request: u64,
     recipe: Recipe,
@@ -34,10 +36,13 @@ pub struct RawEvidence {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct QuicSeries {
     pub first_status: Option<u16>,
+    pub last_completed_status: Option<u16>,
     pub requests: u32,
     pub completed: u32,
     pub datagrams: u64,
     pub body_bytes: u64,
+    /// Сумма тел завершённых ответов. Незаконченный последний GET исключён.
+    pub completed_bytes: u64,
     pub app_bytes: u64,
     pub budget_passed: bool,
 }
@@ -62,30 +67,48 @@ impl Check {
         self.at + RETAIN
     }
     fn same(&self, c: &Check) -> bool {
-        self.recipe == c.recipe
+        self.ticket == c.ticket
+            && self.recipe == c.recipe
             && self.generation == c.generation
             && self.request == c.request
             && self.target == c.target
+    }
+
+    fn same_queue_key(&self, c: &Check) -> bool {
+        let (a, b) = (&self.target, &c.target);
+        // r2o_discovery_task_key для домена. Ручная проверка привязана к
+        // выбранной паре DNS и адреса. Между интерфейсами её не переносим.
+        self.generation == c.generation
+            && (a == b
+                || self.request != 0
+                    && c.request != 0
+                    && a.network == b.network
+                    && a.interface == b.interface
+                    && a.transport == b.transport
+                    && a.endpoint.is_ipv6() == b.endpoint.is_ipv6()
+                    && a.host == b.host)
     }
 }
 
 struct Queued {
     check: Check,
-    queued_event: u64,
+    // Последний адрес того же имени на случай, если первый уже устарел.
+    alternate: Option<Box<Check>>,
     hot_event: u64,
 }
 impl Queued {
     fn rank(&self, now: Instant) -> (bool, u64, u64) {
         if now.saturating_duration_since(self.check.at) >= RETAIN / 2 {
-            (false, self.queued_event, 0)
+            (false, self.check.ticket, 0)
         } else {
-            (true, u64::MAX - self.hot_event, self.queued_event)
+            (true, u64::MAX - self.hot_event, self.check.ticket)
         }
     }
 }
 
 struct Active {
     check: Check,
+    alternate: Option<Box<Check>>,
     started: Instant,
 }
 
@@ -147,6 +170,7 @@ impl Followup {
         self.enqueue(Check {
             target: t.clone(),
             generation: f.generation,
+            ticket: 0,
             request: f.id,
             // До извлечения из очереди это последний неудачный план клиента.
             recipe: f.recipe,
@@ -154,47 +178,86 @@ impl Followup {
         });
     }
 
-    fn enqueue(&mut self, c: Check) {
-        self.prune(c.at);
-        if let Some(entry) = self
-            .queue
-            .iter_mut()
-            .find(|job| job.check.target == c.target)
-        {
-            self.event_sequence = self.event_sequence.wrapping_add(1);
-            entry.hot_event = self.event_sequence;
-            entry.check.request = c.request;
-            entry.check.recipe = c.recipe;
-            return;
-        }
-        let peer = (c.target.transport, c.target.endpoint);
-        if [true, false]
+    fn busy(&self, t: &Target) -> bool {
+        let peer = (t.transport, t.endpoint);
+        [true, false]
             .iter()
             .any(|&direct| self.recent.contains_key(&(peer.0, peer.1, direct)))
             || self
                 .queue
                 .iter()
                 .any(|entry| (entry.check.target.transport, entry.check.target.endpoint) == peer)
+    }
+
+    fn enqueue(&mut self, c: Check) {
+        self.prune(c.at);
+        let busy = self.busy(&c.target);
+        if let Some(entry) = self
+            .queue
+            .iter_mut()
+            .find(|job| job.check.same_queue_key(&c))
         {
+            self.event_sequence = self.event_sequence.wrapping_add(1);
+            entry.hot_event = self.event_sequence;
+            // Сигнал с другого IP меняет лишь приоритет. Номер потока и
+            // результат должны по-прежнему относиться к исходному адресу.
+            if entry.check.target == c.target {
+                entry.check.request = c.request;
+                entry.check.recipe = c.recipe;
+            } else if !busy {
+                entry.alternate = Some(Box::new(Check {
+                    ticket: entry.check.ticket,
+                    at: entry.check.at,
+                    ..c
+                }));
+            }
             return;
+        }
+        if busy {
+            return;
+        }
+        // Адрес уже получил собственную задачу, резерв больше не нужен.
+        for entry in &mut self.queue {
+            if entry.alternate.as_ref().is_some_and(|a| {
+                a.target.transport == c.target.transport && a.target.endpoint == c.target.endpoint
+            }) {
+                entry.alternate = None;
+            }
         }
         self.push(c);
     }
-    fn push(&mut self, c: Check) {
+    fn push(&mut self, mut c: Check) {
         if self.queue.len() >= LIMIT {
             self.deferred += 1;
             return;
         }
         self.event_sequence = self.event_sequence.wrapping_add(1);
+        c.ticket = self.event_sequence;
         self.queue.push(Queued {
             check: c,
-            queued_event: self.event_sequence,
+            alternate: None,
             hot_event: self.event_sequence,
         });
     }
     pub(super) fn cancel(&mut self, target: &Target) {
         let n = self.queue.len();
-        self.queue.retain(|c| &c.check.target != target);
+        self.queue.retain_mut(|entry| {
+            if entry
+                .alternate
+                .as_ref()
+                .is_some_and(|c| &c.target == target)
+            {
+                entry.alternate = None;
+            }
+            if &entry.check.target != target {
+                return true;
+            }
+            let Some(replacement) = entry.alternate.take() else {
+                return false;
+            };
+            entry.check = *replacement;
+            true
+        });
         self.cancelled += (n - self.queue.len()) as u64;
         self.hints.remove(target);
     }
@@ -225,14 +288,14 @@ impl Followup {
         let &(recipe, time) = self.hints.get(t)?;
         (at.saturating_duration_since(time) < RETAIN).then_some(recipe)
     }
-    fn pop(&mut self, at: Instant) -> Option<Check> {
+    fn pop(&mut self, at: Instant) -> Option<Queued> {
         let i = self
             .queue
             .iter()
             .enumerate()
             .min_by_key(|(_, entry)| entry.rank(at))?
             .0;
-        Some(self.queue.swap_remove(i).check)
+        Some(self.queue.swap_remove(i))
     }
 }
 
@@ -284,7 +347,7 @@ impl Engine {
                 wait_ms: at.saturating_duration_since(e.check.at).as_millis() as u64,
                 elapsed_ms: None,
                 cancelled: at > e.check.deadline() || !self.check_matches(&e.check),
-                promoted: e.hot_event != e.queued_event,
+                promoted: e.hot_event != e.check.ticket,
             }))
             .collect()
     }
@@ -346,6 +409,7 @@ impl Engine {
         self.checks.enqueue(Check {
             target: target.clone(),
             generation: self.generation,
+            ticket: 0,
             request: 0,
             recipe: Recipe::Direct,
             at,
@@ -395,7 +459,15 @@ impl Engine {
         {
             return None;
         }
-        while let Some(mut c) = self.checks.pop(at) {
+        while let Some(entry) = self.checks.pop(at) {
+            let mut c = entry.check;
+            let mut alternate = entry.alternate;
+            if !self.check_matches(&c)
+                && let Some(next) = alternate.take()
+                && !self.checks.busy(&next.target)
+            {
+                c = *next;
+            }
             if self.check_matches(&c)
                 && let Some(recipe) = self.check_plan(&c)
             {
@@ -417,6 +489,7 @@ impl Engine {
                 );
                 self.checks.running.push(Active {
                     check: c.clone(),
+                    alternate,
                     started: at,
                 });
                 self.checks.gate.started(at);
@@ -441,6 +514,32 @@ impl Engine {
             && Instant::now() <= c.deadline()
             && self.checks.running.iter().any(|a| a.check.same(c))
     }
+
+    /// DNS больше не подтверждает первый адрес. Новая цель должна заново
+    /// пройти очередь, лимиты запуска, проверку маршрута и DNS.
+    pub fn check_dns_changed(&mut self, c: &Check) {
+        if !self.check_current(c) {
+            return;
+        }
+        let Some(next) = self
+            .checks
+            .running
+            .iter_mut()
+            .find(|a| a.check.same(c))
+            .and_then(|a| a.alternate.take())
+        else {
+            return;
+        };
+        if self.check_matches(&next)
+            && !self
+                .checks
+                .queue
+                .iter()
+                .any(|q| q.check.same_queue_key(&next))
+        {
+            self.checks.enqueue(*next);
+        }
+    }
     pub fn register_http3(&mut self, c: &Check, port: u16) -> bool {
         if port == 0 || c.target.transport != 17 || !self.check_current(c) {
             return false;
@@ -448,14 +547,14 @@ impl Engine {
         if let std::collections::hash_map::Entry::Vacant(slot) =
             self.own_udp.entry((port, c.target.endpoint))
         {
-            slot.insert((c.generation, c.request));
+            slot.insert((c.generation, c.ticket));
             return true;
         }
         false
     }
     pub fn unregister_http3(&mut self, c: &Check, port: u16) {
         let key = (port, c.target.endpoint);
-        if self.own_udp.get(&key) == Some(&(c.generation, c.request)) {
+        if self.own_udp.get(&key) == Some(&(c.generation, c.ticket)) {
             self.own_udp.remove(&key);
         }
     }
@@ -487,7 +586,7 @@ impl Engine {
     ) {
         if c.target.transport == 17 {
             self.own_udp.retain(|(_, peer), id| {
-                *peer != c.target.endpoint || *id != (c.generation, c.request)
+                *peer != c.target.endpoint || *id != (c.generation, c.ticket)
             });
         }
         let Some(i) = self.checks.running.iter().position(|a| a.check.same(&c)) else {
@@ -505,13 +604,22 @@ impl Engine {
         if let Some(outcome) = outcome {
             use CheckOutcome::*;
             let s = &mut self.stats;
+            // Сбой DNS или отмена до запуска Quinn не имеют кода ответа.
+            if c.target.transport == 17 {
+                s.h3_first_status = series.and_then(|batch| batch.first_status);
+            }
             if let Some(batch) = series.filter(|_| c.target.transport == 17) {
-                s.h3_first_status = batch.first_status;
                 s.h3_series += u64::from(batch.requests > 1);
                 s.h3_requests += u64::from(batch.requests);
                 s.h3_responses += u64::from(batch.completed);
                 s.h3_datagrams += batch.datagrams;
                 s.h3_series_bytes += batch.body_bytes;
+                // Сохраняем объём полных ответов и при обрыве повтора.
+                // Результат проверки определяет только её последний поток.
+                if let Some(status) = batch.last_completed_status {
+                    s.h3_last_status = Some(status);
+                }
+                s.h3_bytes += batch.completed_bytes;
                 s.h3_app_bytes += batch.app_bytes;
                 s.h3_budget_passed += u64::from(batch.budget_passed);
             }
@@ -542,7 +650,10 @@ impl Engine {
                 ) if body_bytes <= 256 * 1024 && status != 304 => {
                     s.h3_completed += 1;
                     s.h3_last_status = Some(status);
-                    s.h3_bytes += body_bytes;
+                    if series.is_none() {
+                        s.h3_first_status = Some(status);
+                        s.h3_bytes += body_bytes;
+                    }
                     if status < 400 {
                         s.h3_ok += 1;
                         Some(true)
@@ -559,6 +670,9 @@ impl Engine {
                     },
                 ) if status != 304 && (1..=256 * 1024).contains(&body_bytes) => {
                     s.h3_progress += 1;
+                    if series.is_none() {
+                        s.h3_first_status = Some(status);
+                    }
                     s.h3_progress_status = Some(status);
                     s.h3_partial_bytes += body_bytes;
                     // Данные продолжают поступать, но конец ответа не проверен.
@@ -641,6 +755,161 @@ impl Engine {
 mod tests {
     use super::*;
     #[test]
+    fn rotating_addresses_promote_the_original_task_without_rebinding_its_flow() {
+        let at = Instant::now();
+        let task = |request, addr: &str| Check {
+            target: Target::new("A", 1, addr.parse().unwrap(), b"example.org", SHAPE_QUIC, 0)
+                .unwrap(),
+            at,
+            generation: 1,
+            ticket: 0,
+            request,
+            recipe: Recipe::Direct,
+        };
+        let mut q = Followup::default();
+        let first = task(1, "93.184.216.10:443");
+        q.enqueue(first.clone());
+        q.enqueue(task(2, "[2606:4700::1111]:443"));
+        let mut other_path = task(3, "93.184.216.11:443");
+        other_path.target.interface = 2;
+        q.enqueue(other_path);
+        q.enqueue(task(0, "93.184.216.12:443"));
+        q.enqueue(task(4, "93.184.216.13:443"));
+        assert_eq!(q.queue.len(), 4);
+        let promoted = q.pop(at).unwrap().check;
+        assert_eq!(promoted.request, first.request);
+        assert_eq!(promoted.target, first.target);
+        assert_eq!(q.pop(at).unwrap().check.request, 0);
+        assert_eq!(q.pop(at).unwrap().check.request, 3);
+        assert_eq!(q.pop(at).unwrap().check.request, 2);
+        q.enqueue(first.clone());
+        q.enqueue(task(5, "93.184.216.14:443"));
+        q.cancel(&first.target);
+        let replacement = q.pop(at).unwrap().check;
+        assert_eq!(replacement.request, 5);
+        assert_eq!(
+            replacement.target.endpoint,
+            "93.184.216.14:443".parse().unwrap()
+        );
+        assert_eq!(replacement.deadline(), first.deadline());
+    }
+
+    #[test]
+    fn dns_change_preserves_only_the_latest_address_with_the_original_deadline() {
+        let at = Instant::now();
+        let mut e = Engine::default();
+        e.reset("A".into());
+        e.tick(at);
+        for id in 1..=3 {
+            let target = Target::new(
+                "A",
+                1,
+                SocketAddr::from(([93, 184, 216, id], 443)),
+                b"example.org",
+                SHAPE_QUIC,
+                0,
+            )
+            .unwrap();
+            let request = u64::from(id);
+            e.failed.insert(
+                target.clone(),
+                Trial {
+                    direct_reset: None,
+                    fingerprint: Default::default(),
+                    signal: None,
+                    attempt: 0,
+                    tried: 0,
+                    last: at,
+                    last_flow: request,
+                },
+            );
+            e.checks.enqueue(Check {
+                target,
+                at,
+                generation: e.generation,
+                ticket: 0,
+                request,
+                recipe: Recipe::Direct,
+            });
+        }
+        let old = e.next_check(at).unwrap();
+        assert_eq!(old.request, 1);
+        e.check_dns_changed(&old);
+        e.check_dns_changed(&old);
+        e.complete_check(old.clone(), CheckOutcome::H3Dns);
+        assert_eq!(e.live_stats().pending_checks, 1);
+        assert!(e.next_check(at).is_none());
+        let next = e.next_check(at + Duration::from_secs(1)).unwrap();
+        assert_eq!(next.request, 3);
+        assert_eq!(next.deadline(), old.deadline());
+        assert_ne!(next.ticket, old.ticket);
+        e.check_dns_changed(&old);
+        e.complete_check(next, CheckOutcome::H3Dns);
+        assert_eq!(e.live_stats().pending_checks, 0);
+    }
+
+    #[test]
+    fn late_manual_report_does_not_remove_the_next_socket_or_replace_its_result() {
+        let at = Instant::now();
+        let mut e = Engine::default();
+        e.reset("A".into());
+        e.tick(at);
+        let t = Target::new(
+            "A",
+            1,
+            "93.184.216.10:443".parse().unwrap(),
+            b"example.org",
+            SHAPE_QUIC,
+            0,
+        )
+        .unwrap();
+        let begin = |e: &mut Engine, now| {
+            e.checks.confirmed(&t, now);
+            assert!(e.request_http3(&t, now));
+            let check = e.next_check(now).unwrap();
+            assert!(e.register_http3(&check, 32100));
+            check
+        };
+        let old = begin(&mut e, at);
+        // Запись Windows CI №53, 12 полных ответов по 251 байту.
+        e.complete_report(
+            old.clone(),
+            CheckOutcome::Http3 {
+                status: 301,
+                body_bytes: 251,
+            },
+            Some(QuicSeries {
+                first_status: Some(301),
+                last_completed_status: Some(301),
+                requests: 12,
+                completed: 12,
+                datagrams: 55,
+                body_bytes: 3012,
+                completed_bytes: 3012,
+                app_bytes: 5795,
+                budget_passed: true,
+            }),
+        );
+        assert_eq!((e.stats.h3_bytes, e.stats.h3_series_bytes), (3012, 3012));
+        assert_eq!((e.stats.h3_ok, e.stats.h3_responses), (1, 12));
+        assert_eq!(e.stats.h3_first_status, Some(301));
+
+        let next = begin(&mut e, at + REFRESH);
+        assert!(!e.check_current(&old));
+        e.unregister_http3(&old, 32100);
+        assert!(e.own_udp.contains_key(&(32100, t.endpoint)));
+        e.complete_check(old, CheckOutcome::H3Timeout);
+        assert!(e.own_udp.contains_key(&(32100, t.endpoint)));
+        assert!(e.check_current(&next));
+        assert_eq!((e.stats.h3_timeout, e.live_stats().running_checks), (0, 1));
+        e.complete_check(next, CheckOutcome::H3Dns);
+        assert!(e.own_udp.is_empty());
+        assert_eq!(e.stats.h3_first_status, None);
+        assert_eq!(e.stats.h3_last_status, Some(301));
+        assert_eq!((e.stats.h3_ok, e.stats.h3_dns), (1, 1));
+    }
+
+    #[test]
     fn manual_http3_uses_only_recent_quic_and_does_not_promote_a_plan() {
         let at = Instant::now();
         let mut e = Engine::default();
@@ -698,10 +967,12 @@ mod tests {
         let c = e.next_check(at).unwrap();
         let report = Some(QuicSeries {
             first_status: Some(200),
+            last_completed_status: Some(200),
             requests: 2,
             completed: 1,
             datagrams: 9,
             body_bytes: 143,
+            completed_bytes: 143,
             app_bytes: 190,
             budget_passed: false,
         });
@@ -715,14 +986,17 @@ mod tests {
             report,
         );
         let s = e.live_stats();
-        assert_eq!((s.h3_first_status, s.h3_last_status), (Some(200), None));
+        assert_eq!(
+            (s.h3_first_status, s.h3_last_status),
+            (Some(200), Some(200))
+        );
         assert_eq!(
             (s.h3_series, s.h3_requests, s.h3_responses, s.h3_timeout),
             (1, 2, 1, 1)
         );
         assert_eq!(
             (s.h3_completed, s.h3_ok, s.h3_bytes, s.h3_budget_passed),
-            (0, 0, 0, 0)
+            (0, 0, 143, 0)
         );
         assert_eq!(
             (s.h3_datagrams, s.h3_series_bytes, s.h3_app_bytes),

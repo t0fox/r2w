@@ -21,7 +21,7 @@ groups = [
     ("panel", "exclusions", "Адаптер", "desktop/src/exclusion_files.rs", "Редактор, TXT, добавление из коробки и согласование версии списка. Российская база роутера отдельно не загружается."),
     ("panel", "policies", "Платформа", "service/src/network.rs", "Состояние локальной сети определяется в Windows. Политики Keenetic не управляют компьютером."),
     ("panel", "cpu_history", "Адаптер", "desktop/src/resources.rs", "История CPU и памяти в панели Windows, до 5760 архивных точек."),
-    ("panel", "diagnostic_export", "Адаптер", "desktop/src/diagnostics.rs", "Ограниченный JSON без имён и адресов. Доступен последний снимок при задержке IPC."),
+    ("panel", "diagnostic_export", "Адаптер", "desktop/src/diagnostics.rs", "JSON до 448 КиБ. Внутри отчёта связи событий с очередью обезличены. При задержке IPC используется последний снимок."),
     ("datapath", "diagnostic_evidence/video", "Частично", "desktop/src/diagnostics.rs", "По именованным видеоузлам видны локальные отказы QUIC, ответы TLS и тайм-ауты. Нет полного журнала байтов видеопотока."),
     ("telegram", "system_dns", "Платформа", "service/src/telegram/policy.rs", "Адреса маршрута разрешаются в Windows. Отдельный DNS-сервис не устанавливается."),
     ("controller", "catalog", "Адаптер", "engine/src/boxes.rs", "Отпечатки, совместимость, перенос привязки и идентификаторы хранятся в каталоге Windows."),
@@ -32,22 +32,26 @@ groups = [
     ("core", "h3", "Адаптер", "service/src/http3.rs", "HTTP/3 через Quinn и h3, TLS 1.3, ALPN, статус, длина, диапазон и завершение потока."),
     ("core", "raw_flow", "Адаптер", "service/src/raw_probe.rs", "TCP-сокет Windows, наблюдение сегментов и проверка подтверждения по номерам последовательности."),
     ("core", "httpup quic_ranges quic_snapshot udp_plan", "Частично", "engine/src/discovery.rs", "Обработка HTTP и совместимых операций над QUIC Initial. Не все операции UDP исполняются на Windows."),
-    ("core", "telegram_cf telegram_mtproto", "Адаптер", "service/src/tg_check.rs", "Собственная проверка DC через SOCKS5 и разбор с помощью библиотеки прокси."),
+    ("core", "telegram_cf telegram_mtproto", "Адаптер", "service/src/tg_check.rs", "До трёх одновременных проверок DC через SOCKS5 и разбор с помощью библиотеки прокси."),
     ("core", "process_diagnostics memory_diagnostics error_text lib random", "Платформа", "desktop/src/resources.rs", "Метрики процессов через Windows API. Служебные функции входят в зависимость."),
     ("controller", "saved_state portable_atomic network_scope", "Адаптер", "engine/src/win.rs", "Своё хранилище с областью действия по сети и интерфейсу. Обмен каталогом с роутером отсутствует."),
     ("controller", "domain", "Перенос", "engine/src/domain.rs", "Нормализация и регистрируемые зоны по 10 334 правилам PSL. Данные и функции сверяются с R2O."),
     ("controller", "discovery/outcomes/client", "Адаптер", "engine/src/path/client_tls.rs", "Уровни доказательства, владелец, смена ревизии, отзыв и восстановление. WinDivert не сообщает все потери."),
-    ("controller", "discovery/outcomes discovery/outcomes/*", "Частично", "engine/src/learning.rs", "Воспроизведены стоимость и старение. Агрегаты для произвольных рецептов отсутствуют."),
+    ("controller", "discovery/outcomes discovery/outcomes/*", "Частично", "engine/src/learning.rs", "Перенесены стоимость, старение и ранжирование истории TLS по ID и программе. Агрегаты для произвольных рецептов отсутствуют."),
     ("controller", "groups", "Перенос", "engine/src/domain_state/groups.rs", "Группы по наблюдениям, исключения и восстановление. Источники измерений TLS и область сети задаёт адаптер Windows."),
     ("controller", "tcp_order tcp_order_live", "Адаптер", "engine/src/synthesis.rs", "До девяти комбинаций двух разрезов SNI и порядка трёх сегментов через компилятор R2O. Сверка с MultiCutOrder на 252 вариантах."),
     ("controller", "discovery discovery/* compose tcp_profile", "Частично", "engine/src/discovery.rs", "Базовые и синтезированные планы, точная область действия, очередь, подбор и история. Состав операций ограничен поддержкой Windows."),
     ("controller", "voice_*", "Частично", "engine/src/path/voice.rs", "Действующая пара сокетов, IP Discovery, STUN, RTP. Серия активных измерений и стрим отдельно не реализованы."),
-    ("controller", "diagnostics diagnostics/* live now_ms sched_log", "Адаптер", "service/src/main.rs", "Локальные снимки состояния и журнал. Нет полной телеметрии роутера."),
+    ("controller", "diagnostics diagnostics/* live now_ms sched_log", "Адаптер", "service/src/main.rs", "Снимки и журнал, стадии до и после ACK и повторные отказы. Нет полной телеметрии роутера."),
     ("controller", "classify* detect_cli ask hello ech trigger", "Частично", "engine/src/path.rs", "Разбор реального клиентского обмена. Профили ECH и все вердикты контроллера не перенесены."),
     ("controller", "https_probe initial_https_recovery r2o_fallback r2o_tls response tls12 verify http_search", "Частично", "engine/src/path/followup.rs", "Отдельная проверка прямого TLS на наблюдавшейся цели и проверка HTTP. Без доказательства Finished и входа в аккаунт."),
-    ("controller", "r2o_quic_http3", "Адаптер", "service/src/http3.rs", "До 27 последовательных GET в одном соединении, проверка роста после 50 датаграмм. Общие пределы 320 датаграмм, 256 КиБ и 5 с. Полное тело, прогресс и ошибки учитываются отдельно."),
+    ("controller", "r2o_quic_http3", "Адаптер", "service/src/http3.rs", "До 27 последовательных GET в одном соединении, проверка роста после 50 датаграмм. Общие пределы 320 датаграмм, 256 КиБ и 5 с. Учитывается объём всех полных ответов серии, прогресс и ошибки."),
     ("controller", "quic_* r2o_quic_*", "Частично", "engine/src/path.rs", "Обработка Initial и сверка CID. Данные QUIC клиента остаются зашифрованными."),
-    ("controller", "r2o_resource* r2o_rx_volume r2o_late_rx recv_ttl", "Пробел", "engine/src/path.rs", "Нет полной оценки выдачи ресурса, позднего ответа и объёма загрузки."),
+    ("controller", "r2o_resource_limit", "Адаптер", "engine/src/path/followup/limit.rs", "Допуск фоновых задач по нагрузке CPU и доступной памяти Windows. Датчиков NFQUEUE и conntrack нет."),
+    ("controller", "r2o_rx_volume", "Частично", "engine/src/path/volume.rs", "Пассивное сравнение незавершённых загрузок с контролем на том же запросе. Нет активной пробы объёма по имени."),
+    ("controller", "r2o_late_rx", "Частично", "engine/src/path/client_tls.rs", "Учитываются поздний ответ и отказ конкретного соединения. Нет десятиминутного поиска имени по адресу после потери точного потока."),
+    ("controller", "r2o_resource", "Пробел", "service/src/network.rs", "Проверка сайта не извлекает вложенные ресурсы HTML и не хранит подтверждённые пути."),
+    ("controller", "recv_ttl", "Пробел", "service/src/http3.rs", "У UDP-проверки нет отдельного измерения входящего TTL."),
     ("controller", "raw_*", "Адаптер", "service/src/raw_probe.rs", "Активная проверка собственного TLS через WinDivert и общую очередь. SYN и повторные передачи принадлежат стеку Windows."),
     ("controller", "geneva*", "Частично", "engine/src/geneva.rs", "Разбор и компиляция правил по имени. Для TCP PA доступны два сегмента с заданной границей и порядком. Произвольное дерево действий не исполняется."),
     ("controller", "meta_protection", "Адаптер", "engine/src/protector.rs", "Проверка точного имени и семейства адресов через Windows."),
@@ -67,7 +71,7 @@ groups = [
     ("telegram", "response_observer stats health diagnostics dc_discovery dc_map crypto", "Частично", "service/src/telegram/response.rs", "Контроль ответа WSS и диагностических запросов. Прямой TCP учитывается отдельно."),
     ("telegram", "upstream ws_client* cf_domain_pool default_domains* routing outbound/*", "Частично", "service/src/telegram/policy.rs", "CFWorker, HTTP/2 для медиа DC1–DC5, CFProxy WSS и разрешённый резерв TCP. Очередь зон учитывает DC и класс трафика. Доступны свои домены и встроенный список без фонового обновления."),
     ("telegram", "meta_* list_update", "Частично", "service/src/protector.rs", "Проверка A и AAAA, собственный кеш. Динамического обновления списков и dnsmasq нет."),
-    ("telegram", "cf_proxy_doh doh_wire transparent*", "Пробел", "service/src/telegram.rs", "Системный DNS Windows и локальный SOCKS5. Прозрачный прокси роутера отсутствует."),
+    ("telegram", "cf_proxy_doh doh_wire transparent*", "Платформа", "service/src/telegram.rs", "Системный DNS Windows и локальный SOCKS5. Прозрачный прокси роутера отсутствует."),
     ("telegram", "bridge cli config identity lib limits main runtime server splitter*", "Адаптер", "service/src/telegram.rs", "Локальный сервер SOCKS5 из vendor. Без CLI и лимитов памяти роутера."),
 ]
 
@@ -75,6 +79,8 @@ groups = [
 def add(title, selected, status, target, note):
     if not selected:
         raise ValueError(title)
+    if len(set(selected)) != len(selected) or not set(selected).issubset(left):
+        raise ValueError(f"Модуль учтён повторно в группе {title}: {sorted(set(selected) - left)}")
     left.difference_update(selected)
     if target and not (root / target).is_file():
         raise FileNotFoundError(target)
@@ -83,7 +89,7 @@ def add(title, selected, status, target, note):
 
 
 add("WARP, включая интеграции в других пакетах", [p for p in files if "warp" in p], "Исключено", "", "По условиям переноса.")
-add("Отдельные модули DNS", [p for p in files if "/src/dns_" in p], "Исключено", "", "Разбор адресных записей нужен Meta Protector.")
+add("Отдельные модули DNS", [p for p in left if "/src/dns_" in p], "Исключено", "", "Разбор адресных записей нужен Meta Protector. Наблюдатель DNS для WARP учтён в предыдущей строке.")
 for crate, patterns, state, target, evidence in groups:
     base = f"crates/r2o-{crate}/src/"
     selected = sorted(p for p in left if p.startswith(base) and
@@ -103,10 +109,16 @@ intro = f"""# Карта исходников R2O и R2W
 
 В таблице учтены {len(files)} файлов Rust в каталогах `crates/*/src` и `vendor/*/src`, включая тестовые модули. Имена в первой колонке даны относительно `crates/r2o-<пакет>/src` без расширения. Сторонние библиотеки сгруппированы по пакету. Ссылки указывают на точку интеграции или ближайший аналог. Покрытие списка файлов не доказывает тождество функций.
 
-Для обновления выполните `python qa/modules.py ../r2o`. Если в закреплённой версии остались файлы вне групп или исчезла точка интеграции, проверка завершится с ошибкой. Ресурсы панели и ключи проверяет `qa/compare_upstream.py`.
+Для обновления выполните `python qa/modules.py ../r2o`. Каждый файл входит ровно в одну строку. Если файл пропущен, учтён дважды или исчезла точка интеграции, проверка завершится с ошибкой. Ресурсы панели и ключи проверяет `qa/compare_upstream.py`.
 
 | Пакет и модули R2O | Файлов | Состояние | R2W | Что реализовано и где граница |
 | --- | ---: | --- | --- | --- |
 """
-(root / "docs/modules.md").write_text(intro + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+destination = root / "docs/modules.md"
+content = intro + "\n".join(rows) + "\n"
+if "--check" in sys.argv[2:]:
+    if destination.read_text(encoding="utf-8") != content:
+        raise SystemExit("docs/modules.md устарел. Выполните python qa/modules.py ../r2o")
+else:
+    destination.write_text(content, encoding="utf-8", newline="\n")
 print("Сопоставлено файлов", len(files))

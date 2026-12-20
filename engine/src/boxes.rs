@@ -337,6 +337,14 @@ impl BoxRecord {
         self.key() == owner_key(b)
     }
 
+    pub(crate) fn owns_program(&self, b: &Binding) -> bool {
+        self.owns(b)
+            && self
+                .plans
+                .iter()
+                .any(|p| p.id == b.report.plan_id && p.matches(b))
+    }
+
     fn record_plan(&mut self, b: &Binding, added: u64, successes: u32, estimated: bool) {
         if let Some(plan) = self.plans.iter_mut().find(|p| p.id == b.report.plan_id) {
             plan.successes = plan.successes.saturating_add(successes);
@@ -1305,6 +1313,176 @@ mod tests {
         cfg.remove_excluded().unwrap();
         assert!(cfg.catalog.experience.is_empty());
         assert!(cfg.catalog.prior_plans.is_empty());
+    }
+
+    #[test]
+    fn plan_ranking_keeps_measured_cost_with_its_program_and_route() {
+        let mut c = crate::Catalog::default();
+        c.save(binding("first.test", 100), 1);
+        let first = c.rows[0].clone();
+        let id = first.report.plan_id.as_str();
+        c.learn(&first, 1);
+
+        // У того же рецепта теперь другой ID и всего одно измерение.
+        let mut next = first.clone();
+        next.report.plan_id = "a".repeat(32);
+        next.at = 102;
+        next.ms = 900;
+        c.learn(&next, 7);
+        let mut restored: crate::Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        restored.prune(103);
+        let mut t = binding("other.test", 103).target;
+        t.endpoint = "198.51.100.10:443".parse().unwrap();
+        let scores = restored.plan_scores(&t, 103);
+        assert_eq!(scores[&(first.recipe, id)], c.prior_plans[0].score(103));
+        assert_eq!(scores[&(next.recipe, next.report.plan_id.as_str())], 8);
+        assert!(!scores.contains_key(&(Recipe::Reverse, id)));
+        assert!(restored.exact(&t, 103).is_none());
+        assert!(restored.plan_scores(&t, 99).is_empty());
+        assert!(
+            restored
+                .plan_scores(&t, 103 + crate::discovery::WEEK)
+                .is_empty()
+        );
+        for variant in [
+            Target {
+                profile: 2,
+                ..t.clone()
+            },
+            Target {
+                shape: 2,
+                ..t.clone()
+            },
+            Target {
+                network: "new".into(),
+                ..t.clone()
+            },
+            Target {
+                interface: 2,
+                ..t.clone()
+            },
+            Target {
+                backend: 2,
+                ..t.clone()
+            },
+            Target {
+                transport: 17,
+                ..t.clone()
+            },
+            Target {
+                prefix: true,
+                ..t.clone()
+            },
+            Target {
+                endpoint: "192.0.2.1:8443".parse().unwrap(),
+                ..t.clone()
+            },
+            Target {
+                endpoint: "[2001:db8::1]:443".parse().unwrap(),
+                ..t.clone()
+            },
+        ] {
+            assert!(
+                restored.plan_scores(&variant, 103).is_empty(),
+                "{variant:?}"
+            );
+        }
+        restored.clear();
+        assert!(restored.plan_scores(&t, 103).is_empty());
+    }
+
+    #[test]
+    fn own_plans_prefer_repeated_measurements_over_sibling_popularity_only_in_scope() {
+        let mut c = crate::Catalog::default();
+        let first = binding("first.test", 100);
+        c.save(first.clone(), 1);
+        c.repeat_success(first, 1);
+        let mut popular = binding("popular.test", 101);
+        popular.recipe = Recipe::Reverse;
+        c.save(popular, 1);
+        c.rows[0].report.confirmations = 20;
+        let t = binding("other.test", 102).target;
+        let pick = |c: &crate::Catalog| c.own_plans(&t, 102, None, 0)[0].plan.recipe;
+        assert_eq!(pick(&c), Recipe::Middle);
+        assert!(c.exact(&t, 102).is_none());
+        c.experience[1].target.profile = 2;
+        assert_eq!(pick(&c), Recipe::Reverse);
+        c.experience[1].target.profile = 1;
+        c.experience[1].owner.as_mut().unwrap().plan_id = "b".repeat(32);
+        assert_eq!(pick(&c), Recipe::Reverse);
+        c.experience[1].owner = None;
+        assert_eq!(pick(&c), Recipe::Reverse);
+    }
+
+    #[test]
+    fn duplicate_plan_id_across_boxes_uses_one_hint_and_the_best_measured_cost() {
+        let mut c = crate::Catalog::default();
+        c.save(binding("first.example.org", 100), 1);
+        let first = c.rows[0].clone();
+        c.learn(&first, 1);
+        let expected = c.experience[0].score(105);
+        let mut other = first.clone();
+        other.target.host = "second.example.org".into();
+        other.report.box_id = "second-box".into();
+        other.report.confirmations = 4;
+        other.ms = 950;
+        c.boxes.push(BoxRecord {
+            id: other.report.box_id.clone(),
+            ..c.boxes[0].clone()
+        });
+        c.rows.push(other.clone());
+        c.learn(&other, 2);
+        c.learn(&other, 2);
+        assert!(c.experience[0].score(105) < expected);
+        let t = binding("third.example.org", 105).target;
+        let mut observed = first.clone();
+        observed.target = t.clone();
+        assert!(c.domain_state.confirmed(&observed));
+        for _ in 0..2 {
+            let scores = c.plan_scores(&t, 105);
+            assert_eq!(scores.len(), 1);
+            assert_eq!(
+                scores[&(first.recipe, first.report.plan_id.as_str())],
+                expected
+            );
+            assert_eq!(c.sibling_hints(&t, 105).len(), 1);
+            let ranked = c.own_plans(&t, 105, None, 0);
+            assert_eq!(ranked.len(), 1);
+            assert_eq!(ranked[0].owner.id, other.report.box_id);
+            assert!(c.exact(&t, 105).is_none());
+            c.boxes.reverse();
+            c.rows.reverse();
+            c.experience.reverse();
+        }
+        c.experience[1].owner.as_mut().unwrap().box_id = other.report.box_id;
+        assert!(!c.strike(&first.target, first.recipe, 105, 5));
+    }
+
+    #[test]
+    fn rejection_and_recovery_require_the_same_measured_plan() {
+        let mut c = crate::Catalog::default();
+        c.save(binding("first.test", 100), 1);
+        let b = c.rows[0].clone();
+        let original = c.experience[0].owner.clone().unwrap();
+        c.experience[0].owner = None;
+        assert!(!c.strike(&b.target, b.recipe, 101, 1));
+        c.experience[0].owner = Some(original.clone());
+        c.experience[0].owner.as_mut().unwrap().plan_id = "a".repeat(32);
+        assert!(!c.strike(&b.target, b.recipe, 101, 2));
+        c.experience[0].owner = Some(original.clone());
+        c.boxes[0].plans[0].recipe = Recipe::Reverse;
+        assert!(!c.strike(&b.target, b.recipe, 101, 3));
+        assert!(c.rows[0].report.recheck_since.is_none());
+        assert!(!c.experience[0].suspended(101));
+        c.boxes[0].plans[0].recipe = b.recipe;
+        assert!(c.strike(&b.target, b.recipe, 101, 4));
+        c.rows[0].report.plan_id = "b".repeat(32);
+        assert!(!c.recover(&b.target, b.recipe, 4));
+        assert!(c.rows[0].report.recheck_since.is_some());
+        c.rows[0].report.plan_id = original.plan_id;
+        assert!(c.recover(&b.target, b.recipe, 4));
+        assert!(c.rows[0].report.recheck_since.is_none());
     }
 
     #[test]

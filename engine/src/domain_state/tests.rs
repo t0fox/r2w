@@ -33,6 +33,105 @@ fn catalog(endpoint: &str) -> Catalog {
 }
 
 #[test]
+fn target_observation_can_outrank_a_popular_sibling_without_confirming_it() {
+    let mut c = catalog("192.0.2.1:443");
+    let first = c.rows[0].clone();
+    c.save(
+        Binding {
+            target: named("other.example.org", "192.0.2.2:443"),
+            recipe: Recipe::Middle,
+            report: Default::default(),
+            ..first.clone()
+        },
+        1,
+    );
+    c.rows[0].report.confirmations = 20;
+    c.domain_state = Default::default();
+    let t = named("mirror.example.org", "192.0.2.3:443");
+    let pick = |c: &Catalog| {
+        c.family_candidate(&t, 105, &mut Default::default())
+            .map(|b| b.recipe)
+    };
+    assert_eq!(pick(&c), Some(Recipe::Middle));
+    for shape in [1, 2] {
+        let mut c = c.clone();
+        let key = GroupKey::from_target(&Target { shape, ..t.clone() }).unwrap();
+        c.domain_state
+            .learn(DomainObservation {
+                name: t.host.clone(),
+                plan_id: first.report.plan_id.clone(),
+                key: key.clone(),
+                evidence: groups::BLOCKED,
+                at: 101,
+                last_success: 101,
+                source: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut c: Catalog = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert!(c.group_candidate(&t, 105).is_none());
+        assert_eq!(pick(&c), Some(Recipe::Reverse));
+        assert_eq!(c.exact(&t, 105), None);
+        assert!(c.sibling_hints(&t, 100).is_empty());
+        assert!(c.sibling_hints(&t, 102 + crate::discovery::WEEK).is_empty());
+        c.domain_state.disabled = true;
+        assert_eq!(pick(&c), Some(Recipe::Middle));
+        c.domain_state.disabled = false;
+        for variant in [
+            GroupKey {
+                client_profile: 0,
+                ..key.clone()
+            },
+            GroupKey {
+                client_profile: 2,
+                ..key.clone()
+            },
+            GroupKey {
+                family: 6,
+                ..key.clone()
+            },
+            GroupKey {
+                cluster_id: key.cluster_id.wrapping_add(1),
+                ..key.clone()
+            },
+            GroupKey {
+                scope: Scope {
+                    interface: 8,
+                    ..key.scope.clone()
+                },
+                ..key.clone()
+            },
+            GroupKey {
+                scope: Scope {
+                    port: 8443,
+                    ..key.scope.clone()
+                },
+                ..key.clone()
+            },
+        ] {
+            c.domain_state.observations[0].key = variant;
+            assert_eq!(pick(&c), Some(Recipe::Middle));
+        }
+        c.domain_state.observations[0].key = key;
+        c.domain_state.observations[0].evidence |= groups::PLAN_FAILED;
+        assert_eq!(pick(&c), Some(Recipe::Middle));
+        c.domain_state.observations[0].evidence = groups::BLOCKED;
+        c.rows[1].report.box_id = "missing".into();
+        assert_eq!(pick(&c), Some(Recipe::Middle));
+        c.rows[1].report.box_id.clone_from(&first.report.box_id);
+        c.boxes[0].plans.push(SavedPlan {
+            id: first.report.plan_id.clone(),
+            recipe: Recipe::Middle,
+            shape,
+            successes: 2,
+            estimated: false,
+            added: 102,
+        });
+        assert_eq!(pick(&c), Some(Recipe::Middle));
+    }
+}
+
+#[test]
 fn same_cluster_is_a_hint_but_not_an_exact_binding() {
     for (a, b, other) in [
         ("192.0.2.1:443", "192.0.2.8:443", "192.0.3.1:443"),

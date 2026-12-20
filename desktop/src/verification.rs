@@ -3,6 +3,7 @@ use super::*;
 use slint::Model;
 mod charts;
 mod geneva;
+mod live;
 mod refresh;
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(args.get(1).ok_or("Нет папки результатов")?);
@@ -232,6 +233,9 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                             .unwrap()
                             .ends_with(&format!("  {actual}"))
                     );
+                }
+                if !light {
+                    live::check(&mut v, &data, &dir)?;
                 }
                 for (source, label) in [
                     (engine::PlanSource::FirstSyn, "Первый SYN"),

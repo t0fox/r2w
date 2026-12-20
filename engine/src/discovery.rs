@@ -570,22 +570,31 @@ impl Catalog {
         }
         let rtc = t.is_rtc();
         let cluster = t.video_cluster();
-        // Индекс нужен только для видеосети. Общий счётчик программы
-        // разрешает ничью между равными привязками из одной подсети.
-        let video_plans = cluster.map(|_| {
-            self.boxes
-                .iter()
-                .filter(|b| b.in_scope(t))
-                .flat_map(|b| {
-                    b.plans.iter().map(|plan| {
-                        (
-                            (b.id.as_str(), plan.id.as_str(), plan.recipe),
-                            plan.successes,
-                        )
-                    })
-                })
-                .collect::<std::collections::HashMap<_, _>>()
-        });
+        let mut hints = self.sibling_hints(t, at);
+        // Индекс нужен только для видеосети или наблюдений самой цели.
+        // Ссылка из наблюдения должна вести к программе в своей коробке.
+        let mut saved = std::collections::HashMap::new();
+        if cluster.is_some() || !hints.is_empty() {
+            let mut programs = std::collections::HashMap::new();
+            for b in self.boxes.iter().filter(|b| b.in_scope(t)) {
+                for plan in b.plans.iter().filter(|p| p.transport() == t.transport) {
+                    let id = plan.id.as_str();
+                    if hints.contains_key(id) {
+                        // Наблюдение хранит только ID. Если он указывает на
+                        // разные программы, не переносим подсказку ни на одну.
+                        if programs
+                            .insert(id, plan.recipe)
+                            .is_some_and(|r| r != plan.recipe)
+                        {
+                            hints.remove(id);
+                        }
+                    } else if cluster.is_none() {
+                        continue;
+                    }
+                    saved.insert((b.id.as_str(), id, plan.recipe), plan.successes);
+                }
+            }
+        }
         let suspended = self.suspended_recipes(at);
         let domain = crate::registrable_domain(&t.host);
         let brand = domain.as_deref().and_then(|d| d.split('.').next());
@@ -640,34 +649,36 @@ impl Catalog {
             {
                 continue;
             }
-            let plan_successes = if let Some(plans) = &video_plans {
-                let key = (
+            let successes = saved
+                .get(&(
                     row.report.box_id.as_str(),
                     row.report.plan_id.as_str(),
                     row.recipe,
-                );
-                let Some(&successes) = plans.get(&key) else {
-                    continue;
-                };
-                successes
-            } else {
-                0
-            };
+                ))
+                .copied();
+            if cluster.is_some() && successes.is_none() {
+                continue;
+            }
+            let hint = successes.and_then(|_| hints.get(row.report.plan_id.as_str()));
             // У видеосервера сначала проверяем соседа /24 или /64, затем
             // тот же кластер. Успехи других коробок с тем же рецептом
             // не должны перевешивать подтверждения конкретной привязки.
             let rank = (
-                same_name && same_shape,
+                (same_name && same_shape, hint.map(|h| h.0)),
                 same_name,
                 video.is_some() && t.same_subnet(other),
                 same_cluster,
                 video.is_some(),
                 same_zone,
-                row.report.level,
+                (hint.map_or(0, |h| h.1), row.report.level),
                 row.report.confirmations.max(1),
-                plan_successes,
+                if cluster.is_some() {
+                    successes.unwrap_or(0)
+                } else {
+                    0
+                },
                 same_shape,
-                row.at,
+                row.at.max(hint.map_or(0, |h| h.2)),
             );
             if best.is_none_or(|(previous, _)| rank > previous) {
                 best = Some((rank, row));

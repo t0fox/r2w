@@ -1,9 +1,12 @@
 """Прямой прогон и прогон с R2W на одной чистой виртуальной машине Windows. Исходное состояние восстанавливается при выходе."""
 from pathlib import Path
-from urllib.parse import urlparse
 import json
+import os
 import subprocess
-from windows_browser import SERVICE, URLS, Error, sync_playwright, measure
+from browser_results import controls, markdown, matrix
+from windows_browser import OUT, SERVICE, URLS, Error, sync_playwright, measure
+
+CONTROL = ("youtube.com", "x.com", "rutracker.org")
 
 
 def switch(enabled):
@@ -13,15 +16,7 @@ def switch(enabled):
 
 
 def inspect_page(page, name, url):
-    hops = []
-
-    def record(response):
-        if response.request.resource_type == "document" and response.frame == page.main_frame:
-            hops.append([urlparse(response.url).hostname, response.status])
-
-    page.on("response", record)
     info = measure(page, name, url)
-    info["documents"] = hops
     try:
         info.update(page.evaluate("""() => ({
             state: document.readyState,
@@ -45,7 +40,7 @@ if __name__ == "__main__":
         with sync_playwright() as pw:
             for enabled in (False, True):
                 switch(enabled)
-                for name in ("youtube.com", "x.com", "rutracker.org"):
+                for name in CONTROL:
                     browser = pw.chromium.launch(channel="chrome", headless=True)
                     try:
                         page = browser.new_page(accept_downloads=False)
@@ -59,3 +54,16 @@ if __name__ == "__main__":
     path = Path("build/compare.json")
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    comparison = controls(summary, CONTROL)
+    browser = json.loads(OUT.read_bytes()) if OUT.exists() else {}
+    if "acceptance" in browser or os.getenv("GITHUB_ACTIONS"):
+        if browser.get("acceptance") != matrix(browser["rounds"], URLS):
+            raise ValueError("Итоги Chrome расходятся с измерениями")
+        report = dict(browser["acceptance"], controls=comparison,
+                      network_measurement=browser["network_check"]["measurement"])
+        path.with_name("acceptance.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        table = markdown(report)
+        print(table)
+        if "GITHUB_STEP_SUMMARY" in os.environ:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+                file.write(table)

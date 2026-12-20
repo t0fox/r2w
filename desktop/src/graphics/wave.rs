@@ -40,6 +40,7 @@ struct Mask {
     width: usize,
     height: usize,
     pixels: Vec<u8>,
+    occupied: Vec<u8>,
 }
 impl Mask {
     fn blend(&mut self, x: usize, y: usize, alpha: f32) {
@@ -104,6 +105,7 @@ impl Mask {
             width,
             height,
             pixels: vec![0; width * height],
+            occupied: vec![0; (width.div_ceil(16) + 1) * height],
         };
         let cols = (w / 4.).round().max(100.) as usize;
         let mut seed = if front { 8724_u64 } else { 8723 };
@@ -160,6 +162,17 @@ impl Mask {
             let alpha = rand() * 0.5 * x;
             out.square(x * w, y * h, (1. + rand() * 1.5) * dpi, alpha);
         }
+        // По 16 соседних пикселей маски. Последний блок строки всегда пуст.
+        let stride = width.div_ceil(16) + 1;
+        for (y, row) in out.pixels.chunks_exact(width).enumerate() {
+            for (x, block) in row.chunks(16).enumerate() {
+                if block.iter().any(|&v| v != 0) {
+                    for j in y.saturating_sub(2)..(y + 2).min(height) {
+                        out.occupied[j * stride + x] = 1;
+                    }
+                }
+            }
+        }
         out
     }
 
@@ -192,23 +205,39 @@ impl Mask {
             let oy = (row as f32 + 0.5 - (0.65 + ty) * h) / sy;
             let mut y = ((oy + 0.65 * h - skew * ox - 0.5) * 65536.).round() as i32;
             let mut x = start_x;
-            for dst in pixels.chunks_exact_mut(4) {
+            // За 16 шагов смещение по X меньше 16, по Y меньше 1.
+            // С учётом интерполяции 2×2 достаточно двух соседних блоков
+            // и строк от iy - 1 до iy + 2, учтённых в occupied.
+            for block in pixels.chunks_mut(16 * 4) {
                 let (ix, iy) = ((x >> 16) as usize, (y >> 16) as usize);
-                let (fx, fy) = (((x >> 8) & 255) as u32, ((y >> 8) & 255) as u32);
-                x += dx;
-                y += dy;
-                if ix >= self.width - 1 || iy >= self.height - 1 {
-                    continue;
+                if ix < self.width && iy < self.height {
+                    let i = iy * (self.width.div_ceil(16) + 1) + ix / 16;
+                    if self.occupied[i] | self.occupied[i + 1] == 0 {
+                        x += dx * 16;
+                        y += dy * 16;
+                        continue;
+                    }
                 }
-                let pos = iy * self.width + ix;
-                let sample =
-                    |i: usize| self.pixels[i] as u32 * (256 - fx) + self.pixels[i + 1] as u32 * fx;
-                let a = (sample(pos) * (256 - fy) + sample(pos + self.width) * fy + 32768) >> 16;
-                if a == 0 {
-                    continue;
-                }
-                for (channel, c) in dst.iter_mut().zip([rgb[0], rgb[1], rgb[2], 255]) {
-                    *channel = ((c as u32 * a + *channel as u32 * (255 - a) + 127) / 255) as u8;
+                for dst in block.chunks_exact_mut(4) {
+                    let (ix, iy) = ((x >> 16) as usize, (y >> 16) as usize);
+                    let (fx, fy) = (((x >> 8) & 255) as u32, ((y >> 8) & 255) as u32);
+                    x += dx;
+                    y += dy;
+                    if ix >= self.width - 1 || iy >= self.height - 1 {
+                        continue;
+                    }
+                    let pos = iy * self.width + ix;
+                    let sample = |i: usize| {
+                        self.pixels[i] as u32 * (256 - fx) + self.pixels[i + 1] as u32 * fx
+                    };
+                    let a =
+                        (sample(pos) * (256 - fy) + sample(pos + self.width) * fy + 32768) >> 16;
+                    if a == 0 {
+                        continue;
+                    }
+                    for (channel, c) in dst.iter_mut().zip([rgb[0], rgb[1], rgb[2], 255]) {
+                        *channel = ((c as u32 * a + *channel as u32 * (255 - a) + 127) / 255) as u8;
+                    }
                 }
             }
         }
@@ -383,6 +412,26 @@ mod tests {
                 (12, 5)
             ]
         );
+    }
+
+    #[test]
+    fn skipping_empty_blocks_matches_full_interpolation() {
+        for dpi in [1., 1.5, 2.] {
+            for front in [false, true] {
+                let mut mask = Mask::build(255.25, 117., dpi, front);
+                let original = mask.occupied.clone();
+                for phase in [0., 0.25, 0.5, 0.75, 1.] {
+                    let mut fast = vec![0; mask.pixels.len() * 4];
+                    let mut full = fast.clone();
+                    let rgb = [127, 208, 212];
+                    mask.paint(&mut fast, front, phase, rgb);
+                    mask.occupied.fill(1);
+                    mask.paint(&mut full, front, phase, rgb);
+                    mask.occupied.copy_from_slice(&original);
+                    assert!(fast == full, "dpi {dpi}, front {front}, phase {phase}");
+                }
+            }
+        }
     }
 
     #[test]

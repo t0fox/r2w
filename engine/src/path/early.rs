@@ -6,6 +6,48 @@ use super::*;
 const LIMIT: usize = 128;
 const TTL: Duration = Duration::from_secs(6);
 
+// WATCH может доставить SYN/ACK уже после ClientHello из очереди ACTIVE.
+#[derive(Clone, Copy)]
+pub(super) enum Handshake {
+    Unknown,
+    Pending(Instant),
+    Measured(Duration),
+}
+
+impl Handshake {
+    // r2o-datapath/src/engine.rs::tcp_silence_event
+    fn silence_delay(self) -> Duration {
+        match self {
+            Self::Measured(rtt) => rtt
+                .saturating_mul(8)
+                .clamp(Duration::from_secs(1), Duration::from_secs(5)),
+            _ => Duration::from_secs(2),
+        }
+    }
+}
+
+impl Flow {
+    fn waiting_for_tls(&self) -> bool {
+        self.target.transport == 6
+            && self.http.is_none()
+            && !self.address_only
+            && !self.target.prefix
+            && !self.warm
+            && !self.target.is_rtc()
+            && self.recipe != Recipe::Geneva
+            && !self.superseded
+            && !self.client_fin
+            && !self.received_payload
+            && (self.acked || self.reference_ttl.is_some())
+    }
+
+    pub(super) fn silent(&self, at: Instant) -> bool {
+        self.waiting_for_tls()
+            && (self.repeated
+                || at.saturating_duration_since(self.start) >= self.handshake.silence_delay())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Plans(HashMap<Key, Plan>);
 
@@ -105,6 +147,54 @@ impl Plans {
 }
 
 impl Engine {
+    pub(super) fn syn_ack(&mut self, key: &Key, ack: u32, seq: u32, ttl: u8, at: Instant) {
+        let next = seq.wrapping_add(1);
+        if let Some(s) = self.syn.get_mut(key)
+            && s.ack == ack
+            && s.reply.is_none()
+            && at.saturating_duration_since(s.start) < Duration::from_secs(30)
+        {
+            s.reply = Some((next, at.saturating_duration_since(s.start), ttl));
+        } else if let Some(f) = self.flows.get_mut(key)
+            && let Handshake::Pending(start) = f.handshake
+            && f.first_seq == ack
+            && f.next == next
+            && at.saturating_duration_since(start) < Duration::from_secs(30)
+        {
+            f.handshake = Handshake::Measured(at.saturating_duration_since(start));
+            f.reference_ttl = Some(ttl);
+        } else {
+            return;
+        }
+        self.stats.connected += 1;
+        self.early.reply(key, ack, seq, at, &mut self.stats);
+    }
+
+    // Молчание меняет очередь только у нового потока. До истечения обычного
+    // срока исходный поток может подтвердиться или получить данные сервера.
+    pub(super) fn quiet_recipes(&self, target: &Target, at: Instant) -> u16 {
+        if target.transport != 6 || target.prefix {
+            return 0;
+        }
+        self.quiet
+            .iter()
+            .filter_map(|(key, id)| {
+                if key.peer != target.endpoint || key.interface != target.interface {
+                    return None;
+                }
+                let f = self.flows.get(key)?;
+                if f.source == PlanSource::FirstSyn
+                    && !self.early.0.get(key).is_some_and(|p| {
+                        p.execution == Some(*id) && p.recipe == f.recipe && at < p.deadline
+                    })
+                {
+                    return None;
+                }
+                (f.id == *id && &f.target == target && f.waiting_for_tls()).then(|| f.recipe.bit())
+            })
+            .fold(0, |mask, bit| mask | bit)
+    }
+
     pub(super) fn opening(&mut self, key: Key, ack: u32, at: Instant) {
         self.alerts.forget(&key);
         if self.syn.get(&key).is_some_and(|opening| opening.ack == ack)
@@ -131,10 +221,10 @@ impl Engine {
         let hint = catalog
             .rows
             .iter()
-            .find(|row| same(&row.target))
+            .find(|row| same(&row.target) && catalog.usable(row, &row.target, wall))
             .and_then(|row| {
                 if catalog.boxes.len() <= 1 {
-                    catalog.usable(row, &row.target, wall).then_some(row)
+                    Some(row)
                 } else {
                     catalog.exact_binding(&row.target, wall)
                 }
@@ -144,10 +234,9 @@ impl Engine {
         self.syn.insert(
             key,
             Opening {
-                reference_ttl: None,
                 ack,
                 start: at,
-                connected: false,
+                reply: None,
                 hint,
             },
         );
@@ -220,5 +309,25 @@ impl Engine {
             },
         );
         self.stats.syn_started += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_delay_uses_eight_round_trips_with_bounds() {
+        assert_eq!(Handshake::Unknown.silence_delay(), Duration::from_secs(2));
+        for (rtt, ms) in [
+            (Duration::ZERO, 1000),
+            (Duration::from_millis(220), 1760),
+            (Duration::MAX, 5000),
+        ] {
+            assert_eq!(
+                Handshake::Measured(rtt).silence_delay(),
+                Duration::from_millis(ms)
+            );
+        }
     }
 }

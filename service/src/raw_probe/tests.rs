@@ -312,3 +312,42 @@ fn active_own_syn_is_sent_once_and_cannot_start_a_client_probe() {
         assert_eq!(s.engine.lock().unwrap().stats.syn_started, 0);
     }
 }
+
+#[test]
+fn connect_failure_distinguishes_local_send_failure_from_unanswered_syn() {
+    let s = Sample::new(32208, false);
+    assert!(s.trace(Recipe::Direct).finish(false).failed);
+    for failed in [false, true] {
+        let trace = s.trace(Recipe::Direct);
+        let mut io = Capture {
+            fail_at: failed.then_some(0),
+            ..Default::default()
+        };
+        assert!(handle(&s.syn, true, 8, false, &s.engine, &mut io));
+        let proof = trace.finish(false);
+        assert_eq!(proof.failed, failed);
+        assert!(!proof.syn_ack && !proof.ack && !proof.tls && !proof.verified());
+        assert_eq!(proof.sent, 0);
+    }
+}
+
+#[test]
+fn failed_tls_retains_packet_evidence_including_a_late_ack() {
+    let s = Sample::new(32209, true);
+    let trace = s.trace(Recipe::Direct);
+    s.observe(&s.syn, true);
+    s.observe(&s.reply, false);
+    trace.connected(s.local).unwrap();
+    s.send(&mut Capture::default());
+    assert!(trace.0.state.lock().unwrap().pending());
+    s.observe(&s.ack, false);
+    assert!(!trace.0.state.lock().unwrap().pending());
+    let proof = trace.finish(false);
+    assert!(!proof.verified());
+    assert!(proof.syn_ack && proof.ack && !proof.tls && !proof.failed);
+    assert!(
+        proof
+            .to_string()
+            .contains("SYN/ACK да · отправлено 1 · ACK да · TLS нет")
+    );
+}

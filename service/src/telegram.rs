@@ -60,18 +60,7 @@ impl Telegram {
         );
         engine.diagnostic_hosts = Arc::downgrade(&domains);
         if self.requests.try_send(domains).is_ok() {
-            report.clear();
-            for dc in engine::TELEGRAM_DCS {
-                for media in [false, true] {
-                    report.push(engine::DcCheck {
-                        via: String::new(),
-                        dc,
-                        media,
-                        stage: "pending".into(),
-                        ms: 0,
-                    });
-                }
-            }
+            *report = crate::tg_check::pending();
         }
     }
     pub fn needs_restart(&self, routes: &Routes) -> bool {

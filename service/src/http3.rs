@@ -39,16 +39,18 @@ pub(crate) enum Failure {
     Progress { status: u16, body_bytes: u64 },
 }
 
-/// Результаты отдельных потоков хранятся отдельно от объёмов всей серии.
-/// При обрыве повтора первый полный ответ по-прежнему доступен вызывающему.
+/// При обрыве повтора остаются первый код ответа и код последнего
+/// полностью завершённого потока. Итог проверки хранится отдельно.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Report {
     pub result: Result<Reply, Failure>,
-    pub first: Option<Reply>,
+    pub first_status: Option<u16>,
+    pub last_completed_status: Option<u16>,
     pub requests: u32,
     pub completed: u32,
     pub datagrams: u64,
     pub body_bytes: u64,
+    pub completed_bytes: u64,
     pub app_bytes: u64,
     pub budget_passed: bool,
 }

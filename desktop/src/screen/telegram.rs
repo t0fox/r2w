@@ -346,18 +346,17 @@ fn history(rows: &mut Vec<Item>, stats: &TelegramRuntime) {
             bytes(session.bytes_from_clients),
             bytes(session.bytes_from_upstreams)
         ));
-        if session.attempts.len() > 1 {
+        let mut title = format!("#{} · DC{} · {kind}", session.id, session.dc);
+        if !session.transport.is_empty() {
+            title.push_str(" · ");
+            title.push_str(&session.transport);
+        }
+        if session.attempts.len() == 1 && session.transport.is_empty() {
+            note.push(format!("Попытка {}", session.attempts[0]));
+        } else if session.attempts.len() > 1 {
             note.push(format!("Попытки {}", session.attempts.join(" → ")));
         }
-        rows.push(row(
-            format!(
-                "#{} · DC{} · {kind} · {}",
-                session.id, session.dc, session.transport
-            ),
-            reason,
-            note.join(" · "),
-            tone,
-        ));
+        rows.push(row(title, reason, note.join(" · "), tone));
     }
 }
 
@@ -466,6 +465,24 @@ fn timings(rows: &mut Vec<Item>, stats: &TelegramRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_route_keeps_the_only_attempt_out_of_the_selected_transport() {
+        let mut stats = TelegramRuntime::default();
+        stats.recent_sessions.push(engine::TelegramSession {
+            id: 8,
+            dc: 3,
+            attempts: vec!["CFWorker".into()],
+            end: "no_route".into(),
+            ..Default::default()
+        });
+        let mut rows = vec![];
+        history(&mut rows, &stats);
+        let last = rows.last().unwrap();
+        assert_eq!(last.label, "#8 · DC3 · Чат");
+        assert_eq!(last.value, "Нет маршрута");
+        assert!(last.note.contains("Попытка CFWorker"));
+    }
+
     #[test]
     fn failed_attempts_are_visible_without_a_latency_sample_only_when_expanded() {
         let mut stats = TelegramRuntime::default();

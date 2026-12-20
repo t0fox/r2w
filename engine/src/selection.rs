@@ -73,7 +73,6 @@ impl Catalog {
         if excluded == u16::MAX {
             return ranked;
         }
-        let scores = self.scores(t, at);
         // Проверяем штрафы один раз за подбор, даже если в каталоге тысячи целей.
         let suspended = self.suspended_recipes(at);
         let cluster = (t.shape != SHAPE_ECH_TCP)
@@ -140,6 +139,7 @@ impl Catalog {
         if by_plan.is_empty() {
             return ranked;
         }
+        let scores = self.plan_scores(t, at);
         let mut positions = HashMap::<_, usize>::new();
         for owner in self.boxes.iter().filter(|b| b.in_scope(t)) {
             for plan in &owner.plans {
@@ -161,7 +161,10 @@ impl Catalog {
                     compatible_successes,
                     confirmed,
                     plan_successes: plan.successes,
-                    experience: scores[plan.recipe.index()],
+                    experience: scores
+                        .get(&(plan.recipe, plan.id.as_str()))
+                        .copied()
+                        .unwrap_or_default(),
                 };
                 // В скомпилированный план R2O входит идентификатор. Сохраняем
                 // разные ссылки до ранжирования. Одинаковый рецепт в одном

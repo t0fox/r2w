@@ -4,8 +4,10 @@ import os
 import pathlib
 import subprocess
 import time
+from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright, Error
+from browser_results import advanced, matrix, probe_report, probe_window
 
 SERVICE = pathlib.Path(os.environ["ProgramFiles"]) / "R2W Desktop" / "app" / "r2w-service.exe"
 OUT = pathlib.Path("build/browser.json")
@@ -45,29 +47,8 @@ def measure_probe(last_round):
             control = {"domain": row["domain"], "curl": result.returncode,
                        "http": result.stdout.decode("ascii").strip()}
             break
-    state = read("--probe")
-    deadline = time.monotonic() + 16
-    while state["probe"] == "Проверка…" or state["stats"]["pending_checks"]:
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.25)
-        state = read("--status")
-    if not state["enabled"] or state["probe"] == "Проверка…":
-        raise RuntimeError("Service failed to complete the network check")
-    stats = state["stats"]
-    counters = {k: v for k, v in stats.items() if k.startswith(("raw_", "h3_", "syn_", "geneva_"))}
-    assert counters["raw_verified"] <= min(counters[k] for k in
-        ("raw_started", "raw_sent", "raw_syn_ack", "raw_ack", "raw_tls"))
-    assert counters["h3_completed"] <= counters["h3_responses"] <= counters["h3_requests"]
-    assert counters["h3_series"] * 2 <= counters["h3_requests"] <= 27 * counters["h3_started"]
-    assert counters["h3_budget_passed"] <= counters["h3_started"]
-    assert counters["h3_bytes"] + counters["h3_partial_bytes"] <= counters["h3_series_bytes"]
-    assert counters["h3_series_bytes"] <= 262144 * counters["h3_started"]
-    assert counters["h3_ok"] + counters["h3_http_error"] == counters["h3_completed"]
-    assert counters["h3_unknown"] == sum(counters[k] for k in ("h3_dns", "h3_limit", "h3_local"))
-    assert sum(counters[k] for k in ("h3_completed", "h3_progress", "h3_unknown",
-                                    "h3_failed", "h3_timeout")) <= counters["h3_started"]
-    return dict(tcp_control=control, result=state["probe"], counters=counters, synthesized=stats["synthesized"])
+    report = probe_report(*probe_window(read, time.monotonic, time.sleep))
+    return dict(tcp_control=control, **report)
 
 
 def check_playback(page, row):
@@ -94,9 +75,6 @@ def check_playback(page, row):
         return dict(progress_s=round(after["time"] - before["time"], 2),
                     decoded_frames=after["frames"] - before["frames"],
                     height=after["height"], ahead_s=round(after["ahead"], 2))
-
-    def advanced(s):
-        return 4 <= s["progress_s"] <= 8 and s["decoded_frames"] > 30 and s["height"] > 0
 
     row.update(segment())
     row["initial_playback"] = advanced(row)
@@ -191,7 +169,13 @@ def media_report(page):
 def measure(page, name, url):
     clock = time.monotonic
     start = clock()
-    row = {"domain": name, "http": None}
+    row = {"domain": name, "http": None, "documents": []}
+
+    def record(response):
+        if response.request.resource_type == "document" and response.frame == page.main_frame:
+            row["documents"].append([urlparse(response.url).hostname, response.status])
+
+    page.on("response", record)
     if name == "youtube.com":
         row.update(playback=False, media=media_report(page))
     try:
@@ -251,6 +235,8 @@ def measure(page, name, url):
 if __name__ == "__main__":
     OUT.parent.mkdir(exist_ok=True)
     results = {"start": snapshot(), "rounds": []}
+    if results["start"]["count"] != 0:
+        raise RuntimeError("Перед первым проходом Chrome каталог должен быть пуст")
     with sync_playwright() as pw:
         for index in range(3):
             current = []
@@ -267,6 +253,10 @@ if __name__ == "__main__":
                 OUT.write_text(json.dumps({**results, "partial": current}, indent=2), encoding="utf-8")
             results["rounds"].append(current)
             OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    results["acceptance"] = matrix(results["rounds"], URLS)
+    OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")
     results["network_check"] = measure_probe(results["rounds"][-1])
+    if not results["network_check"]["complete"]:
+        print("::warning::Сетевые измерения не завершены · " + results["network_check"]["measurement"])
     print("Network check", results["network_check"], flush=True)
     OUT.write_text(json.dumps(results, indent=2), encoding="utf-8")

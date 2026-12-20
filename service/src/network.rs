@@ -178,14 +178,14 @@ fn probe_tcp(engine: &Mutex<Engine>, epoch: u64) -> io::Result<String> {
     let t = manual_target(engine, 6, epoch)?;
     let mut attempted = false;
     let mut proof = None;
-    let mut stream = session(
+    let stream = session(
         engine,
         &t,
         Session::Manual(epoch),
         &mut attempted,
         &mut proof,
         TcpStream::from,
-    )?;
+    );
     // Пользователь мог изменить правила или сеть, пока шло рукопожатие.
     {
         let state = engine.lock().unwrap();
@@ -196,6 +196,10 @@ fn probe_tcp(engine: &Mutex<Engine>, epoch: u64) -> io::Result<String> {
             return Err(io::ErrorKind::Interrupted.into());
         }
     }
+    let mut stream = stream.map_err(|error| match proof {
+        Some(p) => io::Error::new(error.kind(), format!("{p} · {error}")),
+        None => error,
+    })?;
     let proof = proof.ok_or(io::ErrorKind::InvalidData)?;
     match head_status(&mut stream, &t.host) {
         Ok(status) => Ok(format!("{proof} · HTTP {status}")),
@@ -212,12 +216,45 @@ fn status_line(buffer: &[u8]) -> Option<u16> {
     if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return None;
     }
-    status
-        .split_ascii_whitespace()
-        .next()?
-        .parse::<u16>()
+    let code = status.split_ascii_whitespace().next()?;
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    code.parse::<u16>()
         .ok()
         .filter(|code| (100..=599).contains(code))
+}
+
+// Один HEAD может дать несколько промежуточных ответов (например, 103).
+// Сохраняем единый лимит и срок чтения для всех заголовков.
+fn final_status(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<u16> {
+    let mut buffer = [0; 4096];
+    let (mut start, mut used) = (0, 0);
+    let mut headers = false;
+    while used < buffer.len() {
+        let n = read(&mut buffer[used..])?;
+        if n == 0 {
+            break;
+        }
+        for i in used..used + n {
+            if buffer[i] != b'\n' {
+                continue;
+            }
+            let line = &buffer[start..=i];
+            start = i + 1;
+            if headers {
+                headers = !matches!(line, b"\n" | b"\r\n");
+                continue;
+            }
+            match status_line(line) {
+                None | Some(101) => return Err(io::ErrorKind::InvalidData.into()),
+                Some(100..=199) => headers = true,
+                Some(code) => return Ok(code),
+            }
+        }
+        used += n;
+    }
+    Err(io::Error::other("Нет HTTP-статуса"))
 }
 
 pub fn head_status(stream: &mut native_tls::TlsStream<TcpStream>, host: &str) -> io::Result<u16> {
@@ -225,27 +262,16 @@ pub fn head_status(stream: &mut native_tls::TlsStream<TcpStream>, host: &str) ->
     stream
         .get_ref()
         .set_write_timeout(Some(Duration::from_millis(800)))?;
-    write!(
-        stream,
-        "HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )?;
-    let mut buffer = [0; 256];
-    let mut used = 0;
-    while used < buffer.len() {
+    let request = format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
+    final_status(|output| {
         let left = deadline
             .checked_duration_since(std::time::Instant::now())
+            .filter(|t| !t.is_zero())
             .ok_or(io::ErrorKind::TimedOut)?;
         stream.get_ref().set_read_timeout(Some(left))?;
-        let n = stream.read(&mut buffer[used..])?;
-        if n == 0 {
-            break;
-        }
-        used += n;
-        if buffer[..used].contains(&b'\n') {
-            break;
-        }
-    }
-    status_line(&buffer[..used]).ok_or_else(|| io::Error::other("Нет HTTP-статуса"))
+        stream.read(output)
+    })
 }
 
 pub type CheckReport = (CheckOutcome, Option<engine::QuicSeries>);
@@ -326,8 +352,13 @@ fn h3_recheck(
     if !current() {
         return Ok((CheckOutcome::Unknown, None));
     }
-    if !resolve::matches(&t.host, t.endpoint.ip(), stop).unwrap_or(false) {
-        return Ok((CheckOutcome::H3Dns, None));
+    match resolve::matches(&t.host, t.endpoint.ip(), stop) {
+        Ok(true) => {}
+        Ok(false) => {
+            engine.lock().unwrap().check_dns_changed(job);
+            return Ok((CheckOutcome::H3Dns, None));
+        }
+        Err(_) => return Ok((CheckOutcome::H3Dns, None)),
     }
     same_path(t)?;
     let socket = std::net::UdpSocket::bind(any_address(t.endpoint))?;
@@ -373,11 +404,13 @@ fn h3_recheck(
     Ok((
         outcome,
         Some(engine::QuicSeries {
-            first_status: report.first.map(|r| r.status),
+            first_status: report.first_status,
+            last_completed_status: report.last_completed_status,
             requests: report.requests,
             completed: report.completed,
             datagrams: report.datagrams,
             body_bytes: report.body_bytes,
+            completed_bytes: report.completed_bytes,
             app_bytes: report.app_bytes,
             budget_passed: report.budget_passed,
         }),
@@ -413,9 +446,10 @@ fn session<S: Read + Write>(
         }
     }
     let addr = t.endpoint;
-    if let Session::Check(_, stop) = job
+    if let Session::Check(check, stop) = job
         && !resolve::matches(&t.host, addr.ip(), stop)?
     {
+        engine.lock().unwrap().check_dns_changed(check);
         return Err(io::Error::other("DNS вернул другой адрес"));
     }
     // VPN или изменение маршрута могут переключить интерфейс при том же наборе
@@ -453,6 +487,7 @@ fn session<S: Read + Write>(
         Ok(s) => s,
         Err(error) => {
             same_path(t)?;
+            *proof = Some(trace.finish(false));
             *attempted = matches!(
                 error.kind(),
                 io::ErrorKind::ConnectionReset
@@ -510,9 +545,39 @@ mod tests {
             "HTTP/1.2 200\n",
             "HTTP/1.1 600\n",
             "HTTP/1.0 xx\n",
+            "HTTP/1.1 +200\n",
+            "HTTP/1.1 0200\n",
         ] {
             assert!(status_line(line.as_bytes()).is_none());
         }
+    }
+
+    #[test]
+    fn head_uses_the_final_status_even_across_fragmented_early_hints() {
+        let response = b"HTTP/1.1 103 Early Hints\r\nX: HTTP/1.1 204\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 403 Forbidden\r\n";
+        for size in 1..=response.len() {
+            let mut input = response.as_slice();
+            let code = final_status(|out| input.read(&mut out[..size])).unwrap();
+            assert_eq!(code, 403);
+        }
+        for response in [
+            "HTTP/1.1 103 Early Hints\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 200 OK\r\n",
+            "HTTP/1.1 103 Early Hints\nHTTP/1.1 200 OK\n",
+        ] {
+            let mut input = response.as_bytes();
+            assert!(final_status(|out| input.read(out)).is_err());
+        }
+        let mut input = io::repeat(b'x');
+        let mut bytes = 0;
+        assert!(
+            final_status(|out| {
+                bytes += out.len();
+                input.read(out)
+            })
+            .is_err()
+        );
+        assert_eq!(bytes, 4096);
     }
 
     #[test]

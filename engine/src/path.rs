@@ -60,6 +60,7 @@ struct Flow {
     picked: Option<PlanRef>,
     resource: Option<u64>,
     reference_ttl: Option<u8>,
+    handshake: early::Handshake,
     repeated: bool,
     received_payload: bool,
     client_fin: bool,
@@ -123,10 +124,10 @@ pub use followup::{
 mod early;
 mod voice;
 struct Opening {
-    reference_ttl: Option<u8>,
     ack: u32,
     start: Instant,
-    connected: bool,
+    // Следующий номер сервера, измеренный RTT и исходный TTL.
+    reply: Option<(u32, Duration, u8)>,
     hint: Option<(Binding, u64)>,
 }
 struct PartialQuic {
@@ -149,6 +150,7 @@ pub struct Engine {
     // При отмене ссылка освобождается даже при аварийной остановке задачи.
     pub diagnostic_hosts: std::sync::Weak<Vec<String>>,
     flows: HashMap<Key, Flow>,
+    quiet: Vec<(Key, u64)>,
     syn: HashMap<Key, Opening>,
     early: early::Plans,
     checks: followup::Followup,
@@ -235,6 +237,7 @@ impl Engine {
         }
         self.network = context;
         self.flows.clear();
+        self.quiet.clear();
         self.syn.clear();
         self.early = Default::default();
         self.checks = Default::default();
@@ -402,9 +405,18 @@ impl Engine {
         self.failed
             .retain(|_, t| at.saturating_duration_since(t.last).as_secs() < 90);
         self.voice_tick(at);
+        self.quiet.clear();
         let lost: Vec<_> = self
             .flows
-            .extract_if(|_, f| at.duration_since(f.start) > Duration::from_secs(5))
+            .extract_if(|key, f| {
+                if at.saturating_duration_since(f.start) > Duration::from_secs(5) {
+                    return true;
+                }
+                if f.silent(at) {
+                    self.quiet.push((*key, f.id));
+                }
+                false
+            })
             .map(|(_, f)| f)
             .collect();
         for mut f in lost {
@@ -701,17 +713,7 @@ impl Engine {
         }
         if !out {
             if let Some(t) = tcp.as_ref().filter(|t| t.flags & 0x17 == 0x12) {
-                self.early
-                    .reply(&k, t.acknowledgment, t.sequence, at, &mut self.stats);
-                if let Some(opening) = self.syn.get_mut(&k)
-                    && !opening.connected
-                    && opening.ack == t.acknowledgment
-                    && at.saturating_duration_since(opening.start) < Duration::from_secs(30)
-                {
-                    opening.connected = true;
-                    opening.reference_ttl = Some(v.hop_limit);
-                    self.stats.connected += 1;
-                }
+                self.syn_ack(&k, t.acknowledgment, t.sequence, v.hop_limit, at);
                 return None;
             }
             let Some(f) = self.flows.get_mut(&k) else {
@@ -851,7 +853,7 @@ impl Engine {
                 if let Some(f) = self.flows.get_mut(&k)
                     && f.http.is_none()
                     && t.sequence == f.end
-                    && t.acknowledgment == f.next
+                    && (t.acknowledgment.wrapping_sub(f.next) as i32) >= 0
                 {
                     f.client_fin = true;
                 }
@@ -1046,10 +1048,19 @@ impl Engine {
                 && old.address_only == address_only
                 && old.first_seq == input.seq
                 && old.end == end
-                && old.next == next
                 && old.quic == qid
                 && old.http.is_none()
         });
+        let prior = match prior {
+            Some(mut old) if old.next != next => {
+                // Продвинувшийся ACK клиента подтверждает приём байтов,
+                // пропущенных WATCH. Запоздалый старый ACK просто пропускаем.
+                old.received_payload |= (next.wrapping_sub(old.next) as i32) > 0;
+                self.flows.insert(k, old);
+                return None;
+            }
+            other => other,
+        };
         // Явное правило проверяем после исключений. На несовместимом
         // пакете пропускаем оригинал, не подставляя автоматический рецепт.
         let manual = input.have_sni && self.config.geneva.matches(&target);
@@ -1061,13 +1072,18 @@ impl Engine {
             prior.as_ref().map(|old| vec![old.recipe])
         };
         let timestamp = now();
-        let reference_ttl = self
-            .syn
-            .get(&k)
-            .filter(|s| s.ack == input.seq)
-            .and_then(|s| s.reference_ttl);
         let catalog = &self.config.catalog;
         let opening = self.syn.remove(&k);
+        let (handshake, reference_ttl) = match opening.as_ref().filter(|s| s.ack == input.seq) {
+            Some(s) => match s.reply {
+                Some((server, rtt, ttl)) if server == next => {
+                    (early::Handshake::Measured(rtt), Some(ttl))
+                }
+                None => (early::Handshake::Pending(s.start), None),
+                _ => (early::Handshake::Unknown, None),
+            },
+            None => (early::Handshake::Unknown, None),
+        };
         let mut first_syn = if opening.is_some() && prior.is_none() {
             self.early
                 .take(&k, &target, input.seq, next, at, &mut self.stats)
@@ -1079,6 +1095,7 @@ impl Engine {
             None
         } else if let Some(opening) = &opening
             && opening.ack == input.seq
+            && opening.reply.is_none_or(|(server, ..)| server == next)
             && let Some((row, revision)) = &opening.hint
             && *revision == self.catalog_revision
             && catalog.usable(row, &target, timestamp)
@@ -1128,6 +1145,11 @@ impl Engine {
         let mut saved = Vec::new();
         let mut probe = None;
         let mut early_selected = false;
+        let quiet = if fresh && cached.is_none() {
+            self.quiet_recipes(&target, at)
+        } else {
+            0
+        };
         let choices = choices.unwrap_or_else(|| {
             let mut list = candidates(&target, candidate, 0);
             let preferred = self.checks.preferred(&target, at);
@@ -1157,6 +1179,14 @@ impl Engine {
                 state.tried
             } else {
                 0
+            };
+            // Слабый сигнал не запускает синтез, не сбрасывает очередь и не
+            // отменяет свежую независимую проверку.
+            let quiet = quiet & !preferred.map_or(0, Recipe::bit);
+            let tried = if quiet != 0 && list.iter().any(|r| (quiet | tried) & r.bit() == 0) {
+                tried | quiet
+            } else {
+                tried
             };
             let before = list.first().copied();
             probe = preferred.filter(|r| tried & r.bit() == 0 && list.contains(r));
@@ -1236,7 +1266,12 @@ impl Engine {
                 return None;
             }
             self.stats.retries += 1;
-            old.repeated |= old.target.transport == 6 && !old.acked;
+            if !old.repeated && old.target.transport == 6 {
+                old.repeated = true;
+                if old.silent(at) && self.quiet.len() < MAX_FLOWS {
+                    self.quiet.push((k, old.id));
+                }
+            }
             self.flows.insert(k, old);
             return Some(chosen != Recipe::Direct);
         }
@@ -1324,6 +1359,7 @@ impl Engine {
                 None
             },
             reference_ttl,
+            handshake,
             repeated: false,
             received_payload: false,
             client_fin: false,

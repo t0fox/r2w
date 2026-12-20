@@ -61,7 +61,7 @@ fn check_queue(
     state: u32,
     bound: Option<&str>,
 ) -> usize {
-    let scores = c.scores(t, at);
+    let scores = c.plan_scores(t, at);
     let mut entries = Vec::new();
     let mut tried = Vec::new();
     let mask = ((state >> 11) & 14) as u16;
@@ -70,8 +70,7 @@ fn check_queue(
             if mask & plan.recipe.bit() != 0 {
                 tried.push(reference::r2o_fallback::tried_key(&saved.text));
             }
-            let score = scores[plan.recipe.index()];
-            if score != 0 {
+            if let Some(&score) = scores.get(&(plan.recipe, plan.id.as_str())) {
                 entries.push((
                     reference::outcomes::plan_key(&saved.id),
                     reference::outcomes::program_key(&saved.text),

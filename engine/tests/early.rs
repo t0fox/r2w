@@ -91,8 +91,14 @@ fn active_syn_is_returned_unchanged_and_only_the_matching_server_hello_confirms(
             }
             e.process(&s.hello, true, 2, &mut io);
             if late {
+                let mut stale = s.reply.clone();
+                stale[if v6 { 47 } else { 27 }] ^= 1;
+                e.process(&stale, false, 2, &mut io);
+                assert_eq!((e.stats.syn_checked, e.stats.connected), (0, 0));
                 e.process(&s.reply, false, 2, &mut io);
             }
+            e.process(&s.reply, false, 2, &mut io);
+            assert_eq!(e.stats.connected, 1);
             assert_eq!(e.stats.syn_checked, 1);
             assert_eq!(e.stats.syn_applied, 1);
             assert_eq!(
@@ -117,6 +123,160 @@ fn active_syn_is_returned_unchanged_and_only_the_matching_server_hello_confirms(
                 PlanSource::Exact
             );
         }
+    }
+}
+
+#[test]
+fn early_hint_skips_an_expired_binding_for_another_name() {
+    let mut e = init();
+    let mut io = Capture::default();
+    let s = Session::new(false, 44, 32100);
+    e.process(&s.hello, true, 2, &mut io);
+    e.process(&s.server, false, 2, &mut io);
+    let mut stale = e.config.catalog.rows[0].clone();
+    stale.target.host = "old.example".into();
+    stale.at = 0;
+    e.config.catalog.rows.insert(0, stale);
+    let next = Session::new(false, 44, 32101);
+    e.process(&next.syn, true, 2, &mut io);
+    e.process(&next.hello, true, 2, &mut io);
+    assert_eq!((e.stats.early, e.stats.syn_started), (1, 0));
+    assert_eq!(
+        e.latest()[0].execution.as_ref().unwrap().source,
+        PlanSource::Exact
+    );
+}
+
+#[test]
+fn silence_only_reorders_an_independent_matching_request_until_a_real_response() {
+    for case in [
+        "measured",
+        "late",
+        "ack",
+        "short",
+        "unseen",
+        "repeat",
+        "no-reverse-repeat",
+        "data",
+        "fin",
+        "other-name",
+        "other-interface",
+        "other-ip",
+        "other-profile",
+    ] {
+        let mut e = init();
+        let mut io = Capture::default();
+        let s = Session::new(false, 44, 32100);
+        e.process(&s.syn, true, 2, &mut io);
+        if !matches!(
+            case,
+            "late" | "ack" | "short" | "unseen" | "no-reverse-repeat"
+        ) {
+            e.process(&s.reply, false, 2, &mut io);
+        }
+        e.process(&s.hello, true, 2, &mut io);
+        let first = e.latest()[0].id;
+        if case == "late" {
+            e.process(&s.reply, false, 2, &mut io);
+        }
+        if matches!(case, "ack" | "short" | "repeat") {
+            e.process(&s.ack, false, 2, &mut io);
+        }
+        if matches!(case, "repeat" | "no-reverse-repeat") {
+            e.process(&s.hello, true, 2, &mut io);
+            assert_eq!((e.latest()[0].id, e.stats.retries), (first, 1));
+        } else {
+            let ms = if matches!(case, "ack" | "unseen") {
+                2200
+            } else {
+                1300
+            };
+            e.tick(Instant::now() + Duration::from_millis(ms));
+        }
+        if case == "data" {
+            let mut partial = s.server.clone();
+            partial[44] = 43;
+            e.process(&partial, false, 2, &mut io);
+        } else if case == "fin" {
+            let mut fin = s.syn.clone();
+            fin[24..28].copy_from_slice(&END.to_be_bytes());
+            fin[28..32].copy_from_slice(&NEXT.to_be_bytes());
+            fin[33] = 0x11;
+            e.process(&fin, true, 2, &mut io);
+        }
+        assert_eq!((e.stats.timeouts, e.stats.protocol), (0, 0));
+        assert!(e.check_status(Instant::now()).is_empty());
+        assert!(e.config.catalog.rows.is_empty());
+        let mut next = Session::new(false, if case == "other-ip" { 45 } else { 44 }, 32101);
+        let interface = if case == "other-interface" { 3 } else { 2 };
+        if case == "other-name" {
+            next.hello[40 + 153] = b'2';
+        } else if case == "other-profile" {
+            next.hello
+                .splice(40..40, [1, 1, 8, 10, 0, 0, 0, 1, 0, 0, 0, 2]);
+            let len = next.hello.len() as u16;
+            next.hello[2..4].copy_from_slice(&len.to_be_bytes());
+            next.hello[32] = 0x80;
+        }
+        e.process(&next.syn, true, interface, &mut io);
+        e.process(&next.hello, true, interface, &mut io);
+        let expected = if matches!(case, "measured" | "late" | "ack" | "repeat") {
+            Recipe::Reverse
+        } else {
+            Recipe::Middle
+        };
+        assert_eq!(e.latest()[0].recipe, expected, "{case}");
+        assert_eq!(e.latest()[0].attempt, 1);
+        assert_eq!(e.live_stats().active, 2, "{case}");
+        e.process(&s.server, false, 2, &mut io);
+        assert_eq!(e.stats.syn_verified, 1, "{case}");
+        assert_eq!(e.config.catalog.rows[0].recipe, Recipe::Middle);
+        let fresh = Session::new(false, 44, 32102);
+        e.process(&fresh.hello, true, 2, &mut io);
+        assert_eq!(e.latest()[0].recipe, Recipe::Middle, "{case}");
+    }
+}
+
+#[test]
+fn current_binding_wins_even_if_a_newer_connection_has_no_reply_yet() {
+    let mut e = init();
+    let mut io = Capture::default();
+    let first = Session::new(false, 44, 32100);
+    let waiting = Session::new(false, 44, 32101);
+    let next = Session::new(false, 44, 32102);
+    e.process(&first.hello, true, 2, &mut io);
+    e.process(&waiting.syn, true, 2, &mut io);
+    e.process(&waiting.reply, false, 2, &mut io);
+    e.process(&waiting.hello, true, 2, &mut io);
+    e.tick(Instant::now() + Duration::from_secs(2));
+    e.process(&first.server, false, 2, &mut io);
+    e.process(&next.syn, true, 2, &mut io);
+    e.process(&next.hello, true, 2, &mut io);
+    let current = e.latest().remove(0);
+    assert_eq!(current.recipe, Recipe::Middle);
+    assert_eq!(current.execution.unwrap().source, PlanSource::Exact);
+    assert_eq!((e.stats.timeouts, e.stats.fallbacks), (0, 0));
+}
+
+#[test]
+fn advanced_client_ack_does_not_create_an_execution_or_a_timeout() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut io = Capture::default();
+        let mut s = Session::new(v6, 44, 32100);
+        e.process(&s.syn, true, 2, &mut io);
+        e.process(&s.reply, false, 2, &mut io);
+        e.process(&s.hello, true, 2, &mut io);
+        let id = e.latest()[0].id;
+        let ip = if v6 { 40 } else { 20 };
+        s.hello[ip + 8..ip + 12].copy_from_slice(&(NEXT + 8).to_be_bytes());
+        e.process(&s.hello, true, 2, &mut io);
+        assert_eq!(e.latest()[0].id, id);
+        e.tick(Instant::now() + Duration::from_secs(6));
+        assert_eq!(e.outcomes[0].stage, "incomplete");
+        assert_eq!((e.stats.timeouts, e.stats.ack, e.stats.protocol), (0, 0, 0));
+        assert!(e.check_status(Instant::now()).is_empty());
+        assert!(e.config.catalog.rows.is_empty());
     }
 }
 

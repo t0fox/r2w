@@ -101,6 +101,7 @@ pub struct View {
     plot_at: u64,
     archive_at: u64,
     needs_graph: bool,
+    live: screen::LiveState,
     frozen: Option<Snapshot>,
 }
 impl View {
@@ -150,6 +151,7 @@ impl View {
             plot_at: 0,
             archive_at: 0,
             needs_graph: true,
+            live: Default::default(),
             frozen: None,
         };
         let now = engine::now();
@@ -169,6 +171,16 @@ impl View {
         self.toast_at = Instant::now();
         self.ui.global::<D>().set_toast(text.as_ref().into());
     }
+    pub(super) fn copy_text(&self) -> String {
+        self.ui
+            .global::<D>()
+            .get_rows()
+            .iter()
+            .map(|r| format!("{}  {}  {}", r.label, r.value, r.note))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    }
+
     fn copy(&mut self, text: impl Into<String>) {
         match arboard::Clipboard::new().and_then(|mut c| c.set_text(text.into())) {
             Ok(()) => self.toast("Скопировано"),
@@ -262,6 +274,7 @@ impl View {
         self.index = Index::default();
         self.resources.read(&self.snapshot, false);
         self.unfreeze();
+        self.live.reset(&self.ui.global::<D>());
         self.render();
         if self.refresh_diagnostics {
             self.request(Command::Status);
@@ -322,6 +335,7 @@ impl View {
             }
         }
         if changed {
+            self.live.reset(&self.ui.global::<D>());
             self.unfreeze()
         }
         let d = self.ui.global::<D>();
@@ -356,6 +370,10 @@ impl View {
             return;
         }
         self.dismiss();
+        if self.ui.global::<D>().get_page() == 1 || page == 1 {
+            self.live.reset(&self.ui.global::<D>());
+            self.unfreeze();
+        }
         let d = self.ui.global::<D>();
         self.close_box();
         self.worker_request = None;
@@ -416,7 +434,7 @@ impl View {
                 screen::overview(&d, s);
                 return;
             }
-            1 => screen::live(&d, self.frozen.as_ref().unwrap_or(s), &self.open),
+            1 => self.live.rows(&d, self.frozen.as_ref().unwrap_or(s)),
             2 => screen::boxes(&d, s, &self.index, &self.open),
             3 => {
                 let rows = screen::services(&d, s, page);
@@ -695,6 +713,14 @@ impl View {
                     && !d.get_inspector().is_empty() =>
             {
                 self.back_to_catalog()
+            }
+            KeyCode::Escape
+                if d.get_page() == 1
+                    && !d.get_palette()
+                    && d.get_dialog().is_empty()
+                    && self.live.collapse() =>
+            {
+                self.render()
             }
             KeyCode::Escape => self.dismiss(),
             KeyCode::KeyK if ctrl && d.get_dialog().is_empty() => self.action("palette"),
@@ -1078,6 +1104,14 @@ impl View {
                     self.render()
                 }
             }
+            "live-prev" | "live-next" if d.get_page() == 1 => {
+                self.live.turn(&d, cmd == "live-next");
+                self.render()
+            }
+            "fold" if d.get_page() == 1 && arg.starts_with("event:") => {
+                self.live.inspect(id);
+                self.render()
+            }
             "fold" => {
                 if !self.open.remove(arg) {
                     self.open.insert(arg.to_owned());
@@ -1221,15 +1255,7 @@ impl View {
                     self.action(item.id.as_str())
                 }
             }
-            "copy" => {
-                let text = d
-                    .get_rows()
-                    .iter()
-                    .map(|r| format!("{}  {}  {}", r.label, r.value, r.note))
-                    .collect::<Vec<_>>()
-                    .join("\r\n");
-                self.copy(text)
-            }
+            "copy" => self.copy(self.copy_text()),
             "proxy" => self.copy("tg://socks?server=127.0.0.1&port=11443"),
             "source" => self.copy(screen::SOURCE),
             "release-list" => self.copy(format!("{}/releases", screen::SOURCE)),

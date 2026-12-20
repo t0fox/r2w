@@ -27,6 +27,9 @@ export struct Item {
     id: string, label: string, value: string, note: string, tone: int, depth: int,
     opened: bool, step: int, mark: int, toggle: bool, checked: bool, disabled: bool, header: bool,
 }
+export struct LiveLine {
+    data: Item, address: string, phase: string, elapsed: string, check: bool,
+}
 export struct WavePixel {x: int, y: int, bronze: bool, at: float}
 export struct Metric { label: string, value: string, tone: int, id: string }
 export global D {
@@ -106,6 +109,13 @@ export global D {
     in-out property <bool> file-pending;
     in-out property <int> live-stage;
     in-out property <[string]> live-tabs;
+    in-out property <[LiveLine]> live-lines;
+    in-out property <bool> live-first;
+    in-out property <bool> live-last;
+    in-out property <string> live-range;
+    in-out property <string> live-info;
+    in-out property <int> live-revision;
+    in-out property <int> live-open-index: -1;
     in-out property <string> update-notes;
     in-out property <bool> update-busy;
     in-out property <string> update-version;

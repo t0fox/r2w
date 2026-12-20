@@ -73,7 +73,7 @@ struct State {
     syn: Option<u32>,
     reply: Option<(u32, u32)>,
     hello: Option<Hello>,
-    sending: bool,
+    sending: usize,
     proof: Proof,
 }
 impl State {
@@ -84,6 +84,10 @@ impl State {
             return false;
         };
         seq == ack && self.hello.is_none_or(|h| h.seq == seq && h.next == next)
+    }
+    fn pending(&self) -> bool {
+        self.sending > 0
+            || (!self.proof.failed && self.hello.is_some() && (!self.syn_ack() || !self.proof.ack))
     }
     fn observe(&mut self, out: bool, flags: u8, seq: u32, ack: u32, empty: bool) {
         match (out, flags & 0x17) {
@@ -155,17 +159,17 @@ impl Trace {
         let (mut state, _) = self
             .0
             .changed
-            .wait_timeout_while(self.0.state.lock().unwrap(), WATCH_GRACE, |s| {
-                s.sending
-                    || (!s.proof.failed
-                        && s.hello.is_some()
-                        && (!s.syn_ack() || tls && !s.proof.ack))
-            })
+            .wait_timeout_while(self.0.state.lock().unwrap(), WATCH_GRACE, |s| s.pending())
             .unwrap();
         state.closed = true;
         state.proof.syn_ack = state.syn_ack();
         state.proof.tls = tls;
-        state.proof.failed |= state.sending || state.connected && state.hello.is_none();
+        state.proof.failed |= state.sending > 0
+            || if state.connected {
+                state.hello.is_none()
+            } else {
+                state.syn.is_none()
+            };
         state.proof
     }
 }
@@ -232,13 +236,17 @@ pub fn handle(
             tcp.acknowledgment,
             tcp.payload.is_empty(),
         );
-        slot.changed.notify_one();
-        drop(state);
         // Исходящий SYN теперь приходит через ACTIVE. Возвращаем пакет
         // стека ровно один раз, не создавая раннюю клиентскую пробу.
-        if !sniff && tx.send(packet).is_err() {
-            slot.state.lock().unwrap().proof.failed = true;
+        if !sniff {
+            state.sending += 1;
+            drop(state);
+            let failed = tx.send(packet).is_err();
+            state = slot.state.lock().unwrap();
+            state.proof.failed |= failed;
+            state.sending -= 1;
         }
+        slot.changed.notify_one();
         return true;
     }
     if !out || !state.connected {
@@ -257,7 +265,7 @@ pub fn handle(
         next: tcp.acknowledgment,
         end: tcp.sequence.wrapping_add(tcp.payload.len() as u32),
     });
-    state.sending = true;
+    state.sending += 1;
     drop(state);
 
     // Ни реестр, ни блокировку отдельной пробы во время WinDivertSend
@@ -278,7 +286,7 @@ pub fn handle(
     let mut state = slot.state.lock().unwrap();
     state.proof.sent = sent;
     state.proof.failed |= !complete;
-    state.sending = false;
+    state.sending -= 1;
     slot.changed.notify_one();
     true
 }

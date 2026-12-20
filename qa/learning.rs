@@ -144,6 +144,8 @@ mod outcomes_replay {
                 assert_eq!(active.score(at), total.rank(at));
                 assert!(active.owns(&key, &id));
                 assert_eq!(catalog.prior_plans.len(), step.min(3) as usize);
+                let ranking = catalog.plan_scores(&target, at);
+                assert_eq!(ranking.len(), if step == 0 { 1 } else { 2 });
                 for (i, expected) in owners.iter().enumerate().filter(|(_, o)| o.successes > 0) {
                     let key = format!("box-{}", i / 2);
                     let id = format!("{:032x}", 1 + i % 2);
@@ -160,6 +162,13 @@ mod outcomes_replay {
                         Some((expected.average_ms, expected.average_probes))
                     );
                     assert_eq!(entry.separate_cost().cost_fraction, expected.cost_fraction);
+                    assert_eq!(entry.plan_score(at), expected.rank(at));
+                    // Две коробки с той же программой дают одну оценку.
+                    // Ranking::for_plan выбирает максимум, а не сумму.
+                    assert_eq!(
+                        ranking[&(Recipe::Middle, id.as_str())],
+                        expected.rank(at).max(owners[i ^ 2].rank(at))
+                    );
                     cases += 1;
                 }
             }

@@ -2,6 +2,7 @@
 //! Привязки отделены от измерений. Для оценки нужен результат клиента.
 use crate::{Binding, Catalog, Evidence, Recipe, Target};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 const CAPACITY: usize = 64;
 const DAY: u64 = 86400;
 const MAX_AGE: u64 = 7 * DAY;
@@ -21,8 +22,6 @@ pub struct Entry {
     // Номер исполнения уникален только в текущем процессе.
     #[serde(skip)]
     rejected_by: u64,
-    #[serde(skip)]
-    rejected_box: String,
     pub application: bool,
     // У старых записей владелец неизвестен. Стоимость по-прежнему относится
     // к рецепту, а серия подтверждений в панели — к конкретному плану.
@@ -115,7 +114,6 @@ impl Entry {
     fn clear_rejection(&mut self) {
         self.rejected_at = 0;
         self.rejected_by = 0;
-        self.rejected_box.clear();
     }
     fn valid(&self, now: u64) -> bool {
         self.recipe.compatible(&self.target) && self.fresh(now)
@@ -127,6 +125,29 @@ impl Entry {
             evidence_rank(self, now)
         }
     }
+
+    fn plan_score(&self, now: u64) -> u32 {
+        if self.rank_only || !self.measured() || !self.fresh(now) || self.suspended(now) {
+            return 0;
+        }
+        if self.owner_cost.is_none() && self.plan_successes == self.successes {
+            return evidence_rank(self, now);
+        }
+        // После смены владельца общая стоимость рецепта включает другие планы.
+        // У старых записей отдельной стоимости может ещё не быть.
+        let cost = self.separate_cost();
+        if cost.successes == 0 {
+            return 0;
+        }
+        let measured = Self {
+            successes: cost.successes,
+            average_ms: cost.average_ms,
+            average_probes: cost.average_probes,
+            ..self.clone()
+        };
+        evidence_rank(&measured, now)
+    }
+
     fn total_cost(&self) -> PlanCost {
         PlanCost {
             average_ms: self.average_ms,
@@ -331,7 +352,6 @@ impl Catalog {
                 average_probes: 0,
                 rejected_at: 0,
                 rejected_by: 0,
-                rejected_box: String::new(),
                 application: false,
                 owner: None,
                 plan_successes: 0,
@@ -420,6 +440,7 @@ impl Catalog {
             if record.measured() {
                 self.prior_plans.insert(0, record.clone());
             }
+            record.clear_rejection();
             record.plan_successes = previous.as_ref().map_or(0, |p| p.plan_successes);
             cost = previous
                 .as_ref()
@@ -447,22 +468,30 @@ impl Catalog {
     }
 
     pub(crate) fn strike(&mut self, t: &Target, recipe: Recipe, at: u64, id: u64) -> bool {
+        let Some(i) = self.program_owner(t, recipe) else {
+            return false;
+        };
+        let b = &self.rows[i];
+        if !self.usable(b, t, at) || !self.boxes.iter().any(|owner| owner.owns_program(b)) {
+            return false;
+        }
         let Some(index) = self.experience.iter().position(|e| {
-            &e.target == t && e.recipe == recipe && e.successes > 0 && fresh(e.success_at, at)
+            &e.target == t
+                && e.recipe == recipe
+                && e.owns(&b.report.box_id, &b.report.plan_id)
+                && e.measured()
+                && e.fresh(at)
         }) else {
             return false;
         };
         self.experience[index].clear_rejection();
         self.limit_strikes(at, STRIKE_CAPACITY - 1);
-        let owner = self.program_owner(t, recipe);
         let entry = &mut self.experience[index];
         entry.rejected_at = at;
         entry.rejected_by = id;
-        if let Some(i) = owner {
-            let b = &mut self.rows[i];
-            entry.rejected_box.clone_from(&b.report.box_id);
-            b.report.mark_recheck(at, std::time::Instant::now());
-        }
+        self.rows[i]
+            .report
+            .mark_recheck(at, std::time::Instant::now());
         true
     }
     pub(crate) fn recover(&mut self, t: &Target, recipe: Recipe, id: u64) -> bool {
@@ -473,13 +502,16 @@ impl Catalog {
         else {
             return false;
         };
-        if let Some(b) = self
-            .rows
-            .iter_mut()
-            .find(|b| &b.target == t && b.recipe == recipe && b.report.box_id == entry.rejected_box)
-        {
-            b.report.clear_recheck();
-        }
+        let Some(b) = self.rows.iter_mut().find(|b| {
+            &b.target == t
+                && b.recipe == recipe
+                && entry.owns(&b.report.box_id, &b.report.plan_id)
+                && b.report.recheck_since == Some(entry.rejected_at)
+                && self.boxes.iter().any(|owner| owner.owns_program(b))
+        }) else {
+            return false;
+        };
+        b.report.clear_recheck();
         entry.clear_rejection();
         true
     }
@@ -503,6 +535,38 @@ impl Catalog {
         let mut scores = [0; 16];
         for entry in self.experience.iter().filter(|v| &v.target == t) {
             scores[entry.recipe.index()] = entry.score(at);
+        }
+        scores
+    }
+
+    // Аналог Outcomes::ranking и Ranking::for_plan. Сеть и интерфейс Windows
+    // задают область маршрута. Имя и адрес остаются частью точной привязки,
+    // а для порядка проб достаточно той же программы и профиля маршрута.
+    pub(crate) fn plan_scores(&self, t: &Target, at: u64) -> HashMap<(Recipe, &str), u32> {
+        let mut scores = HashMap::new();
+        for entry in self.experience.iter().chain(&self.prior_plans) {
+            let other = &entry.target;
+            if other.network != t.network
+                || other.interface != t.interface
+                || other.backend != t.backend
+                || other.transport != t.transport
+                || other.shape != t.shape
+                || other.profile != t.profile
+                || other.prefix != t.prefix
+                || other.endpoint.port() != t.endpoint.port()
+                || other.endpoint.is_ipv6() != t.endpoint.is_ipv6()
+            {
+                continue;
+            }
+            if let Some(owner) = &entry.owner {
+                let score = entry.plan_score(at);
+                if score > 0 {
+                    let best = scores
+                        .entry((entry.recipe, owner.plan_id.as_str()))
+                        .or_insert(0);
+                    *best = score.max(*best);
+                }
+            }
         }
         scores
     }

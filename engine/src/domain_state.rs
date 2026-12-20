@@ -6,7 +6,7 @@ mod tests;
 
 use crate::{Catalog, Recipe, Target};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) type PlanKey<'a> = (&'a str, u32, u16, &'a str);
 
@@ -498,6 +498,69 @@ impl DomainState {
 }
 
 impl Catalog {
+    // В R2O наблюдение самого имени важнее популярности соседней привязки,
+    // даже если при прошлом подключении форма ClientHello отличалась.
+    // При смене формы заново вычисляем кластер для текущего адреса.
+    pub(crate) fn sibling_hints(&self, t: &Target, at: u64) -> HashMap<&str, (bool, u8, u64)> {
+        use r2o_core::control::{SHAPE_LEGACY, SHAPE_MODERN};
+        let state = &self.domain_state;
+        let mut hints = HashMap::new();
+        if state.disabled || state.observations.is_empty() {
+            return hints;
+        }
+        let Some(key) = GroupKey::from_target(t) else {
+            return hints;
+        };
+        let mut alternate = None;
+        for o in &state.observations {
+            if !o.name.eq_ignore_ascii_case(t.host.trim_end_matches('.'))
+                || o.key.client_profile != key.client_profile
+                || o.evidence & groups::BLOCKED == 0
+                || o.evidence
+                    & (groups::PLAN_FAILED | groups::DIRECT_CLEAR | groups::OPERATOR_REJECT)
+                    != 0
+                || !crate::boxes::valid_plan_id(&o.plan_id)
+            {
+                continue;
+            }
+            let success = if o.last_success == 0 {
+                o.at
+            } else {
+                o.last_success
+            };
+            if success <= 0
+                || !at
+                    .checked_sub(success as u64)
+                    .is_some_and(|age| age <= crate::discovery::WEEK)
+            {
+                continue;
+            }
+            let same_shape = o.key.shape_fits(&key);
+            let expected = if same_shape {
+                &key
+            } else {
+                let alternate = alternate.get_or_insert_with(|| {
+                    GroupKey::from_target(&Target {
+                        shape: if key.shape == SHAPE_LEGACY {
+                            SHAPE_MODERN
+                        } else {
+                            SHAPE_LEGACY
+                        },
+                        ..t.clone()
+                    })
+                });
+                let Some(other) = alternate else { continue };
+                other
+            };
+            if o.key.fits(expected) {
+                let rank = (same_shape, o.source, success as u64);
+                let best = hints.entry(o.plan_id.as_str()).or_insert(rank);
+                *best = rank.max(*best);
+            }
+        }
+        hints
+    }
+
     // Старый поиск по родственным именам не должен возвращать план,
     // который исключило наблюдение для этой же цели и области сети.
     pub(crate) fn sibling_exclusions(&self, t: &Target) -> u16 {

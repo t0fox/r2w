@@ -100,6 +100,34 @@ async fn idle_eof_never_excuses_an_incomplete_reply_or_read_error() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unsuccessful_attempts_are_not_selected_routes_in_history() {
+    let a = Arc::<Activity>::default();
+    let client = Connection::begin(&a, 4, false);
+    client.connecting(Transport::Worker);
+    client.connecting(Transport::Proxy);
+    let active = a.snapshot(true).runtime.unwrap();
+    assert_eq!(active.active_sessions[0].transport, "CFProxy");
+    client.end("no_route");
+    drop(client);
+
+    let done = a.snapshot(true).runtime.unwrap();
+    let record = &done.recent_sessions[0];
+    assert_eq!(record.attempts, ["CFWorker", "CFProxy"]);
+    assert_eq!(record.end, "no_route");
+    assert!(record.transport.is_empty() && !record.connected);
+    assert_eq!(done.mtproto_success, 0);
+
+    // Установленный мост без ответа MTProto всё равно имеет транспорт.
+    let s = Session::new(a.clone(), edge(), false);
+    s.start(ProtoTag::Intermediate, None);
+    WsObserver::finished(&s, BridgeEnd::Stalled);
+    let done = a.snapshot(true).runtime.unwrap();
+    let record = &done.recent_sessions[0];
+    assert!(record.connected && !record.transport.is_empty());
+    assert!(record.first_response_ms.is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn history_is_bounded_and_keeps_attempts_without_addresses_or_probe_sessions() {
     let a = Arc::<Activity>::default();
     for _ in 0..engine::TG_HISTORY_LIMIT + 3 {

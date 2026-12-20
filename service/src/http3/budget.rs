@@ -27,7 +27,8 @@ pub(super) const MAX_REQUESTS: u32 = PACKETS + 2;
 
 #[derive(Default)]
 pub(super) struct Series {
-    first: Option<Reply>,
+    first_status: Option<u16>,
+    last_completed_status: Option<u16>,
     requests: u32,
     completed: u32,
     completed_bytes: u64,
@@ -68,6 +69,7 @@ impl Series {
     }
 
     pub(super) fn observe(&mut self, status: u16, body_bytes: u64, now: quinn::ConnectionStats) {
+        self.first_status.get_or_insert(status);
         self.status = status;
         self.current_bytes = body_bytes.min(self.capacity());
         self.sample(now);
@@ -78,7 +80,7 @@ impl Series {
     }
 
     pub(super) fn complete(&mut self, reply: Reply) -> bool {
-        self.first.get_or_insert(reply);
+        self.last_completed_status = Some(reply.status);
         self.completed += 1;
         self.completed_bytes += reply.body_bytes;
         self.current_bytes = 0;
@@ -101,11 +103,13 @@ impl Series {
             other => other,
         };
         Report {
-            first: self.first,
+            first_status: self.first_status,
+            last_completed_status: self.last_completed_status,
             requests: self.requests,
             completed: self.completed,
             datagrams: self.datagrams,
             body_bytes: self.completed_bytes + self.current_bytes,
+            completed_bytes: self.completed_bytes,
             app_bytes: self.app_bytes.load(Relaxed),
             budget_passed: passed,
             result,

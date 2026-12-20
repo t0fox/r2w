@@ -48,6 +48,9 @@ pub const META_HOSTS: &[&str] = &[
     "pps.whatsapp.net",
 ];
 const CAP: usize = 256;
+// Как в r2o-telegram/src/meta_dns.rs, это лимит кандидатов одного семейства
+// до проверки TLS, а не число адресов, возвращаемых клиенту.
+const MAX_PROBE_CANDIDATES: usize = 8;
 
 pub fn meta_edge(ip: IpAddr) -> bool {
     let IpAddr::V4(ip) = ip else {
@@ -396,7 +399,7 @@ impl MetaJob {
             .into_iter()
             .filter(|(ip, ttl)| *ttl > 0 && ip.is_ipv6() == self.v6 && meta_edge(*ip))
             .filter(|(ip, _)| !exclusions.contains(*ip))
-            .take(2)
+            .take(MAX_PROBE_CANDIDATES)
             .collect()
     }
 }
@@ -454,6 +457,32 @@ pub fn read_meta_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn meta_checks_up_to_eight_distinct_dns_addresses_and_respects_exclusions() {
+        let job = MetaJob {
+            host: "www.instagram.com".into(),
+            v6: false,
+            epoch: 0,
+            manual: false,
+        };
+        let mut reply = job.query().unwrap();
+        reply[2..4].copy_from_slice(&[0x81, 0x80]);
+        let answers = [1, 2, 3, 3, 4, 5, 6, 7, 8, 9];
+        reply[7] = answers.len() as u8;
+        for last in answers {
+            reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 157, 240, 1, last]);
+        }
+        let expected = (1..=8)
+            .map(|last| (IpAddr::from([157, 240, 1, last]), 60))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            job.addresses(&reply, &crate::Exclusions::default()),
+            expected
+        );
+        let rules = crate::Exclusions::parse("157.240.1.1".into()).unwrap();
+        assert_eq!(job.addresses(&reply, &rules), &expected[1..]);
+    }
+
     #[test]
     fn meta_body_requires_unambiguous_complete_framing() {
         use std::io::Read;

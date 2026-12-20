@@ -88,6 +88,11 @@ impl Drop for Connection {
             if s.end.is_empty() {
                 s.end = "cancelled".into();
             }
+            // Во время выбора transport показывает текущую попытку. В истории
+            // маршрут есть только у установленного соединения, как в R2O.
+            if !s.connected {
+                s.transport.clear();
+            }
             // Имена Worker и адреса нужны лишь для живого подключения.
             s.upstream_host = String::new();
             s.edge_ip = None;

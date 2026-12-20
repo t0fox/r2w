@@ -130,6 +130,25 @@ async fn reports_http_rejection_or_redirect_without_following_it() {
 }
 
 #[tokio::test]
+async fn incomplete_first_response_keeps_http_status_but_no_completed_bytes() {
+    let report = sequence(TIME_LIMIT, |n| {
+        assert_eq!(n, 1);
+        let head = Response::builder()
+            .status(403)
+            .header(header::CONTENT_LENGTH, 10)
+            .body(())
+            .unwrap();
+        Some((head, Bytes::from_static(b"denied")))
+    })
+    .await;
+    assert_eq!(report.result, Err(Failure::Protocol));
+    assert_eq!(report.first_status, Some(403));
+    assert_eq!(report.last_completed_status, None);
+    assert_eq!((report.body_bytes, report.completed_bytes), (6, 0));
+    assert_eq!((report.completed, report.requests), (0, 1));
+}
+
+#[tokio::test]
 async fn short_body_cannot_confirm_an_advertised_large_response() {
     for length in [3, BODY_LIMIT + 1] {
         let response = Response::builder()
@@ -356,13 +375,7 @@ async fn short_gets_share_one_connection_but_keep_their_own_lengths() {
     assert!(report.budget_passed);
     assert!((50..=320).contains(&report.datagrams));
     let n = u64::from(report.completed);
-    assert_eq!(
-        report.first,
-        Some(Reply {
-            status: 200,
-            body_bytes: 1
-        })
-    );
+    assert_eq!(report.first_status, Some(200));
     assert_eq!(
         report.result,
         Ok(Reply {
@@ -371,6 +384,7 @@ async fn short_gets_share_one_connection_but_keep_their_own_lengths() {
         })
     );
     assert_eq!(report.body_bytes, n * (n + 1) / 2);
+    assert_eq!(report.completed_bytes, report.body_bytes);
     assert!(report.app_bytes > report.body_bytes);
 }
 
@@ -409,13 +423,7 @@ async fn rejection_on_second_stream_stops_at_once_and_preserves_first() {
         ))
     })
     .await;
-    assert_eq!(
-        report.first,
-        Some(Reply {
-            status: 200,
-            body_bytes: 2
-        })
-    );
+    assert_eq!(report.first_status, Some(200));
     assert_eq!(
         report.result,
         Ok(Reply {
@@ -425,6 +433,8 @@ async fn rejection_on_second_stream_stops_at_once_and_preserves_first() {
     );
     assert_eq!((report.completed, report.requests), (2, 2));
     assert_eq!(report.body_bytes, 4);
+    assert_eq!(report.completed_bytes, 4);
+    assert_eq!(report.last_completed_status, Some(451));
     assert!(!report.budget_passed);
 }
 
@@ -433,21 +443,18 @@ async fn incomplete_repeat_never_counts_as_a_second_success() {
     let report = sequence(TIME_LIMIT, |n| {
         assert!(n <= 2);
         let head = Response::builder()
+            .status(if n == 1 { 200 } else { 451 })
             .header(header::CONTENT_LENGTH, n + 1)
             .body(())
             .unwrap();
         Some((head, Bytes::from_static(b"ab")))
     })
     .await;
-    assert_eq!(
-        report.first,
-        Some(Reply {
-            status: 200,
-            body_bytes: 2
-        })
-    );
+    assert_eq!(report.first_status, Some(200));
     assert_eq!(report.result, Err(Failure::Protocol));
     assert_eq!((report.completed, report.requests), (1, 2));
+    assert_eq!(report.last_completed_status, Some(200));
+    assert_eq!(report.completed_bytes, 2);
     assert_eq!(report.body_bytes, 4);
     assert!(!report.budget_passed);
 }
@@ -458,15 +465,10 @@ async fn second_request_silence_uses_the_same_deadline() {
         (n == 1).then(|| (Response::new(()), Bytes::from_static(b"ok")))
     })
     .await;
-    assert_eq!(
-        report.first,
-        Some(Reply {
-            status: 200,
-            body_bytes: 2
-        })
-    );
+    assert_eq!(report.first_status, Some(200));
     assert_eq!(report.result, Err(Failure::Timeout));
     assert_eq!((report.completed, report.requests), (1, 2));
+    assert_eq!(report.completed_bytes, 2);
     assert_eq!(report.body_bytes, 2);
     assert!(!report.budget_passed);
 }

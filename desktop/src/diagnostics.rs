@@ -18,12 +18,24 @@ use std::{
 pub const WAIT: Duration = Duration::from_millis(1800);
 const MAX_BYTES: usize = 448 * 1024;
 const MAX_ROWS: usize = 1024;
+const ACTIVITY: usize = 24;
+const OUTCOMES: usize = 80;
+const CHECKS: usize = 80;
+
+mod connections;
+pub use connections::Connections;
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+pub fn versions_match(engine_version: &str) -> Option<bool> {
+    let running = semver::Version::parse(engine_version).ok()?;
+    let panel = semver::Version::parse(engine::VERSION).ok()?;
+    Some(running == panel)
 }
 
 fn mask(endpoint: &mut SocketAddr) {
@@ -137,18 +149,18 @@ fn sanitized(s: &Snapshot, catalog_current: bool) -> Snapshot {
         activity: s
             .activity
             .iter()
-            .take(24)
+            .take(ACTIVITY)
             .cloned()
             .map(measurement)
             .collect(),
         outcomes: s
             .outcomes
             .iter()
-            .take(80)
+            .take(OUTCOMES)
             .cloned()
             .map(measurement)
             .collect(),
-        path_checks: s.path_checks.iter().take(80).cloned().collect(),
+        path_checks: s.path_checks.iter().take(CHECKS).cloned().collect(),
         ..Default::default()
     };
     out.stats.client_tls.last = out.stats.client_tls.last.take().filter(|v| {
@@ -228,7 +240,7 @@ pub struct ProbeQueue {
 impl ProbeQueue {
     pub fn from_snapshot(s: &Snapshot) -> Self {
         let mut queue = Self::default();
-        for check in &s.path_checks {
+        for check in s.path_checks.iter().take(CHECKS) {
             let stage = if check.target.transport == 17 {
                 &mut queue.http3
             } else {
@@ -262,9 +274,15 @@ impl Video {
         v.active = s
             .activity
             .iter()
+            .take(ACTIVITY)
             .filter(|r| engine::video_host(&r.host))
             .count();
-        for r in s.outcomes.iter().filter(|r| engine::video_host(&r.host)) {
+        for r in s
+            .outcomes
+            .iter()
+            .take(OUTCOMES)
+            .filter(|r| engine::video_host(&r.host))
+        {
             v.outcomes += 1;
             match r.stage.as_str() {
                 "quic-denied" => v.quic_denied += 1,
@@ -286,6 +304,38 @@ struct Budget {
     omitted_samples: usize,
 }
 
+// Такой же расчёт, как в diagnostics/report.rs R2O. Считаем размер
+// сериализованных объектов один раз, включая запятые между строками.
+fn json_size(value: &impl Serialize) -> io::Result<usize> {
+    #[derive(Default)]
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0 += data.len();
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Count::default();
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
+fn reserve_rows(rows: &[impl Serialize], kept: usize, free: &mut usize) -> io::Result<usize> {
+    let mut count = kept;
+    for row in &rows[kept..] {
+        let cost = json_size(row)? + usize::from(count > 0);
+        if cost > *free {
+            break;
+        }
+        *free -= cost;
+        count += 1;
+    }
+    Ok(count)
+}
+
 #[derive(Serialize)]
 pub struct Report {
     schema: &'static str,
@@ -296,6 +346,9 @@ pub struct Report {
     refresh: &'static str,
     catalog_current: bool,
     engine_error: bool,
+    panel_commit: Option<&'static str>,
+    versions_match: Option<bool>,
+    connections: Connections,
     video: Video,
     probe_queue: ProbeQueue,
     report_budget: Budget,
@@ -334,6 +387,10 @@ impl Report {
             refresh: "cached",
             catalog_current: current,
             engine_error: !s.error.is_empty(),
+            panel_commit: option_env!("GITHUB_SHA")
+                .filter(|v| v.len() == 40 && v.bytes().all(|c| c.is_ascii_hexdigit())),
+            versions_match: versions_match(&s.version),
+            connections: Connections::from_snapshot(s),
             video: Video::from_snapshot(s),
             probe_queue: ProbeQueue::from_snapshot(s),
             report_budget: Budget {
@@ -354,6 +411,8 @@ impl Report {
                 self.captured_at_ms = now_ms();
                 self.catalog_current = true;
                 self.engine_error = !s.error.is_empty();
+                self.versions_match = versions_match(&s.version);
+                self.connections = Connections::from_snapshot(&s);
                 self.video = Video::from_snapshot(&s);
                 self.probe_queue = ProbeQueue::from_snapshot(&s);
                 self.snapshot = sanitized(&s, true);
@@ -371,32 +430,32 @@ impl Report {
 
     fn encode(&mut self) -> io::Result<Vec<u8>> {
         self.exported_at_ms = now_ms();
-        let mut bytes = vec![0; MAX_BYTES];
-        loop {
-            let mut writer = &mut bytes[..];
-            match serde_json::to_writer(&mut writer, &self) {
-                Ok(()) => {
-                    let len = MAX_BYTES - writer.len();
-                    bytes.truncate(len);
-                    return Ok(bytes);
-                }
-                Err(e) if e.io_error_kind() == Some(io::ErrorKind::WriteZero) => (),
-                Err(e) => return Err(e.into()),
-            }
-            // Сначала жертвуем старыми точками. Сохраняем последние замеры
-            // Discovery и никогда не обрезаем готовый JSON по байтам.
-            if self.resources.len() > 301 {
-                let keep = (self.resources.len() / 2).max(301);
-                self.report_budget.omitted_samples += self.resources.len() - keep;
-                self.resources.truncate(keep);
-            } else if !self.snapshot.catalog.is_empty() {
-                let keep = self.snapshot.catalog.len() / 2;
-                self.report_budget.omitted_bindings += self.snapshot.catalog.len() - keep;
-                self.snapshot.catalog.truncate(keep);
-            } else {
-                return Err(io::Error::other("Превышен размер отчёта"));
-            }
-        }
+        // Резервируем обязательные поля, события и максимальное число
+        // цифр в счётчиках пропусков. Без выделения ещё одной копии снимка.
+        let mut samples = std::mem::take(&mut self.resources);
+        let mut bindings = std::mem::take(&mut self.snapshot.catalog);
+        self.report_budget.omitted_samples += samples.len();
+        self.report_budget.omitted_bindings += bindings.len();
+        let base = json_size(self)?;
+        let mut free = MAX_BYTES
+            .checked_sub(base)
+            .ok_or_else(|| io::Error::other("Превышен размер отчёта"))?;
+        // Приоритет у последних пяти минут и свежих привязок.
+        let recent = reserve_rows(&samples[..samples.len().min(301)], 0, &mut free)?;
+        let rows = reserve_rows(&bindings, 0, &mut free)?;
+        let points = reserve_rows(&samples, recent, &mut free)?;
+        samples.truncate(points);
+        bindings.truncate(rows);
+        self.resources = samples;
+        self.snapshot.catalog = bindings;
+        self.report_budget.omitted_samples -= points;
+        self.report_budget.omitted_bindings -= rows;
+        let mut bytes = vec![0; MAX_BYTES - free];
+        let mut writer = &mut bytes[..];
+        serde_json::to_writer(&mut writer, self)?;
+        let rest = writer.len();
+        bytes.truncate(bytes.len() - rest);
+        Ok(bytes)
     }
 
     pub fn save(&mut self, file: &Path) -> io::Result<()> {

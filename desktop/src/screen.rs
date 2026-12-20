@@ -7,6 +7,8 @@ use std::fmt::Display;
 use std::rc::Rc;
 mod boxes;
 mod families;
+mod live;
+pub use live::LiveState;
 pub(crate) mod telegram;
 pub use boxes::{boxes, filter_targets, inspector, toggle_covered};
 pub const TITLES: [&str; 10] = [
@@ -300,13 +302,13 @@ fn flow_row(r: &Observation) -> Item {
         )
     }
 }
-fn voice(s: &Snapshot) -> &'static str {
+fn voice(s: &Snapshot) -> (&'static str, i32) {
     if !s.enabled {
-        return "Обработка выключена";
+        return ("Обработка выключена", 0);
     }
     let m = &s.stats;
-    if m.voice_stage == 0 {
-        [
+    let label = match m.voice_stage {
+        0 => [
             "Ожидание RTC",
             "Запрос TLS",
             "Ответ TLS",
@@ -318,21 +320,36 @@ fn voice(s: &Snapshot) -> &'static str {
             "Неполный ответ TLS",
         ]
         .get(m.rtc_stage as usize)
-    } else {
-        [
-            "Ожидание RTC",
-            "Запрос отправлен",
-            "UDP подключён",
-            "Обмен RTP",
-            "Нет ответа",
-            "RTP не подтверждён",
-            "Нет активности",
-            "Ошибка отправки",
-        ]
-        .get(m.voice_stage as usize)
-    }
-    .copied()
-    .unwrap_or("Нет данных")
+        .copied()
+        .unwrap_or("Нет данных"),
+        1 => "Запрос отправлен",
+        2 => "UDP подключён",
+        // Подтверждение сохраняется дольше, чем активность в обоих направлениях.
+        3 if m.voice_recent > 0 => return ("Обмен RTP", 3),
+        3 => "Обмен RTP был ранее",
+        4 => "Нет ответа",
+        5 => "RTP не подтверждён",
+        6 => "Нет активности",
+        7 => "Ошибка отправки",
+        _ => "Нет данных",
+    };
+    (label, 0)
+}
+#[test]
+fn voice_requires_recent_bidirectional_media_for_an_active_status() {
+    let mut s = Snapshot {
+        enabled: true,
+        ..Default::default()
+    };
+    s.stats.voice_stage = 3;
+    s.stats.voice = 1;
+    s.stats.voice_recent = 1;
+    assert_eq!(voice(&s), ("Обмен RTP", 3));
+    s.stats.voice_recent = 0;
+    assert_eq!(voice(&s), ("Обмен RTP был ранее", 0));
+    s.stats.voice_recent = 1;
+    s.enabled = false;
+    assert_eq!(voice(&s), ("Обработка выключена", 0));
 }
 fn proxy(s: &Snapshot) -> &str {
     if !s.telegram_status.starts_with("SOCKS5 ·") {
@@ -495,6 +512,7 @@ pub fn overview(d: &D, s: &Snapshot) {
     }
     sync(d.get_latest(), items, |m| d.set_latest(m));
     let ok = s.protection.iter().map(|p| p.verified).sum::<usize>();
+    let (voice_label, voice_tone) = voice(s);
     sync(
         d.get_services(),
         vec![
@@ -511,15 +529,7 @@ pub fn overview(d: &D, s: &Snapshot) {
                 ),
                 "page:3",
             ),
-            link(
-                row(
-                    "Discord Voice",
-                    voice(s),
-                    "",
-                    if s.stats.voice_stage == 3 { 3 } else { 0 },
-                ),
-                "page:4",
-            ),
+            link(row("Discord Voice", voice_label, "", voice_tone), "page:4"),
             link(
                 row(
                     "Meta",
@@ -559,243 +569,6 @@ pub fn filters(page: i32) -> &'static [&'static str] {
         ],
         _ => &[],
     }
-}
-pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
-    let m = &s.stats;
-    let q = d.get_query().trim().to_lowercase();
-    let protocol = d.get_protocol();
-    let filter = d.get_filter();
-    let scope = d.get_live_stage() as usize;
-    let mut counts = [0usize; 4];
-    let mut rows = Vec::new();
-    if filter == 4 {
-        rows.push(head("Синтез TLS", format!("Применено {}", m.synthesized)));
-    } else if filter != 3 {
-        rows.push(head(
-            "Ранжирование",
-            format!(
-                "{} · резерв {} · проверки {} · успешные {}",
-                m.ranked, m.fallbacks, m.started, m.probe_ok
-            ),
-        ));
-    }
-    if matches!(filter, 0 | 3) {
-        let start = rows.len();
-        for c in &s.path_checks {
-            let t = &c.target;
-            let (kind, name) = if t.transport == 17 {
-                ("QUIC", "HTTP/3")
-            } else {
-                ("TLS", "RAW · TLS")
-            };
-            if protocol != PROTOCOLS[0] && protocol != kind {
-                continue;
-            }
-            let (state, tone) = match (c.cancelled, c.elapsed_ms, c.promoted) {
-                (true, _, _) => ("Отменена".to_owned(), 0),
-                (_, Some(elapsed), _) => (format!("Выполняется · {elapsed} мс"), 1),
-                (_, None, true) => (format!("Повышен приоритет · {} мс", c.wait_ms), 2),
-                (_, None, false) => (format!("В очереди · {} мс", c.wait_ms), 2),
-            };
-            let mut note = format!("{name} · {} · интерфейс {}", t.endpoint, t.interface);
-            if t.transport != 17 {
-                note.push_str(&format!(" · профиль {}", t.profile));
-            }
-            if c.elapsed_ms.is_some() {
-                note.push_str(&format!(" · ожидание {} мс", c.wait_ms));
-            }
-            if !q.is_empty()
-                && !format!("{} {} {state} {note} {kind}", t.host, t.network)
-                    .to_lowercase()
-                    .contains(&q)
-            {
-                continue;
-            }
-            let group = if c.cancelled {
-                3
-            } else if c.elapsed_ms.is_some() {
-                1
-            } else {
-                2
-            };
-            counts[group] += 1;
-            if scope != 0 && scope != group {
-                continue;
-            }
-            rows.push(link(
-                row(&t.host, state, note, tone),
-                format!("matches:{} {}", t.host, t.endpoint),
-            ));
-        }
-        if rows.len() > start || filter == 3 {
-            rows.insert(
-                start,
-                head(
-                    "Проверки соединения",
-                    format!(
-                        "В работе {} · в очереди {} · лимит {}",
-                        counts[1], counts[2], m.check_limit
-                    ),
-                ),
-            );
-        }
-    }
-    for (group, title, set) in [
-        (1, "Активные поиски", &s.activity),
-        (3, "Последние результаты", &s.outcomes),
-    ] {
-        if filter == 3 {
-            break;
-        }
-        let found = set
-            .iter()
-            .filter(|r| {
-                (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
-                    && match filter {
-                        1 => !r.warm,
-                        2 => r.warm,
-                        4 => r.recipe.is_synthesized(),
-                        _ => true,
-                    }
-            })
-            .filter(|r| flow_matches(r, &q))
-            .collect::<Vec<_>>();
-        counts[group] += found.len();
-        if scope != 0 && scope != group {
-            continue;
-        }
-        if !found.is_empty() || scope == 0 {
-            rows.push(head(title, found.len()));
-        }
-        for r in found {
-            let mut item = flow_row(r);
-            let key = format!("event:{title}:{}:{}:{}", r.id, r.at, r.attempt);
-            item.id = format!("fold:{key}").into();
-            let expanded = open.contains(&key);
-            item.label = format!("{}   {}", if expanded { "−" } else { "+" }, item.label).into();
-            rows.push(item);
-            if expanded {
-                rows.push(Item {
-                    depth: 1,
-                    ..row(
-                        "Попытка",
-                        r.attempt,
-                        format!("Соединение {} · {} · {}", r.id, r.endpoint, time(r.at)),
-                        1,
-                    )
-                });
-                rows.push(Item {
-                    depth: 1,
-                    ..if r.stage == "quic-denied" {
-                        row("Решение", "Перейти на TCP", "У видеосервера нет подтверждённого плана QUIC. Результат TCP проверяется отдельно.", 5)
-                    } else if r.recipe.is_synthesized() {
-                        row("План", plan(r.recipe), r.recipe.description().replace('\n', " · "), 2)
-                    } else { row("План", plan(r.recipe), explanation(r.recipe), 2) }
-                });
-                if let Some(x) = &r.execution {
-                    rows.push(Item {
-                        depth: 1,
-                        ..row(
-                            "Источник",
-                            source_name(r),
-                            format!(
-                                "{} · интерфейс {} · профиль {} · {} · {}",
-                                x.network,
-                                x.interface,
-                                x.profile,
-                                if r.endpoint.is_ipv4() { "IPv4" } else { "IPv6" },
-                                if x.prefix {
-                                    "Префикс"
-                                } else {
-                                    "Целиком"
-                                }
-                            ),
-                            1,
-                        )
-                    });
-                    if let Some(p) = &x.picked {
-                        rows.push(Item {
-                            depth: 1,
-                            ..link(
-                                row(
-                                    if p.box_id.is_empty() {
-                                        "Владельцы плана".into()
-                                    } else {
-                                        format!("Выбран план · {}", p.box_id)
-                                    },
-                                    "Открыть →",
-                                    &p.plan_id,
-                                    1,
-                                ),
-                                catalog::origin_link(x, p),
-                            )
-                        });
-                    }
-                }
-                let action = catalog::outcome_link(r);
-                let note = if let Some(p) = r.execution.as_ref().and_then(|x| x.saved.as_ref()) {
-                    format!("Подтверждение · {} · {}", p.box_id, p.plan_id)
-                } else if action.starts_with("focus:") {
-                    "Открыть исходную привязку".into()
-                } else if action.starts_with("origin:") || action.starts_with("program:") {
-                    "Открыть предложенный план".into()
-                } else {
-                    "Открыть привязки цели в каталоге".into()
-                };
-                rows.push(Item {
-                    depth: 1,
-                    ..link(
-                        row(
-                            if r.transport == 17 {
-                                "UDP"
-                            } else if r.acked {
-                                "Получен ACK"
-                            } else {
-                                "Нет ACK"
-                            },
-                            stage(&r.stage),
-                            note,
-                            5,
-                        ),
-                        action,
-                    )
-                });
-            }
-        }
-    }
-    counts[0] = counts[1..].iter().sum();
-    let tabs = ["Все", "В работе", "Очередь", "Итоги"]
-        .into_iter()
-        .zip(counts)
-        .map(|(name, n)| SharedString::from(format!("{name}  {n}")))
-        .collect();
-    sync(d.get_live_tabs(), tabs, |v| d.set_live_tabs(v));
-    if counts.get(scope) == Some(&0) {
-        rows.push(row(
-            "Нет записей",
-            "",
-            "Измените фильтр или дождитесь новых событий.",
-            0,
-        ));
-    }
-    d.set_details(
-        if d.get_frozen() {
-            "Показ приостановлен"
-        } else {
-            "В реальном времени"
-        }
-        .into(),
-    );
-    d.set_location(
-        format!(
-            "Последний замер {}     ·     Новый {}     ·     Из каталога {}",
-            ms(m.last_ms),
-            ms(m.cold_ms),
-            ms(m.warm_ms)
-        )
-        .into(),
-    );
-    rows
 }
 pub struct Indexed {
     pub family: String,
@@ -1208,7 +981,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
         }
         telegram::counters(d, a)
     } else if page == 4 {
-        d.set_voice(voice(s).into());
+        d.set_voice(voice(s).0.into());
         d.set_voice_note(
             "Двусторонний RTP показывает обмен пакетами. Звук и видео проверяются в клиенте."
                 .into(),
@@ -1246,10 +1019,14 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             rows.push(row(format!("0{}    {label}", i + 1), value, "", 1))
         }
         rows.push(row(
-            "Обмен RTP в обоих направлениях",
+            "Двусторонний RTP, всего соединений",
             m.voice,
             format!("Недавние соединения {}", m.voice_recent),
-            3,
+            if s.enabled && m.voice_recent > 0 {
+                3
+            } else {
+                0
+            },
         ));
         vec![
             metric("Запросы", m.voice_requests, 1, ""),
@@ -1460,6 +1237,14 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
                 if s.error.is_empty() { 3 } else { 4 },
             ));
             rows.push(row("Сеть", &s.network, &s.probe, 1));
+            if crate::diagnostics::versions_match(&s.version) == Some(false) {
+                rows.push(row(
+                    "Версии компонентов различаются",
+                    format!("{}  /  {}", engine::VERSION, s.version),
+                    "Панель и движок из разных сборок. Часть измерений может отсутствовать.",
+                    2,
+                ));
+            }
             rows.push(row(
                 "Последнее подключение",
                 ms(m.last_ms),
@@ -1621,6 +1406,45 @@ pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<
                 1,
             ));
             rows.push(row("Ответы сервера после Geneva", m.geneva_replies, "", 1));
+        }
+        let window = crate::diagnostics::Connections::from_snapshot(s);
+        if section(
+            &mut rows,
+            "connections",
+            "Последние подключения",
+            format!("Итогов {}", s.outcomes.len().min(80)).into(),
+        ) {
+            rows.push(row(
+                "Тайм-ауты TCP без ACK  /  после ACK",
+                format!(
+                    "{}  /  {}",
+                    window.tcp_timeouts_without_ack, window.tcp_timeouts_after_ack
+                ),
+                "ACK подтверждает получение данных TCP. Ответ TLS проверяется отдельно.",
+                1,
+            ));
+            rows.push(row(
+                "Цели с повторными тайм-аутами",
+                window.repeated_tcp_timeout_targets,
+                "Два и более разных подключения к одной цели с тем же профилем TCP.",
+                if window.repeated_tcp_timeout_targets == 0 {
+                    0
+                } else {
+                    2
+                },
+            ));
+            rows.push(row(
+                "Сбросы TCP  /  предупреждения TLS",
+                format!("{}  /  {}", window.tcp_resets, window.tcp_alerts),
+                "По этим событиям нельзя установить причину отказа.",
+                1,
+            ));
+            rows.push(row(
+                "Неполные данные TCP  /  ошибки HTTP",
+                format!("{}  /  {}", window.tcp_incomplete, window.http_errors),
+                "Учтены только завершённые попытки из текущей истории.",
+                1,
+            ));
         }
         let video = crate::diagnostics::Video::from_snapshot(s);
         if section(

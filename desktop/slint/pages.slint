@@ -3,6 +3,7 @@ import { D, Item, Label, Heading, Mono, Glyph, Card, Btn, Field, Line, Switch } 
 import { BoxInspector, CatalogLine, CatalogMetrics, CatalogTabs } from "boxes.slint";
 import { Strip, Plot } from "dashboard.slint";
 
+import { LiveCard } from "live.slint";
 import { TelegramFlow } from "telegram-flow.slint";
 
 component Services inherits Card {
@@ -320,7 +321,14 @@ component Toolbar inherits Card {
     private property <bool> narrow-catalog: D.page == 2 && self.width < 715px;
     HorizontalLayout { x: 10px; y: 9px; height: 38px; width: parent.width - 20px; spacing: 7px;
         Field {
-            value <=> D.query; hint: D.page == 2 && !root.narrow-catalog ? "Домен, IP, коробка или план" : "Поиск";
+            value <=> D.query; hint: D.page == 2 && !root.narrow-catalog ? "Домен, IP, коробка или план" : D.page == 1 ? "Домен или IP" : "Поиск";
+            inset: shortcut.visible ? 32px : 0px;
+            shortcut := Rectangle {
+                visible: D.page == 2 && D.query == "" && !root.narrow-catalog;
+                x: parent.width - 28px; width: 21px; height: 22px; border-radius: 4px;
+                background: D.surface; border-color: D.line; border-width: 1px;
+                Mono {text: "/"; color: D.sub;}
+            }
             private property <bool> take: D.focus-query;
             changed take => {self.focus();}
             edited => {D.filter-changed();}
@@ -329,9 +337,10 @@ component Toolbar inherits Card {
         if D.page == 2: Btn {text: D.network ? "Текущая сеть" : "Все сети"; selected: D.network;
             horizontal-stretch: 0; size: root.narrow-catalog ? 11px : 13px;
             clicked => {D.network = !D.network; D.filter-changed();}}
-        if D.page != 8: Btn { text: D.protocol; horizontal-stretch: D.page == 2 ? 0 : 1;
+        if D.page != 8: Btn { text: D.protocol; horizontal-stretch: 0;
             size: root.narrow-catalog ? 11px : 13px; clicked => {D.action("protocol");} }
-        if D.page == 1: Btn {text: D.frozen ? "Продолжить" : "Пауза"; selected: D.frozen; clicked => {D.action("freeze");}}
+        if D.page == 1: Btn {horizontal-stretch: 0; text: D.frozen ? "Продолжить" : "Пауза"; selected: D.frozen; clicked => {D.action("freeze");}}
+        if D.page == 1: Btn {horizontal-stretch: 0; text: "Скопировать все"; enabled: D.live-lines.length > 0; clicked => {D.action("copy");}}
         if D.page == 8: Btn {text: "Скопировать"; clicked => {D.action("copy");}}
         if D.page == 2: Btn {text: D.dirty ? "Обновить •" : "Обновить"; selected: D.dirty; width: 94px; enabled: !D.busy; clicked => {D.action("refresh");}}
         if D.page == 2: Btn {text: "Сбросить"; horizontal-stretch: 0; size: root.narrow-catalog ? 11px : 13px;
@@ -358,7 +367,7 @@ export component Pages inherits Rectangle {
     if root.inspecting: BoxInspector { y: 1px; height: parent.height - 12px; }
     VerticalLayout {visible: !root.inspecting;
         padding: 2px; spacing: 13px;
-        if D.page == 1 || (D.page == 2 && !root.compact-catalog && (!D.exclusions-open || root.height > 590px)): Card {height: 112px;
+        if (D.page == 1 && root.height >= 510px) || (D.page == 2 && !root.compact-catalog && (!D.exclusions-open || root.height > 590px)): Card {height: 112px;
             Heading {x: 20px; y: 15px; text: D.page == 2 ? "Сводка каталога" : "Поиски и замеры";}
             Mono {x: parent.width - self.width - 19px; y: 20px; text: D.details;}
             if D.page == 2: CatalogMetrics {y: 36px; height: 76px;}
@@ -377,9 +386,16 @@ export component Pages inherits Rectangle {
             Label {text: D.page == 3 ? "Проверка маршрутов" : "Продукты Meta"; font-weight: 700; horizontal-stretch: 1;}
             Btn {text: D.page == 3 ? "Проверить DC1–DC5 и DC203" : "Проверить адреса"; enabled: D.enabled && !D.busy && !D.processing && (D.page == 3 ? D.telegram : D.meta); clicked => {D.action(D.page == 3 ? "dc" : "check");}}
         }
-        if D.page <= 2 || D.page == 8: ListView {
+        if D.page == 1: LiveCard {}
+        if D.page == 2 || D.page == 8: ListView {
             private property <int> active: D.page * 100 + D.live-stage * 10 + D.filter;
+            private property <string> query: D.query;
+            private property <string> protocol: D.protocol;
+            private property <bool> network: D.network;
             changed active => { self.content-y = 0px; }
+            changed query => { self.content-y = 0px; }
+            changed protocol => { self.content-y = 0px; }
+            changed network => { self.content-y = 0px; }
             for row in D.rows: CatalogLine {data: row; width: parent.width;}
         }
         if D.page > 2 && D.page != 8: scroll := ScrollView {
@@ -423,6 +439,11 @@ export component Pages inherits Rectangle {
             }
             Mono {text: D.details; horizontal-alignment: right; horizontal-stretch: 1; font-size: 11px;}
         }
-        if !root.compact-catalog && (D.page == 2 || D.page == 1): Mono {height: 27px; text: D.location; }
+        if D.page == 1: Rectangle {
+            height: root.height < 510px ? 31px : 41px;
+            Mono { y: 0px; height: parent.height / 2; width: parent.width; text: D.live-info; font-size: root.width < 740px ? 10px : 11px; }
+            Mono { y: parent.height / 2; height: parent.height / 2; width: parent.width; text: D.location; font-size: root.width < 740px ? 10px : 11px; }
+        }
+        if !root.compact-catalog && D.page == 2: Mono {height: 27px; text: D.location; }
     }
 }

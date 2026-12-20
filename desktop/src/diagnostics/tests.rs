@@ -92,6 +92,126 @@ fn binding(at: u64) -> engine::Binding {
 }
 
 #[test]
+fn anonymized_connections_retain_only_exact_correlations_and_refresh_together() {
+    let t = binding(1).target;
+    let row = Observation {
+        execution: Some(engine::Execution {
+            network: t.network.clone(),
+            interface: t.interface,
+            profile: t.profile,
+            backend: t.backend,
+            prefix: t.prefix,
+            source: engine::PlanSource::FirstSyn,
+            picked: None,
+            saved: None,
+        }),
+        id: 11,
+        at: 1,
+        attempt: 1,
+        ms: 5001,
+        warm: false,
+        acked: false,
+        host: t.host.clone(),
+        endpoint: t.endpoint,
+        transport: t.transport,
+        shape: t.shape,
+        recipe: engine::Recipe::Direct,
+        stage: "timeout".into(),
+    };
+    let mut second = row.clone();
+    second.id += 1;
+    second.acked = true;
+    let mut snapshot = Snapshot {
+        version: engine::VERSION.into(),
+        activity: vec![Observation {
+            id: 13,
+            stage: "pending".into(),
+            ..row.clone()
+        }],
+        outcomes: vec![second.clone(), row.clone()],
+        path_checks: vec![engine::CheckStatus {
+            target: t,
+            wait_ms: 10,
+            elapsed_ms: None,
+            cancelled: false,
+            promoted: true,
+        }],
+        ..Default::default()
+    };
+    let mut other = second.clone();
+    other.execution.as_mut().unwrap().profile = 2;
+    snapshot.outcomes.extend([
+        other.clone(),
+        other,
+        Observation {
+            host: "hidden-different".into(),
+            ..row.clone()
+        },
+        Observation {
+            endpoint: "[2001:db8::19]:443".parse().unwrap(),
+            ..row.clone()
+        },
+        Observation {
+            execution: None,
+            ..row.clone()
+        },
+        Observation {
+            transport: 17,
+            ..row.clone()
+        },
+        Observation {
+            stage: "incomplete".into(),
+            ..row.clone()
+        },
+        Observation {
+            stage: "http_error".into(),
+            ..row.clone()
+        },
+        Observation {
+            stage: "reset".into(),
+            ..row.clone()
+        },
+        Observation {
+            stage: "alert".into(),
+            ..row.clone()
+        },
+    ]);
+    let mut report = Report::capture(&snapshot, 111, true, &VecDeque::new(), None);
+    let data = report.encode().unwrap();
+    let text = std::str::from_utf8(&data).unwrap();
+    assert!(!text.contains("hidden-") && !text.contains("2001:db8") && !text.contains("%369"));
+    let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    let values = &json["connections"];
+    assert_eq!(json["versions_match"], true);
+    assert_eq!(values["activity"], serde_json::json!([1]));
+    assert_eq!(values["path_checks"], serde_json::json!([1]));
+    assert_eq!(
+        values["outcomes"],
+        serde_json::json!([1, 1, 2, 2, 3, 4, null, 5, 1, 1, 1, 1])
+    );
+    assert_eq!(values["repeated_tcp_timeout_targets"], 1);
+    assert_eq!(values["tcp_timeouts_after_ack"], 3);
+    assert_eq!(values["tcp_timeouts_without_ack"], 4);
+    for key in ["tcp_incomplete", "http_errors", "tcp_resets", "tcp_alerts"] {
+        assert_eq!(values[key], 1);
+    }
+    let (tx, rx) = mpsc::channel();
+    tx.send(Snapshot {
+        version: "9999.1.1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    report.refresh(Instant::now() + WAIT, rx);
+    assert_eq!(report.versions_match, Some(false));
+    assert_eq!(
+        serde_json::to_value(&report.connections).unwrap()["outcomes"],
+        serde_json::json!([])
+    );
+    assert_eq!(report.connections.repeated_tcp_timeout_targets, 0);
+    assert_eq!(versions_match(""), None);
+}
+
+#[test]
 fn probe_queue_and_counters_follow_the_refreshed_snapshot_without_identifying_targets() {
     let mut s = Snapshot::default();
     for (transport, elapsed_ms, cancelled) in [
@@ -316,6 +436,9 @@ fn full_history_and_catalog_keep_latest_rows_in_a_valid_file() {
     let mut report = Report::capture(&s, 123, true, &recent, Some(&history));
     let bytes = report.encode().unwrap();
     assert!(bytes.len() <= MAX_BYTES);
+    // В старой реализации половина привязок могла пропасть, даже если
+    // в конце оставались десятки КиБ свободного места.
+    assert!(MAX_BYTES - bytes.len() < 1024);
     let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let rows = saved["catalog"].as_array().unwrap();
     let points = saved["resources"].as_array().unwrap();
@@ -329,6 +452,8 @@ fn full_history_and_catalog_keep_latest_rows_in_a_valid_file() {
         saved["report_budget"]["omitted_samples"],
         5761 - points.len()
     );
+    let again: serde_json::Value = serde_json::from_slice(&report.encode().unwrap()).unwrap();
+    assert_eq!(again["report_budget"], saved["report_budget"]);
     assert_eq!(
         Report::capture(&s, 123, true, &recent, None)
             .resources

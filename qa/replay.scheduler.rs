@@ -1,5 +1,5 @@
 //! Сравнение очереди контрольных TLS-соединений с функциями R2O.
-//! В выборке каждой паре «имя, семейство» соответствует один адрес и профиль.
+//! В выборке каждой паре «имя, семейство» соответствуют два адреса и один профиль.
 use super::*;
 
 mod reference {
@@ -104,10 +104,12 @@ fn parity_scheduler_queue() {
     for i in 0..8192 {
         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
         let id = (rng >> 32) % 96 + 1;
+        // В пределах одного семейства повторное имя может указывать на другой IP.
+        let address = id + ((rng >> 50) & 1) * 96;
         let endpoint = if id % 2 == 0 {
-            format!("[2001:db8::{id}]:443")
+            format!("[2001:db8::{address}]:443")
         } else {
-            format!("192.0.2.{id}:443")
+            format!("192.0.2.{address}:443")
         };
         let t = Target {
             network: "A".into(),
@@ -135,16 +137,21 @@ fn parity_scheduler_queue() {
             recipe: Recipe::Direct,
             at,
             generation: 0,
-            request: i,
+            ticket: 0,
+            request: i + 1,
         });
         assert_eq!(expired as u64, ours.expired, "шаг {i}");
         if i % 1024 > 200 && (rng >> 48) % 3 == 0 {
-            assert_eq!(ours.pop(at).map(|c| c.target), original.take(at), "шаг {i}");
+            assert_eq!(
+                ours.pop(at).map(|q| q.check.target),
+                original.take(at),
+                "шаг {i}"
+            );
             popped += 1;
         }
     }
     while !ours.queue.is_empty() {
-        assert_eq!(ours.pop(at).map(|c| c.target), original.take(at));
+        assert_eq!(ours.pop(at).map(|q| q.check.target), original.take(at));
     }
     assert!(original.take(at).is_none());
     assert!(ours.deferred > 0 && expired > 0 && popped > 0);
