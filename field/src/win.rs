@@ -96,6 +96,10 @@ impl ChildJob {
             Ok(Self { child, _job: job })
         }
     }
+    #[cfg(test)]
+    pub fn child_status(&mut self) -> Option<i32> {
+        self.child.try_wait().ok()??.code()
+    }
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }

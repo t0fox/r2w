@@ -1,3 +1,4 @@
+param([switch]$Field)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 New-Item -ItemType Directory -Force build,dist | Out-Null
@@ -16,6 +17,18 @@ if (!$tool) { throw 'Install Windows SDK signing tools' }
 if ((Get-FileHash build/WinDivert64.sys).Hash -ne '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2') {throw 'WinDivert64.sys hash'}
 & $tool.FullName verify /v /pa /ds 1 build/WinDivert64.sys
 if ($LASTEXITCODE) { throw 'Invalid kernel signature' }
+if ($Field) {
+    $target='x86_64-pc-windows-msvc'
+    cargo build --locked --release --target $target -p r2w-service --bin r2w-service
+    if ($LASTEXITCODE) {throw 'Failed to build engine'}
+    Copy-Item "target/$target/release/r2w-service.exe" build/r2w-engine.exe -Force
+    cargo build --locked --release --manifest-path field-shell/Cargo.toml --target-dir target --target $target
+    if ($LASTEXITCODE) {throw 'Failed to package field engine'}
+    New-Item -ItemType Directory -Force build/portable | Out-Null
+    Copy-Item "target/$target/release/r2w-field-shell.exe" build/portable/R2W.exe -Force
+    Get-FileHash build/portable/R2W.exe
+    return
+}
 cargo build --workspace --locked --release --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw 'cargo build failed' }
 $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"

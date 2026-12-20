@@ -326,6 +326,49 @@ pub fn run() -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn packaged_engine() {
+        if std::env::var("R2W_FIELD_VM").as_deref() != Ok("1")
+            || option_env!("FIELD_WRITE_KEY") != Some("CI-NOT-A-CREDENTIAL")
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("R2W-VM-{}", random_id().unwrap()));
+        let (mut child, lock) = launch(&dir, BASE, HASH).unwrap();
+        for _ in 0..100 {
+            if load(&dir).is_some() || !child.alive() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        let (stats, _) = load(&dir).expect("no enabled engine counters");
+        println!("WinDivert started with {} observations", stats[0]);
+        let _ = Command::new("curl.exe")
+            .args([
+                "-q",
+                "--silent",
+                "--max-time",
+                "6",
+                "-o",
+                "NUL",
+                "https://discord.com/api/v10/gateway",
+            ])
+            .status();
+        thread::sleep(Duration::from_secs(3));
+        let (after, rows) = load(&dir).unwrap();
+        println!(
+            "Observed {} packets, {} scoped events",
+            after[0],
+            rows.len()
+        );
+        child.shutdown();
+        assert!(!child.alive(), "normal shutdown timed out");
+        assert_eq!(child.child_status(), Some(0));
+        drop(child);
+        drop(lock);
+        assert!(after[0] > 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn windows_fixture() {
         if option_env!("FIELD_WRITE_KEY") != Some("CI-NOT-A-CREDENTIAL") {
             return;
