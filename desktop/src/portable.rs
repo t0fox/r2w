@@ -208,7 +208,7 @@ impl Session {
         unsafe { WaitForSingleObject(self.child.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
     fn request(&mut self, op: Command) -> io::Result<Snapshot> {
-        let s = request_session(self.pid, op.clone())?;
+        let mut s = request_session(self.pid, op.clone())?;
         self.stop_acknowledged |= op == Command::Stop;
         self.rt.forget_bootstrap();
         if s.version != VERSION {
@@ -225,6 +225,7 @@ impl Session {
                 telegram: s.telegram,
                 telegram_cf: s.telegram_cf,
                 telegram_workers: s.telegram_workers.clone(),
+                telegram_proxy: s.telegram_proxy.clone(),
                 telegram_no_tcp: s.telegram_no_tcp,
                 meta_disabled: s.meta_disabled,
                 catalog: engine::Catalog {
@@ -235,8 +236,27 @@ impl Session {
                     domain_state: s.domain_state.clone(),
                 },
             };
-            persist(&config)?;
-            self.revision.clone_from(&s.catalog_revision);
+            if let Err(err) = persist(&config) {
+                // Движок уже применил изменения. Вернём фактический список в
+                // редактор и повторим запись даже при прежней ревизии каталога.
+                self.revision.clear();
+                if !matches!(
+                    op,
+                    Command::Exclusions(_)
+                        | Command::TelegramWorkers(_)
+                        | Command::TelegramRoutes(..)
+                ) {
+                    return Err(err);
+                }
+                let detail = if s.error.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", s.error)
+                };
+                s.error = format!("Не удалось сохранить настройки сеанса на диске · {err}{detail}");
+            } else {
+                self.revision.clone_from(&s.catalog_revision);
+            }
         }
         Ok(s)
     }
@@ -277,6 +297,10 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         Command::MetaOn | Command::MetaOff | Command::MetaProduct(..) => c.set_meta(op.clone()),
         Command::TelegramCf(enabled) => c.telegram_cf = enabled,
         Command::TelegramWorkers(ref workers) => c.telegram_workers.clone_from(workers),
+        Command::TelegramRoutes(ref workers, ref proxy) => {
+            c.telegram_workers.clone_from(workers);
+            c.telegram_proxy.clone_from(proxy);
+        }
         Command::TelegramNoTcp(disabled) => c.telegram_no_tcp = disabled,
         Command::TelegramOn | Command::TelegramOff => c.telegram = op == Command::TelegramOn,
         Command::Clear => c.catalog.clear(),
@@ -312,6 +336,7 @@ fn idle(op: Command) -> io::Result<Snapshot> {
         telegram: c.telegram,
         telegram_cf: c.telegram_cf,
         telegram_workers: c.telegram_workers,
+        telegram_proxy: c.telegram_proxy,
         telegram_no_tcp: c.telegram_no_tcp,
         meta_disabled: c.meta_disabled,
         ..Default::default()

@@ -10,10 +10,9 @@ import tempfile
 import time
 import zlib
 
-from scroll import user, window, press
-
 
 def pixels(hwnd, width, height):
+    from scroll import user
     # Захватываем только клиентскую область тестового окна.
     gdi = c.WinDLL("gdi32", use_last_error=True)
     h, i, p = w.HANDLE, c.c_int, c.c_void_p
@@ -55,6 +54,7 @@ def save(path, rows):
 
 
 def capture(exe, work, state, width, height):
+    from scroll import user, window, press
     sample = work/'snapshot.json'
     sample.write_text(json.dumps(state),encoding="utf-8")
     cmd = [exe, '--ui-test', work, sample, 'scroll', '0']
@@ -80,14 +80,61 @@ def capture(exe, work, state, width, height):
         absolute = w.POINT(at.x,at.y)
         assert user.ClientToScreen(hwnd,c.byref(absolute))
         press(hwnd,512,0,at)
-        for _ in range(19):
+        # На ширине 720 px CPU и память расположены друг под другом.
+        # Прокручиваем и эту более длинную страницу до нижнего края.
+        for _ in range(36 if width / factor < 830 else 19):
             press(hwnd,522,(-120 & 65535)<<16,absolute)
-            time.sleep(.032)
+            time.sleep(.022)
         press(hwnd,512,0,w.POINT(4,4))
         time.sleep(.61)
         frame = pixels(hwnd,width,height)
         assert proc.wait(6) == 0
         return frame, factor
+
+
+def check_cards(frame, scale, size, count):
+    """Проверяем снимок RGBA при нижнем положении прокрутки в тёмной теме."""
+    width, height = size
+    assert abs(len(frame) - height * scale) <= 2, (size, count, 'Высота окна')
+    assert abs(len(frame[0]) // 4 - width * scale) <= 2, (size, count, 'Ширина окна')
+
+    # Panel, Overview и SectionLink в логических пикселях. Внизу остаются
+    # строка сервисов, подпись, два промежутка и внешнее поле.
+    gap, padding = 18, 2
+    rail = 76 if width < 1000 else 228
+    gutter = 14 if width < 1090 else 31
+    viewport = min(1440, width - rail - 2 * gutter)
+    start = rail + (width - rail - viewport) / 2 + padding
+    available = viewport - 2 * padding
+    bottom = height - (78 + 48 + 2 * gap + padding)
+    if viewport < 740:
+        cards = [(start, bottom - 216 - gap - 352, available, 352),
+                 (start, bottom - 216, available, 216)]
+    else:
+        left = round((available - gap) * .56)
+        cards = [(start, bottom - 352, left, 352),
+                 (start + left + gap, bottom - 352, available - left - gap, 352)]
+
+    def region(x, y, w, h):
+        for line in frame[round(y*scale):round((y+h)*scale)]:
+            for offset in range(4*round(x*scale), 4*round((x+w)*scale), 4):
+                yield line[offset:offset+3]
+
+    # D.focus (#9fdfe1), D.ink (#e7ecef), D.dim (#92a0a9) и D.line
+    # (#253039). Сглаживание смешивает цвета с фоном карточки.
+    for x, y, w, h in cards:
+        context = (size, count, x, y)
+        icon = region(x + 23, y + 22, 22, 24)
+        assert sum(r > 145 and g - r > 45 and b > 190 for r, g, b in icon) >= 12 * scale**2, (context, 'Значок')
+        title = region(x + 54, y + 22, 156, 24)
+        assert sum(r >= 174 and b >= 190 and b - r < 25 for r, g, b in title) >= 85 * scale**2, (context, 'Заголовок')
+        arrow = region(x + w - 44, y + 22, 24, 24)
+        assert sum(r > 115 and b - r > 12 for r, g, b in arrow) >= 6 * scale**2, (context, 'Стрелка')
+        for border in (y, y + h - 1):
+            for point in (x + 50, x + w - 50):
+                edge = region(point, border - 2, 1, 5)
+                assert any(25 <= r <= 42 and 33 <= g <= 54 and 35 < b <= 64
+                           for r, g, b in edge), (context, 'Рамка', point, border)
 
 
 if __name__ == '__main__':
@@ -105,24 +152,5 @@ if __name__ == '__main__':
                                  attempt=25, ms=5471) for r in data['activity'][:count]]
                 frame, scale = capture(exe, work, dict(data, activity=activity, outcomes=[]), *size)
                 save(folder / f'{size[0]}-{count}.png', frame)
-                # При нижней позиции прокрутки проверяем и высоту рамок, и видимость
-                # обеих иконок и заголовков. Число и длина строк на них не влияют.
-                def bright(x, y, w, h):
-                    y += len(frame) / scale
-                    return sum(v > 145 for line in frame[round(y*scale):round((y+h)*scale)]
-                               for v in line[4*round(x*scale):4*round((x+w)*scale):4])
-
-                if size[0] == 720:
-                    cards = [(92, 612, -750, 352), (92, 612, -380, 216)]
-                else:
-                    width = round((size[0]-312)*.56)
-                    cards = [(261, width, -516, 352),
-                             (279+width, size[0]-312-width, -516, 352)]
-                for x, card_width, y, h in cards:
-                    assert bright(x+23, y+21, 24, 26) >= 12, (size, count, 'Значок')
-                    assert bright(x+70, y+20, card_width-100, 28) >= 85, (size, count, 'Заголовок')
-                    for border in [y, y+h-1]:
-                        top = len(frame)+round(border*scale)
-                        assert any(line[4*round((x+50)*scale)+2] > 35
-                                   for line in frame[top-2:top+3]), (size, count, border)
+                check_cards(frame, scale, size, count)
                 print(size, count, 'Обе карточки на месте', flush=True)

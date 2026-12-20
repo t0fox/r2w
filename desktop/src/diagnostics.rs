@@ -1,0 +1,375 @@
+//! Ограниченный отчёт панели, как в r2o-controller/src/diagnostics/report.rs.
+//! IPC и файл остаются разными границами доверия. В отчёт не попадают
+//! имена, сетевые интерфейсы, адреса, настройки Worker и свободный текст.
+use crate::resources::Point;
+use engine::{Observation, Snapshot, Target};
+use serde::Serialize;
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    io::{self, Write},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub const WAIT: Duration = Duration::from_millis(1800);
+const MAX_BYTES: usize = 448 * 1024;
+const MAX_ROWS: usize = 1024;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn mask(endpoint: &mut SocketAddr) {
+    // set_ip не очищает scope_id IPv6.
+    *endpoint = SocketAddr::new(
+        if endpoint.is_ipv4() {
+            Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            Ipv6Addr::UNSPECIFIED.into()
+        },
+        endpoint.port(),
+    );
+}
+
+fn hide_target(t: &mut Target) {
+    t.host.clear();
+    t.network.clear();
+    t.interface = 0;
+    mask(&mut t.endpoint);
+}
+
+fn check_ids(group: &mut String, plan: &mut String) {
+    if !matches!(
+        group.as_str(),
+        engine::boxes::GENERIC | engine::boxes::VOICE
+    ) && !group
+        .strip_prefix("box-")
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        group.clear();
+    }
+    if plan.len() != 32 || !plan.bytes().all(|c| c.is_ascii_hexdigit()) {
+        plan.clear();
+    }
+}
+
+fn measurement(mut event: Observation) -> Observation {
+    event.host.clear();
+    mask(&mut event.endpoint);
+    if !matches!(
+        event.stage.as_str(),
+        "pending"
+            | "ACK"
+            | "cancelled"
+            | "incomplete"
+            | "timeout"
+            | "reset"
+            | "alert"
+            | "quic-denied"
+            | "invalid"
+            | "http_error"
+            | "closed"
+            | "protocol"
+            | "application"
+    ) {
+        event.stage.clear();
+    }
+    if let Some(run) = &mut event.execution {
+        run.network.clear();
+        run.interface = 0;
+        for id in run.picked.iter_mut().chain(&mut run.saved) {
+            check_ids(&mut id.box_id, &mut id.plan_id);
+        }
+    }
+    event
+}
+
+fn route(label: &str) -> bool {
+    matches!(
+        label,
+        "Прямой WSS" | "Прямой TCP" | "CFProxy" | "CFWorker" | "HTTP/2"
+    )
+}
+
+fn route_key(key: &str) -> bool {
+    key.strip_prefix("dc")
+        .and_then(|v| v.split_once(':'))
+        .is_some_and(|(dc, path)| {
+            dc.parse::<u32>().is_ok()
+                && matches!(path, "direct-wss" | "cf-proxy" | "cf-worker" | "cf-h2")
+        })
+}
+
+// Нельзя копировать Snapshot целиком. В нём есть настройки и журнал, а
+// каталог, группы и дубликаты программ могут занимать несколько мегабайт.
+fn sanitized(s: &Snapshot, catalog_current: bool) -> Snapshot {
+    let mut out = Snapshot {
+        version: semver::Version::parse(&s.version)
+            .map(|v| format!("{}.{}.{}", v.major, v.minor, v.patch))
+            .unwrap_or_default(),
+        running: s.running,
+        enabled: s.enabled,
+        desired: s.desired,
+        cpu: s.cpu,
+        memory: s.memory,
+        capacity: s.capacity,
+        stats: s.stats.clone(),
+        meta_enabled: s.meta_enabled,
+        meta_disabled: s.meta_disabled,
+        protection: s.protection.iter().take(7).cloned().collect(),
+        telegram: s.telegram,
+        telegram_cf: s.telegram_cf,
+        telegram_no_tcp: s.telegram_no_tcp,
+        telegram_activity: s.telegram_activity.clone(),
+        dc_checks: s
+            .dc_checks
+            .iter()
+            .take(engine::TELEGRAM_DCS.len() * 2)
+            .cloned()
+            .collect(),
+        activity: s
+            .activity
+            .iter()
+            .take(24)
+            .cloned()
+            .map(measurement)
+            .collect(),
+        outcomes: s
+            .outcomes
+            .iter()
+            .take(80)
+            .cloned()
+            .map(measurement)
+            .collect(),
+        path_checks: s.path_checks.iter().take(80).cloned().collect(),
+        ..Default::default()
+    };
+    out.stats.client_tls.last = out.stats.client_tls.last.take().filter(|v| {
+        matches!(
+            v.as_ref(),
+            "execution-only"
+                | "recheck-only"
+                | "transport-only"
+                | "encrypted-content-unknown"
+                | "handshake-progress"
+                | "unmatched-execution"
+                | "catalog-changed"
+                | "unknown-client-profile"
+                | "no-current-owner"
+                | "no-comparable-local-success"
+                | "preference-withdrawn"
+                | "later-server-hello"
+        )
+    });
+    if catalog_current {
+        let mut rows: Vec<_> = s.catalog.iter().collect();
+        if rows.len() > MAX_ROWS {
+            rows.select_nth_unstable_by_key(MAX_ROWS, |row| Reverse(row.at));
+            rows.truncate(MAX_ROWS);
+        }
+        rows.sort_unstable_by_key(|row| Reverse(row.at));
+        out.catalog = rows.into_iter().cloned().collect();
+        for row in &mut out.catalog {
+            hide_target(&mut row.target);
+            check_ids(&mut row.report.box_id, &mut row.report.plan_id);
+        }
+    }
+    for check in &mut out.path_checks {
+        hide_target(&mut check.target);
+    }
+    let tg = &mut out.telegram_activity;
+    tg.last_error.clear();
+    tg.last_dial_error.clear();
+    if let Some(runtime) = &mut tg.runtime {
+        runtime.active_sessions.clear();
+        runtime.recent_sessions.clear();
+        if !route(&runtime.last_success_route) {
+            runtime.last_success_route.clear();
+        }
+        runtime.sessions_by_route.retain(|key, _| route_key(key));
+        runtime.ttfb.retain(|key, _| route_key(key));
+    }
+    for check in &mut out.dc_checks {
+        if !route(&check.via) {
+            check.via.clear();
+        }
+        if !matches!(
+            check.stage.as_str(),
+            "ok" | "timeout" | "invalid" | "unavailable" | "pending"
+        ) {
+            check.stage.clear();
+        }
+    }
+    out
+}
+
+/// Сводка только по видимому окну событий. Локальный отказ, протокольный
+/// ответ и воспроизведение видео имеют разный смысл.
+#[derive(Serialize, Default)]
+pub struct Video {
+    pub active: usize,
+    pub outcomes: usize,
+    pub quic_denied: usize,
+    pub tls_replies: usize,
+    pub timeouts: usize,
+}
+impl Video {
+    pub fn from_snapshot(s: &Snapshot) -> Self {
+        let mut v = Self::default();
+        v.active = s
+            .activity
+            .iter()
+            .filter(|r| engine::video_host(&r.host))
+            .count();
+        for r in s.outcomes.iter().filter(|r| engine::video_host(&r.host)) {
+            v.outcomes += 1;
+            match r.stage.as_str() {
+                "quic-denied" => v.quic_denied += 1,
+                "protocol" | "application" if r.transport == 6 && r.shape != 7 => {
+                    v.tls_replies += 1
+                }
+                "timeout" => v.timeouts += 1,
+                _ => {}
+            }
+        }
+        v
+    }
+}
+
+#[derive(Serialize)]
+struct Budget {
+    max_bytes: usize,
+    omitted_bindings: usize,
+    omitted_samples: usize,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    schema: &'static str,
+    panel_version: &'static str,
+    portable: bool,
+    captured_at_ms: u64,
+    exported_at_ms: u64,
+    refresh: &'static str,
+    catalog_current: bool,
+    engine_error: bool,
+    video: Video,
+    report_budget: Budget,
+    // Самые новые точки идут первыми. Значения CPU в процентах, память в байтах.
+    resources: Vec<Point>,
+    #[serde(flatten)]
+    snapshot: Snapshot,
+}
+
+impl Report {
+    pub fn capture(
+        s: &Snapshot,
+        received: u64,
+        current: bool,
+        recent: &VecDeque<Point>,
+        history: Option<&VecDeque<Point>>,
+    ) -> Self {
+        let mut resources: Vec<_> = recent.iter().rev().take(301).copied().collect();
+        let oldest = resources.last().map_or(u64::MAX, |p| p.at);
+        if let Some(history) = history {
+            resources.extend(
+                history
+                    .iter()
+                    .rev()
+                    .filter(|p| p.at < oldest)
+                    .take(5760)
+                    .copied(),
+            );
+        }
+        let mut report = Self {
+            schema: "r2w-diagnostics-v1",
+            panel_version: engine::VERSION,
+            portable: crate::PORTABLE,
+            captured_at_ms: received,
+            exported_at_ms: 0,
+            refresh: "cached",
+            catalog_current: current,
+            engine_error: !s.error.is_empty(),
+            video: Video::from_snapshot(s),
+            report_budget: Budget {
+                max_bytes: MAX_BYTES,
+                omitted_bindings: 0,
+                omitted_samples: 0,
+            },
+            resources,
+            snapshot: sanitized(s, current),
+        };
+        report.report_budget.omitted_bindings = s.catalog.len() - report.snapshot.catalog.len();
+        report
+    }
+
+    pub fn refresh(&mut self, deadline: Instant, rx: mpsc::Receiver<Snapshot>) {
+        self.refresh = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(s) => {
+                self.captured_at_ms = now_ms();
+                self.catalog_current = true;
+                self.engine_error = !s.error.is_empty();
+                self.video = Video::from_snapshot(&s);
+                self.snapshot = sanitized(&s, true);
+                self.report_budget.omitted_bindings = s.catalog.len() - self.snapshot.catalog.len();
+                "ok"
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => "unavailable",
+            Err(mpsc::RecvTimeoutError::Timeout) => "timeout",
+        };
+    }
+
+    pub fn used_fallback(&self) -> bool {
+        matches!(self.refresh, "timeout" | "unavailable")
+    }
+
+    fn encode(&mut self) -> io::Result<Vec<u8>> {
+        self.exported_at_ms = now_ms();
+        let mut bytes = vec![0; MAX_BYTES];
+        loop {
+            let mut writer = &mut bytes[..];
+            match serde_json::to_writer(&mut writer, &self) {
+                Ok(()) => {
+                    let len = MAX_BYTES - writer.len();
+                    bytes.truncate(len);
+                    return Ok(bytes);
+                }
+                Err(e) if e.io_error_kind() == Some(io::ErrorKind::WriteZero) => (),
+                Err(e) => return Err(e.into()),
+            }
+            // Сначала жертвуем старыми точками. Сохраняем последние замеры
+            // Discovery и никогда не обрезаем готовый JSON по байтам.
+            if self.resources.len() > 301 {
+                let keep = (self.resources.len() / 2).max(301);
+                self.report_budget.omitted_samples += self.resources.len() - keep;
+                self.resources.truncate(keep);
+            } else if !self.snapshot.catalog.is_empty() {
+                let keep = self.snapshot.catalog.len() / 2;
+                self.report_budget.omitted_bindings += self.snapshot.catalog.len() - keep;
+                self.snapshot.catalog.truncate(keep);
+            } else {
+                return Err(io::Error::other("Превышен размер отчёта"));
+            }
+        }
+    }
+
+    pub fn save(&mut self, file: &Path) -> io::Result<()> {
+        let bytes = self.encode()?;
+        let mut output = std::fs::File::create_new(file)?;
+        if let Err(e) = output.write_all(&bytes).and_then(|()| output.flush()) {
+            drop(output);
+            let _ = std::fs::remove_file(file);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

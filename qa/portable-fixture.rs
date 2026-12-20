@@ -3,6 +3,12 @@
 pub fn fixture(mode: &str) -> io::Result<()> {
     if mode == "stop" {
         use engine::ExclusionEdit;
+        let proxy = engine::ProxyDomains::parse("own", "second.example").unwrap();
+        let workers = engine::Workers::parse("first.example").unwrap();
+        let reply = idle(Command::TelegramRoutes(workers.clone(), proxy.clone()))?;
+        assert_eq!(reply.telegram_workers, workers);
+        assert_eq!(reply.telegram_proxy, proxy);
+        assert_eq!(disk()?.load()?.telegram_proxy, proxy);
         let ip = "192.0.2.7".parse().unwrap();
         let reply = idle(Command::Exclusions(ExclusionEdit::Add(ip)))?;
         assert!(reply.exclusions.unwrap().contains(ip));
@@ -31,6 +37,17 @@ pub fn fixture(mode: &str) -> io::Result<()> {
         assert!(!snapshot.enabled);
         if mode == "stop" {
             use engine::ExclusionEdit;
+            assert_eq!(snapshot.telegram_proxy.mode(), "own");
+            assert_eq!(snapshot.telegram_workers.hosts(), ["first.example"]);
+            let proxy = engine::ProxyDomains::parse("public", "second.example").unwrap();
+            let workers = engine::Workers::parse("other.example").unwrap();
+            let reply = session.request(Command::TelegramRoutes(workers.clone(), proxy.clone()))?;
+            assert_eq!(reply.telegram_proxy, proxy);
+            assert_eq!(reply.telegram_workers, workers);
+            let stored = disk()?.load()?;
+            assert_eq!(stored.telegram_proxy, proxy);
+            assert_eq!(stored.telegram_workers, workers);
+            assert!(!stored.telegram_cf);
             let previous = snapshot.exclusions.unwrap().text().to_owned();
             assert_eq!(previous, "192.0.2.7\n");
             let replace = |previous: &str, list: &str| {
@@ -64,7 +81,10 @@ pub fn fixture(mode: &str) -> io::Result<()> {
             let near_limit = format!("#{}", "\t".repeat(65535));
             let reply = session.request(replace(&large, &near_limit))?;
             assert!(reply.exclusion_error.is_empty());
-            let reply = session.request(replace(&near_limit, ""))?;
+            let reply = session.request(replace(&near_limit, "demo.example # Test"))?;
+            assert!(reply.exclusion_error.is_empty());
+            assert!(disk()?.load()?.exclusions.contains_host("sub.demo.example"));
+            let reply = session.request(replace("demo.example # Test", ""))?;
             assert!(reply.exclusion_error.is_empty());
             assert_eq!(disk()?.load()?.exclusions.text(), "");
         }

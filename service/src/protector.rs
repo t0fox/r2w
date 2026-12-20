@@ -33,7 +33,10 @@ fn connect(
     s.bind(&SocketAddr::new(any, 0).into())?;
     {
         let mut state = engine.lock().unwrap();
-        if !state.meta_current(job) {
+        if !state.meta_current(job)
+            || state.config.exclusions.contains(ip)
+            || state.config.exclusions.contains_host(host)
+        {
             return Err(io::ErrorKind::Interrupted.into());
         }
         state.exclude_probe(s.local_addr()?.as_socket().unwrap().port(), peer);
@@ -73,7 +76,8 @@ fn checked(engine: &Mutex<Engine>, job: &MetaJob) -> io::Result<(IpAddr, u32, Op
         stream.read(buf)
     };
     let answer = engine::read_meta_answer(&mut reader)?;
-    for (ip, ttl) in job.addresses(&answer) {
+    let addresses = job.addresses(&answer, &engine.lock().unwrap().config.exclusions);
+    for (ip, ttl) in addresses {
         if let Ok(mut edge) = connect(engine, job, &tls, ip, &job.host) {
             let status = if job.manual && engine.lock().unwrap().meta_current(job) {
                 crate::network::head_status(&mut edge, &job.host).ok()

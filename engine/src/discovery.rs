@@ -54,7 +54,40 @@ pub struct Target {
     #[serde(default)]
     pub prefix: bool,
 }
+/// Метка видеокластера R2O. В Windows она влияет только на порядок проб.
+/// Фильтрация исключений выполняется до обращения к каталогу.
+pub fn cdn_node_cluster(host: &str) -> Option<&str> {
+    let label = host.split('.').next()?;
+    let (prefix, cluster) = label.split_once("---")?;
+    let digits = prefix
+        .strip_prefix("rr")
+        .or_else(|| prefix.strip_prefix('r'))?;
+    (!digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && cluster.starts_with("sn-")
+        && cluster.len() > 3
+        && cluster
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
+    .then_some(cluster)
+}
+
 impl Target {
+    pub(crate) fn video_cluster(&self) -> Option<&str> {
+        (self.transport == 6 && self.endpoint.port() == 443 && !self.prefix)
+            .then(|| cdn_node_cluster(&self.host))
+            .flatten()
+    }
+
+    fn same_subnet(&self, other: &Self) -> bool {
+        use std::net::IpAddr::*;
+        match (self.endpoint.ip(), other.endpoint.ip()) {
+            (V4(a), V4(b)) => a.octets()[..3] == b.octets()[..3],
+            (V6(a), V6(b)) => a.octets()[..8] == b.octets()[..8],
+            _ => false,
+        }
+    }
+
     pub(crate) fn address(
         network: &str,
         interface: u32,
@@ -297,6 +330,22 @@ pub struct Binding {
     pub ms: u64,
 }
 
+impl Binding {
+    pub(crate) fn fresh(&self, now: u64) -> bool {
+        self.at != 0 && now.checked_sub(self.at).is_some_and(|age| age <= WEEK)
+    }
+
+    // В Windows уровень 2 появляется при переносе после ответа клиента.
+    // Это только кандидат для узла того же кластера, без повышения уровня.
+    pub(crate) fn video_trial(&self, same_cluster: bool) -> bool {
+        same_cluster
+            && self.report.level == 2
+            && self.report.confirmations != 0
+            && self.report.recheck_since.is_none()
+            && crate::boxes::valid_plan_id(&self.report.plan_id)
+    }
+}
+
 pub(crate) struct PlanSample {
     pub at: u64,
     pub ms: u64,
@@ -323,9 +372,8 @@ impl Catalog {
     pub fn prune(&mut self, now: u64) {
         self.prune_history(now);
         self.domain_state.expire(now);
-        self.rows.retain(|b| {
-            b.recipe.compatible(&b.target) && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
-        });
+        self.rows
+            .retain(|b| b.recipe.compatible(&b.target) && b.fresh(now));
         self.restore_boxes_at(Some(now));
     }
     pub(crate) fn usable(&self, b: &Binding, t: &Target, now: u64) -> bool {
@@ -333,7 +381,7 @@ impl Catalog {
             && b.report.ready()
             && b.recipe.compatible(t)
             && !self.paused(t, b.recipe, now)
-            && now.checked_sub(b.at).is_some_and(|age| age <= WEEK)
+            && b.fresh(now)
     }
     // В Windows метки подтверждения имеют секундную точность. При совпадении
     // времени find_bound_plan в R2O оставляет первую коробку в порядке каталога.
@@ -446,13 +494,30 @@ impl Catalog {
             return None;
         }
         let rtc = t.is_rtc();
+        let cluster = t.video_cluster();
+        // Индекс нужен только для видеосети. Общий счётчик программы
+        // разрешает ничью между равными привязками из одной подсети.
+        let video_plans = cluster.map(|_| {
+            self.boxes
+                .iter()
+                .filter(|b| b.in_scope(t))
+                .flat_map(|b| {
+                    b.plans.iter().map(|plan| {
+                        (
+                            (b.id.as_str(), plan.id.as_str(), plan.recipe),
+                            plan.successes,
+                        )
+                    })
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        });
+        let suspended = self.suspended_recipes(at);
         let domain = crate::registrable_domain(&t.host);
         let brand = domain.as_deref().and_then(|d| d.split('.').next());
         let mut best = None;
         for row in &self.rows {
             let other = &row.target;
             if row.recipe == Recipe::Direct
-                || !row.report.ready()
                 || excluded & row.recipe.bit() != 0
                 || other.transport != t.transport
                 || other.network != t.network
@@ -461,7 +526,8 @@ impl Catalog {
                 || other.prefix != t.prefix
                 || other.profile != t.profile
                 || other.endpoint.is_ipv4() != t.endpoint.is_ipv4()
-                || !at.checked_sub(row.at).is_some_and(|age| age <= WEEK)
+                || !row.fresh(at)
+                || (other.endpoint.port() != t.endpoint.port() && !(rtc && other.is_rtc()))
                 || !row.recipe.compatible(t)
                 || !row.recipe.compatible(other)
             {
@@ -475,10 +541,15 @@ impl Catalog {
             {
                 continue;
             }
+            let video = cluster.and_then(|_| other.video_cluster());
+            let same_cluster = cluster.is_some() && video == cluster && same_shape;
+            if !row.report.ready() && !row.video_trial(same_cluster) {
+                continue;
+            }
             // Быстрый отсев до разбора PSL. Совпадение части имени само по себе
             // ничего не разрешает, ниже целиком сравниваем домен и его ярлык.
             let shared_label = brand.is_some_and(|b| other.host.contains(b));
-            if !same_name && !rtc && !shared_label {
+            if !same_name && !rtc && !shared_label && video.is_none() {
                 continue;
             }
             let sibling = if !same_name && shared_label {
@@ -488,22 +559,38 @@ impl Catalog {
             };
             let same_zone = sibling.is_some() && sibling == domain.as_deref();
             let same_brand = sibling.is_some_and(|d| d.split('.').next() == brand);
-            if !(same_name || same_zone || same_brand || rtc)
-                || self.paused(other, row.recipe, at)
-                || self.paused(t, row.recipe, at)
+            if !(same_name || same_zone || same_brand || rtc || video.is_some())
+                || suspended.contains(&(other, row.recipe))
+                || suspended.contains(&(t, row.recipe))
             {
                 continue;
             }
-            let successes = self
-                .experience
-                .iter()
-                .find(|e| e.target == *other && e.recipe == row.recipe)
-                .map_or(1, |e| e.successes);
+            let plan_successes = if let Some(plans) = &video_plans {
+                let key = (
+                    row.report.box_id.as_str(),
+                    row.report.plan_id.as_str(),
+                    row.recipe,
+                );
+                let Some(&successes) = plans.get(&key) else {
+                    continue;
+                };
+                successes
+            } else {
+                0
+            };
+            // У видеосервера сначала проверяем соседа /24 или /64, затем
+            // тот же кластер. Успехи других коробок с тем же рецептом
+            // не должны перевешивать подтверждения конкретной привязки.
             let rank = (
                 same_name && same_shape,
                 same_name,
+                video.is_some() && t.same_subnet(other),
+                same_cluster,
+                video.is_some(),
                 same_zone,
-                successes,
+                row.report.level,
+                row.report.confirmations.max(1),
+                plan_successes,
                 same_shape,
                 row.at,
             );

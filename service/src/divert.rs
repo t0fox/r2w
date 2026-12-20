@@ -199,11 +199,12 @@ impl Worker {
                             continue;
                         }
                         let out = tx.address.bits & (1 << 17) != 0;
-                        engine
-                            .lock()
-                            .unwrap()
-                            .process(packet, out, tx.address.interface, &mut tx);
-                        if tx.paced {
+                        let paced = {
+                            let mut engine = engine.lock().unwrap();
+                            engine.process(packet, out, tx.address.interface, &mut tx);
+                            tx.paced.then(|| engine.voice_attempt_id())
+                        };
+                        if let Some(attempt) = paced {
                             // Возвращаем каждый запрос в свой срок. Ни очередь приёма,
                             // ни блокировка движка не ждут интервала предыдущего клиента.
                             tx.paced = false;
@@ -214,13 +215,13 @@ impl Worker {
                             }
                             if pending
                                 .as_ref()
-                                .is_some_and(|q| q.schedule(at, tx.address, packet))
+                                .is_some_and(|q| q.schedule(at, tx.address, packet, attempt))
                             {
                                 continue;
                             }
                             // Переполнение очереди или нехватка ресурсов не теряет оригинал.
                             if tx.send(packet).is_err() {
-                                engine.lock().unwrap().stats.local_errors += 1;
+                                engine.lock().unwrap().voice_send_failed(attempt);
                             }
                         }
                     }

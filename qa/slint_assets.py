@@ -1,4 +1,4 @@
-"""Воспроизводим иконки и шрифты из исходной панели R2O. Нужны fonttools[woff] и brotli."""
+"""Воспроизводим иконки и шрифты из исходной панели R2O. Нужны fonttools[woff] и brotli, Pillow с WebP."""
 import re
 import sys
 import tempfile
@@ -10,8 +10,13 @@ from fontTools.varLib.instancer import instantiateVariableFont
 src = Path(sys.argv[1]) / "crates/r2o-panel/assets"
 out = Path(__file__).resolve().parents[1] / "desktop/slint/assets"
 out.mkdir(exist_ok=True, parents=True)
-for path in [src / "favicon.svg", src / "meta-marks.png", *(src / "fonts").glob("OFL*.txt")]:
+for path in [src / "favicon.svg", *(src / "fonts").glob("OFL*.txt")]:
     (out / path.name).write_bytes(path.read_bytes())
+# Встроенный PNG из более ранней панели совпадает с текущим WebP без потерь.
+# Не перезаписываем его при несовпадении изображений.
+from PIL import Image
+with Image.open(src / "meta-marks.webp") as webp, Image.open(out / "meta-marks.png") as png:
+    assert webp.size == png.size and webp.convert("RGBA").tobytes() == png.convert("RGBA").tobytes()
 html = (src / "index.html").read_text(encoding="utf-8")
 for name, data in re.findall(r'<symbol id="i-([^"]+)" viewBox="0 0 24 24">(.*?)</symbol>', html, re.S):
     if name in {"warp","meta-dns","telegram-watchdog","firewall-watchdog","log-maintenance","dns"}:

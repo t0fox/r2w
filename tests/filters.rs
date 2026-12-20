@@ -71,7 +71,7 @@ fn rtc_filter_follows_upstream_signaling_ports() {
 }
 #[test]
 fn discovery_diverted_once_media_sniffed_only() {
-    for port in [50005, 51892] {
+    for port in [19294, 19344, 50005, 51892] {
         let mut d = [0; 74];
         d[..4].copy_from_slice(&[0, 1, 0, 70]);
         assert!(matches(VOICE, true, true, port, &d));

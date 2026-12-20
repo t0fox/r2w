@@ -17,7 +17,7 @@ pub const TITLES: [&str; 10] = [
     "Discord Voice",
     "Meta Protector",
     "Обновления",
-    "Диагностика",
+    "Система",
     "Журнал",
     "Настройки",
 ];
@@ -180,6 +180,7 @@ fn target(t: &Target) -> String {
 }
 fn stage(s: &str) -> &str {
     match s {
+        "quic-denied" => "Переход на TCP",
         "closed" => "Соединение закрыто",
         "cancelled" => "Клиент прервал запрос",
         "invalid" => "Неверный ответ",
@@ -232,8 +233,14 @@ fn flow_matches(r: &Observation, q: &str) -> bool {
         item.label,
         item.note,
         item.value,
-        explanation(r.recipe),
-        if r.warm {
+        if r.stage == "quic-denied" {
+            "Локальное решение"
+        } else {
+            explanation(r.recipe)
+        },
+        if r.stage == "quic-denied" {
+            "QUIC"
+        } else if r.warm {
             "Каталог"
         } else {
             "Новый"
@@ -247,11 +254,20 @@ fn flow(r: &Observation) -> Item {
     link(flow_row(r), catalog::outcome_link(r))
 }
 fn flow_row(r: &Observation) -> Item {
+    if r.stage == "quic-denied" {
+        return row(
+            &r.host,
+            stage(&r.stage),
+            format!("{} · {} · QUIC отклонён локально", time(r.at), r.endpoint),
+            5,
+        );
+    }
     let (step, tone) = match r.stage.as_str() {
         "pending" => (if r.acked { 2 } else { 1 }, 1),
         "ACK" => (2, 2),
         "protocol" => (3, 3),
         "application" => (4, 3),
+        "http_error" | "cancelled" | "incomplete" => (4, 2),
         _ => (4, 4),
     };
     let note = format!(
@@ -289,6 +305,7 @@ fn voice(s: &Snapshot) -> &'static str {
             "Тайм-аут TLS",
             "Сервер закрыл TCP",
             "Клиент прервал запрос",
+            "Неполный ответ TLS",
         ]
         .get(m.rtc_stage as usize)
     } else {
@@ -300,6 +317,7 @@ fn voice(s: &Snapshot) -> &'static str {
             "Нет ответа",
             "RTP не подтверждён",
             "Нет активности",
+            "Ошибка отправки",
         ]
         .get(m.voice_stage as usize)
     }
@@ -332,25 +350,54 @@ fn proxy(s: &Snapshot) -> &str {
     }
 }
 pub fn top(d: &D, s: &Snapshot, ready: bool, busy: bool) {
-    let title = if !ready {
-        "Нет связи с движком"
+    let (headline, emphasis) = if !ready {
+        ("Нет связи", "с движком")
     } else if PORTABLE && !s.running {
-        "Готово к запуску"
+        ("Готово", "к запуску")
     } else if !s.running {
-        "Служба остановлена"
+        ("Служба", "остановлена")
     } else if !s.enabled && s.desired {
-        "Ошибка запуска"
+        ("Ошибка", "запуска")
     } else if !s.enabled {
-        "Обработка выключена"
+        ("Обработка", "выключена")
     } else if s.network.is_empty() {
-        "Ожидание сети"
+        ("Ожидание", "сети")
     } else if s.stats.active > 0 {
-        "Идёт подбор планов"
+        ("Идёт", "подбор планов")
     } else {
-        "Обработка включена"
+        ("Обработка", "включена")
     };
-    d.set_title(title.into());
-    d.set_status(title.into());
+    let title = SharedString::from(format!("{headline} {emphasis}"));
+    d.set_title(title.clone());
+    d.set_status(title);
+    d.set_headline(headline.into());
+    d.set_emphasis(emphasis.into());
+    d.set_failed(!ready || s.running && s.desired && !s.enabled);
+    // Быстрый ответ IPC не содержит сам каталог. Используем доступные
+    // данные последнего снимка, не запрашивая таблицу при каждом опросе.
+    let mut badges = vec![SharedString::default(); 4];
+    if ready {
+        if s.enabled && s.stats.active > 0 {
+            badges[0] = s.stats.active.to_string().into();
+        }
+        let learned = s.stats.domain_groups.saturating_add(s.boxes.len());
+        if learned > 0 {
+            badges[2] = learned.to_string().into();
+        }
+        badges[3] = if !s.telegram {
+            "выкл"
+        } else if !s.enabled || !s.telegram_status.starts_with("SOCKS5 ·") {
+            "—"
+        } else if s.telegram_activity.confirmed > 0 {
+            "вкл"
+        } else if s.telegram_activity.active > 0 {
+            "…"
+        } else {
+            "лок."
+        }
+        .into();
+    }
+    sync(d.get_badges(), badges, |model| d.set_badges(model));
     d.set_subtitle(
         if !s.error.is_empty() {
             s.error.as_str()
@@ -507,6 +554,8 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
     let m = &s.stats;
     let q = d.get_query().trim().to_lowercase();
     let protocol = d.get_protocol();
+    let scope = d.get_live_stage() as usize;
+    let mut counts = [0usize; 4];
     let mut rows = vec![head(
         "Ранжирование",
         format!(
@@ -541,6 +590,17 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
             {
                 continue;
             }
+            let group = if c.cancelled {
+                3
+            } else if c.elapsed_ms.is_some() {
+                1
+            } else {
+                2
+            };
+            counts[group] += 1;
+            if scope != 0 && scope != group {
+                continue;
+            }
             rows.push(link(
                 row(&t.host, state, note, tone),
                 format!("matches:{} {}", t.host, t.endpoint),
@@ -561,9 +621,9 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
             );
         }
     }
-    for (title, set) in [
-        ("Активные поиски", &s.activity),
-        ("Последние результаты", &s.outcomes),
+    for (group, title, set) in [
+        (1, "Активные поиски", &s.activity),
+        (3, "Последние результаты", &s.outcomes),
     ] {
         let found = set
             .iter()
@@ -572,10 +632,16 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                     && (protocol == PROTOCOLS[0] || protocol == proto(r.shape, r.transport))
             })
             .filter(|r| flow_matches(r, &q))
-            .map(|r| (r, flow_row(r)))
             .collect::<Vec<_>>();
-        rows.push(head(title, found.len()));
-        for (r, mut item) in found {
+        counts[group] += found.len();
+        if scope != 0 && scope != group {
+            continue;
+        }
+        if !found.is_empty() || scope == 0 {
+            rows.push(head(title, found.len()));
+        }
+        for r in found {
+            let mut item = flow_row(r);
             let key = format!("event:{title}:{}:{}:{}", r.id, r.at, r.attempt);
             item.id = format!("fold:{key}").into();
             let expanded = open.contains(&key);
@@ -593,7 +659,9 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                 });
                 rows.push(Item {
                     depth: 1,
-                    ..row("План", plan(r.recipe), explanation(r.recipe), 2)
+                    ..if r.stage == "quic-denied" {
+                        row("Решение", "Перейти на TCP", "У видеосервера нет подтверждённого плана QUIC. Результат TCP проверяется отдельно.", 5)
+                    } else { row("План", plan(r.recipe), explanation(r.recipe), 2) }
                 });
                 if let Some(x) = &r.execution {
                     rows.push(Item {
@@ -665,6 +733,21 @@ pub fn live(d: &D, s: &Snapshot, open: &BTreeSet<String>) -> Vec<Item> {
                 });
             }
         }
+    }
+    counts[0] = counts[1..].iter().sum();
+    let tabs = ["Все", "В работе", "Очередь", "Итоги"]
+        .into_iter()
+        .zip(counts)
+        .map(|(name, n)| SharedString::from(format!("{name}  {n}")))
+        .collect();
+    sync(d.get_live_tabs(), tabs, |v| d.set_live_tabs(v));
+    if counts.get(scope) == Some(&0) {
+        rows.push(row(
+            "Нет записей",
+            "",
+            "Измените фильтр или дождитесь новых событий.",
+            0,
+        ));
     }
     d.set_details(
         if d.get_frozen() {
@@ -840,32 +923,6 @@ impl Index {
         )
     }
 }
-fn fold(
-    rows: &mut Vec<Item>,
-    open: &BTreeSet<String>,
-    key: String,
-    label: &str,
-    value: String,
-    note: String,
-    depth: i32,
-) -> bool {
-    let opened = open.contains(&key);
-    let prefix = if opened { "−" } else { "+" };
-    rows.push(Item {
-        depth,
-        opened,
-        ..link(
-            row(
-                format!("{prefix}   {label}"),
-                value,
-                note,
-                if opened { 1 } else { 2 },
-            ),
-            format!("fold:{key}"),
-        )
-    });
-    opened
-}
 fn bindings(rows: &mut Vec<Item>, s: &Snapshot, index: &Index, ids: &[usize], depth: i32) {
     for &i in ids {
         let b = &s.catalog[i];
@@ -912,7 +969,9 @@ pub fn logs(d: &D, s: &Snapshot) -> Vec<Item> {
         }
     }
     for r in &s.outcomes {
-        if (k.is_empty() || k == r.stage) && flow_matches(r, &q) {
+        if (k.is_empty() || k == r.stage || k == "application" && r.stage == "http_error")
+            && flow_matches(r, &q)
+        {
             all.push((r.at, flow(r)))
         }
     }
@@ -936,6 +995,10 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
         };
         let primary = if !s.telegram_cf {
             "Cloudflare выключен. Основной маршрут — прямой WSS."
+        } else if s.telegram_proxy.is_empty() && workers == 0 {
+            "Нет доменов CFProxy и CFWorker. Добавьте свои или разрешите публичные."
+        } else if s.telegram_proxy.is_empty() {
+            "Только CFWorker. Домены CFProxy не заданы."
         } else if workers == 0 {
             "CFProxy. Для медиа DC1–DC5 сначала HTTP/2."
         } else {
@@ -984,12 +1047,22 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 },
                 1,
             ),
-            route("HTTP/2", a.cf_h2, s.telegram_cf, "Медиа DC1–DC5", 1),
+            route(
+                "HTTP/2",
+                a.cf_h2,
+                s.telegram_cf && !s.telegram_proxy.is_empty(),
+                "Медиа DC1–DC5",
+                1,
+            ),
             route(
                 "CFProxy",
                 a.cf_proxy,
-                s.telegram_cf,
-                if workers > 0 {
+                s.telegram_cf && !s.telegram_proxy.is_empty(),
+                if !s.telegram_proxy.uses_public() {
+                    "Только свои"
+                } else if !s.telegram_proxy.uses_own() {
+                    "Публичные"
+                } else if workers > 0 {
                     "После Worker"
                 } else {
                     "Основной"
@@ -1204,7 +1277,7 @@ pub fn services(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
     sync(d.get_counters(), counters, |m| d.set_counters(m));
     rows
 }
-pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
+pub fn system(d: &D, s: &Snapshot, page: i32, folded: &BTreeSet<String>) -> Vec<Item> {
     let mut rows = vec![];
     if page == 9 {
         rows.extend([
@@ -1279,7 +1352,7 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
             "stop",
         ));
     } else if page == 6 {
-        rows.push(head("Версия R2W", d.get_version()));
+        rows.push(head("Установленные компоненты", "Windows 11 x64"));
         rows.push(row(
             "Движок",
             if s.version.is_empty() {
@@ -1308,11 +1381,16 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
                 setting("updates", None).unwrap_or_default(),
                 false,
             ));
-            rows.push(link(
-                row("Проверить обновления", "Проверить", d.get_update(), 1),
-                "upgrade",
-            ));
         }
+        rows.push(link(
+            row(
+                "Все выпуски",
+                "Скопировать адрес",
+                "Версии, установщики и исходный код на GitHub",
+                1,
+            ),
+            "release-list",
+        ));
         rows.push(head("Об этом приложении", "AGPL-3.0-only"));
         rows.push(link(
             row("Исходный код", "Скопировать адрес", SOURCE, 1),
@@ -1330,100 +1408,152 @@ pub fn system(d: &D, s: &Snapshot, page: i32) -> Vec<Item> {
     } else {
         let m = &s.stats;
         let t = &m.client_tls;
-        rows.push(head("Состояние", d.get_status()));
-        rows.push(row(
-            "Движок",
-            &s.version,
-            &s.error,
-            if s.error.is_empty() { 3 } else { 4 },
-        ));
-        rows.push(row("Сеть", &s.network, &s.probe, 1));
-        rows.push(row(
-            "Последнее подключение",
-            ms(m.last_ms),
-            format!("Первое {} · Из каталога {}", ms(m.cold_ms), ms(m.warm_ms)),
-            2,
-        ));
-        rows.push(head("Нагрузка процессов Windows", d.get_ram()));
-        rows.push(row("Движок", d.get_ram_engine(), d.get_cpu_engine(), 1));
-        rows.push(row("Панель", d.get_ram_gui(), d.get_cpu_gui(), 2));
-        rows.push(head(
-            "Статистика Discovery",
-            format!("Слоты {} / {}", m.active, s.capacity),
-        ));
-        for (label, a, b) in [
-            ("Пакеты  /  локальные ошибки", m.packets, m.local_errors),
-            ("Применено  /  из каталога", m.applied, m.cached),
-            ("ACK  /  подключено", m.ack, m.connected),
-            ("Протокол  /  приложение", m.protocol, m.application),
-            ("Тайм-ауты  /  повторы", m.timeouts, m.retries),
-            ("Ранжирование  /  резерв", m.ranked, m.fallbacks),
-            ("Родственные имена  /  штрафы", m.family_trials, m.strikes),
-            (
-                "Планы коробок  /  ответы сервера",
-                m.own_trials,
-                m.own_replies,
-            ),
-            (
-                "Группы доменов  /  наблюдения",
-                m.domain_groups as u64,
-                m.domain_observations as u64,
-            ),
-            (
-                "Планы групп  /  ответы сервера",
-                m.group_trials,
-                m.group_replies,
-            ),
-            ("Сборка  /  ранние ответы", m.reassembled, m.early),
-            (
-                "Запущено  /  в очереди",
-                m.started,
-                m.pending_checks.saturating_sub(m.running_checks) as u64,
-            ),
-            (
-                "В работе  /  лимит проверок",
-                m.running_checks as u64,
-                m.check_limit as u64,
-            ),
-            ("Истекло  /  отменено", m.expired_checks, m.cancelled_checks),
-            (
-                "Переполнение  /  без результата",
-                m.dropped_checks,
-                m.probe_unknown,
-            ),
-            ("Успешные  /  отклонённые пробы", m.probe_ok, m.probe_fail),
-        ] {
-            rows.push(row(label, format!("{a}  /  {b}"), "", 1))
-        }
-        rows.push(row("Записи опыта", m.learned, "", 1));
-        if m.groups_disabled {
-            rows.push(row(
-                "Группы доменов",
-                "Отключены",
-                "Каталог не смог сохранить новое исключение для имени",
-                4,
+        let section = |rows: &mut Vec<Item>, key: &str, title: &str, value: SharedString| {
+            let key = format!("system:{key}");
+            let show = !folded.contains(&key);
+            let mark = if show { "−" } else { "+" };
+            rows.push(link(
+                head(&format!("{mark}   {title}"), value),
+                format!("fold:{key}"),
             ));
-        } else if m.groups_frozen {
+            show
+        };
+        if section(&mut rows, "status", "Состояние", d.get_status()) {
             rows.push(row(
-                "Группы доменов",
-                "Достигнут предел",
-                "Новые имена временно не участвуют в обучении групп",
+                "Движок",
+                &s.version,
+                &s.error,
+                if s.error.is_empty() { 3 } else { 4 },
+            ));
+            rows.push(row("Сеть", &s.network, &s.probe, 1));
+            rows.push(row(
+                "Последнее подключение",
+                ms(m.last_ms),
+                format!("Первое {} · Из каталога {}", ms(m.cold_ms), ms(m.warm_ms)),
+                2,
+            ));
+        }
+        if section(
+            &mut rows,
+            "resources",
+            "Нагрузка процессов Windows",
+            d.get_ram(),
+        ) {
+            rows.push(row("Движок", d.get_ram_engine(), d.get_cpu_engine(), 1));
+            rows.push(row("Панель", d.get_ram_gui(), d.get_cpu_gui(), 2));
+        }
+        let video = crate::diagnostics::Video::from_snapshot(s);
+        if section(
+            &mut rows,
+            "video",
+            "Видеосерверы Google",
+            format!("В работе {} · итогов {}", video.active, video.outcomes).into(),
+        ) {
+            rows.push(row(
+                "QUIC отклонён локально",
+                video.quic_denied,
+                "Клиент может повторить запрос по TCP",
                 5,
             ));
+            rows.push(row(
+                "Ответы TLS",
+                video.tls_replies,
+                "Ответ на рукопожатие ещё не подтверждает воспроизведение",
+                1,
+            ));
+            rows.push(row(
+                "Тайм-ауты",
+                video.timeouts,
+                "Только последние результаты по распознанным именам",
+                if video.timeouts > 0 { 4 } else { 1 },
+            ));
         }
-        rows.push(head("TLS клиента", t.last.as_deref().unwrap_or("—")));
-        for (label, v) in [
-            ("Только применение", t.applied_only),
-            ("Повторная проверка", t.recheck),
-            ("Подтверждения транспорта", t.transport_ack),
-            ("ServerHello", t.server_hello),
-            ("Зашифрованные записи", t.encrypted_record),
-            ("Оповещения TLS", m.tls_alerts),
-            ("Отказы удалённой стороны", t.explicit_peer_alert),
-            ("Приоритеты приостановлены", t.suppressed_preferences),
-            ("Восстановлено", t.recovered),
-        ] {
-            rows.push(row(label, v, "", 5))
+        if section(
+            &mut rows,
+            "discovery",
+            "Статистика Discovery",
+            format!("Слоты {} / {}", m.active, s.capacity).into(),
+        ) {
+            for (label, a, b) in [
+                ("Пакеты  /  локальные ошибки", m.packets, m.local_errors),
+                ("Применено  /  из каталога", m.applied, m.cached),
+                ("ACK  /  подключено", m.ack, m.connected),
+                ("Протокол  /  приложение", m.protocol, m.application),
+                ("Тайм-ауты  /  повторы", m.timeouts, m.retries),
+                ("Ранжирование  /  резерв", m.ranked, m.fallbacks),
+                ("Родственные имена  /  штрафы", m.family_trials, m.strikes),
+                (
+                    "Планы коробок  /  ответы сервера",
+                    m.own_trials,
+                    m.own_replies,
+                ),
+                (
+                    "Группы доменов  /  наблюдения",
+                    m.domain_groups as u64,
+                    m.domain_observations as u64,
+                ),
+                (
+                    "Планы групп  /  ответы сервера",
+                    m.group_trials,
+                    m.group_replies,
+                ),
+                ("Сборка  /  ранние ответы", m.reassembled, m.early),
+                (
+                    "Запущено  /  в очереди",
+                    m.started,
+                    m.pending_checks.saturating_sub(m.running_checks) as u64,
+                ),
+                (
+                    "В работе  /  лимит проверок",
+                    m.running_checks as u64,
+                    m.check_limit as u64,
+                ),
+                ("Истекло  /  отменено", m.expired_checks, m.cancelled_checks),
+                (
+                    "Переполнение  /  без результата",
+                    m.dropped_checks,
+                    m.probe_unknown,
+                ),
+                ("Успешные  /  отклонённые пробы", m.probe_ok, m.probe_fail),
+            ] {
+                rows.push(row(label, format!("{a}  /  {b}"), "", 1))
+            }
+            rows.push(row("Записи опыта", m.learned, "", 1));
+            if m.groups_disabled {
+                rows.push(row(
+                    "Группы доменов",
+                    "Отключены",
+                    "Каталог не смог сохранить новое исключение для имени",
+                    4,
+                ));
+            } else if m.groups_frozen {
+                rows.push(row(
+                    "Группы доменов",
+                    "Достигнут предел",
+                    "Новые имена временно не участвуют в обучении групп",
+                    5,
+                ));
+            }
+        }
+        if section(
+            &mut rows,
+            "tls",
+            "TLS клиента",
+            t.last.as_deref().unwrap_or("—").into(),
+        ) {
+            for (label, v) in [
+                ("Только применение", t.applied_only),
+                ("Повторная проверка", t.recheck),
+                ("Подтверждения транспорта", t.transport_ack),
+                ("ServerHello", t.server_hello),
+                ("Зашифрованные записи", t.encrypted_record),
+                ("Оповещения TLS", m.tls_alerts),
+                ("Отказы удалённой стороны", t.explicit_peer_alert),
+                ("Приоритеты приостановлены", t.suppressed_preferences),
+                ("Восстановлено", t.recovered),
+            ] {
+                rows.push(row(label, v, "", 5))
+            }
         }
         rows.push(link(
             row(

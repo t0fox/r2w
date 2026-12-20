@@ -82,7 +82,7 @@ impl Config {
         }
     }
     fn product(&self, host: &str) -> Option<usize> {
-        if !self.meta_enabled {
+        if !self.meta_enabled || self.exclusions.contains_host(host) {
             return None;
         }
         let name = meta::product(host)?;
@@ -368,9 +368,12 @@ impl Engine {
         let at = Instant::now();
         v.checking = false;
         v.manual = false;
-        if let Some((ip, ttl)) =
-            verified.filter(|(ip, t)| *t > 0 && ip.is_ipv6() == job.v6 && meta_edge(*ip))
-        {
+        if let Some((ip, ttl)) = verified.filter(|(ip, t)| {
+            *t > 0
+                && ip.is_ipv6() == job.v6
+                && meta_edge(*ip)
+                && !self.config.exclusions.contains(*ip)
+        }) {
             let ttl = ttl.min(300);
             v.checked = Some((ip, at + Duration::from_secs(ttl.into())));
             v.http_status = http_status.filter(|s| job.manual && (100..=599).contains(s));
@@ -386,12 +389,13 @@ impl MetaJob {
     pub fn query(&self) -> Option<Vec<u8>> {
         dns::build_address_query(0, &self.host, if self.v6 { 28 } else { 1 }).ok()
     }
-    pub fn addresses(&self, response: &[u8]) -> Vec<(IpAddr, u32)> {
+    pub fn addresses(&self, response: &[u8], exclusions: &crate::Exclusions) -> Vec<(IpAddr, u32)> {
         self.query()
             .and_then(|q| dns::parse_address_reply_with_ttl(response, &q, &self.host).ok())
             .unwrap_or_default()
             .into_iter()
             .filter(|(ip, ttl)| *ttl > 0 && ip.is_ipv6() == self.v6 && meta_edge(*ip))
+            .filter(|(ip, _)| !exclusions.contains(*ip))
             .take(2)
             .collect()
     }

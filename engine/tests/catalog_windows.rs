@@ -74,6 +74,25 @@ fn populated(count: usize) -> Config {
     config
 }
 
+#[test]
+fn rollback_ignores_domain_marker_and_service_resaves_only_once() {
+    let dir = std::env::temp_dir().join(format!("r2w-domain-{}-{}", std::process::id(), now()));
+    fs::create_dir(&dir).unwrap();
+    let disk = Disk(dir.join("state.json"));
+    let mut config = populated(2);
+    config.exclusions = r2w_engine::Exclusions::parse("node-0.example.org".into()).unwrap();
+    disk.store(&config).unwrap();
+    let original = fs::read(&disk.0).unwrap();
+    let (restored, _, cleaned) = disk.load_for_service().unwrap();
+    assert!(cleaned);
+    assert_eq!(restored.catalog.rows.len(), 1);
+    assert_eq!(restored.catalog.rows[0].target.host, "node-1.example.org");
+    assert_eq!(fs::read(&disk.0).unwrap(), original);
+    disk.store(&restored).unwrap();
+    assert!(!disk.load_for_service().unwrap().2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // Перенос plan_alias_migration_keeps_binding_context_and_retries_atomic_save
 // из r2o-controller 8c91218. В Windows программа определяется рецептом.
 #[test]

@@ -1,8 +1,8 @@
 //! Порядок сохранённых программ из r2o-controller/src/discovery.rs
-//! (collect_own_plans и RankedOwnPlan, 8c91218, AGPL-3.0-only).
+//! (collect_own_plans и RankedOwnPlan, af00613, AGPL-3.0-only).
 //! В Windows доступны только исполнимые программы текущей версии обработчика.
 use crate::{
-    Catalog, Recipe, Target, WEEK,
+    Catalog, Recipe, Target,
     boxes::{BoxRecord, SavedPlan},
     learning::REPEATED_EVIDENCE_RANK,
 };
@@ -75,12 +75,10 @@ impl Catalog {
         }
         let scores = self.scores(t, at);
         // Проверяем штрафы один раз за подбор, даже если в каталоге тысячи целей.
-        let suspended = self
-            .experience
-            .iter()
-            .filter(|e| e.suspended(at))
-            .map(|e| (&e.target, e.recipe as u8))
-            .collect::<std::collections::HashSet<_>>();
+        let suspended = self.suspended_recipes(at);
+        let cluster = (t.shape != SHAPE_ECH_TCP)
+            .then(|| t.video_cluster())
+            .flatten();
         // В R2O строки лежат в коробках. Одним проходом по плоскому каталогу
         // строим тот же агрегат по паре из владельца и идентификатора программы.
         // В большой общей коробке одни и те же планы встречаются сотни раз.
@@ -92,8 +90,7 @@ impl Catalog {
             let b = &row.target;
             let shape = r2o_link_shape_tcp_base(b.shape);
             if (shape != want && shape != other)
-                || row.report.level < 3
-                || !row.report.ready()
+                || row.report.recheck_since.is_some()
                 || excluded & row.recipe.bit() != 0
                 || !matches!(
                     row.recipe,
@@ -107,10 +104,14 @@ impl Catalog {
                 || b.network != t.network
                 || b.endpoint.is_ipv6() != t.endpoint.is_ipv6()
                 || b.endpoint.port() != t.endpoint.port()
-                || !at.checked_sub(row.at).is_some_and(|age| age <= WEEK)
+                || !row.fresh(at)
                 || !row.recipe.compatible(b)
-                || suspended.contains(&(b, row.recipe as u8))
+                || suspended.contains(&(b, row.recipe))
             {
+                continue;
+            }
+            let same_cluster = cluster.is_some() && cluster == b.video_cluster();
+            if row.report.level < 3 && !row.video_trial(same_cluster) {
                 continue;
             }
             let key = (
@@ -118,7 +119,8 @@ impl Catalog {
                 row.report.plan_id.as_str(),
                 row.recipe as u8,
             );
-            let tier = u8::from(shape != want);
+            // Приоритет точной формы TLS выше совпадения видеокластера.
+            let tier = 2 * u8::from(shape != want) + u8::from(cluster.is_some() && !same_cluster);
             let init = (tier, 0u32, row.at);
             let (primary, totals) = first[row.recipe as usize].get_or_insert((key, init));
             let best = if *primary == key {
@@ -147,7 +149,7 @@ impl Catalog {
                 };
                 if plan.transport() != 6
                     || !plan.recipe.compatible(t)
-                    || suspended.contains(&(t, plan.recipe as u8))
+                    || suspended.contains(&(t, plan.recipe))
                 {
                     continue;
                 }

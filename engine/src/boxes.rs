@@ -780,6 +780,177 @@ mod tests {
     }
 
     #[test]
+    fn history_pressure_keeps_a_new_alert_on_an_old_binding_across_restart() {
+        let mut c = crate::Catalog::default();
+        for index in 0..64 {
+            c.save(binding(&format!("host{index}.test"), 100 + index), 1);
+        }
+        let oldest = c.rows.last().unwrap().clone();
+        assert!(c.strike(&oldest.target, oldest.recipe, 170, 1));
+        c.save(binding("new.test", 171), 1);
+        let mut restored: crate::Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        restored.prune(172);
+        assert_eq!(restored.experience.len(), 64);
+        assert!(
+            !restored
+                .experience
+                .iter()
+                .any(|e| e.target.host == "host1.test")
+        );
+        assert!(restored.paused(&oldest.target, oldest.recipe, 770));
+        assert!(!restored.paused(&oldest.target, oldest.recipe, 771));
+        assert!(restored.exact(&oldest.target, 771).is_none());
+    }
+
+    #[test]
+    fn video_cluster_trials_preserve_scope_expiry_and_evidence() {
+        let mut c = crate::Catalog::default();
+        let mut row = binding("rr1---sn-cluster.c.youtube.com", 100);
+        row.recipe = Recipe::Reverse;
+        c.save(row.clone(), 1);
+        c.rows[0].report.level = 2;
+        let mut t = row.target.clone();
+        t.host = "r22---sn-cluster.googlevideo.com".into();
+        t.endpoint = "198.51.100.10:443".parse().unwrap();
+        let check = |catalog: &crate::Catalog, target: &Target, at: u64, expected| {
+            let sibling = catalog
+                .family_candidate(target, at, &mut Default::default())
+                .map(|b| b.recipe);
+            let saved = catalog.own_plans(target, at, None, 0);
+            assert_eq!(sibling, expected, "{target:?}");
+            assert_eq!(saved.first().map(|plan| plan.plan.recipe), expected);
+            assert!(catalog.exact(target, at).is_none());
+        };
+        let cutoff = 100 + crate::WEEK;
+        check(&c, &t, cutoff, Some(row.recipe));
+        check(&c, &t, cutoff + 1, None);
+        check(&c, &t, 99, None);
+        assert_eq!(c.rows.len(), 1);
+        assert_eq!(c.rows[0].report.level, 2);
+        assert_eq!(c.experience[0].successes, 1);
+        assert!(c.own_plans(&t, 101, None, row.recipe.bit()).is_empty());
+        for other in [
+            Target {
+                host: "r1---sn-other.googlevideo.com".into(),
+                ..t.clone()
+            },
+            Target {
+                host: "rr---sn-cluster.googlevideo.com".into(),
+                ..t.clone()
+            },
+            Target {
+                host: "r1---sn-cluster_.googlevideo.com".into(),
+                ..t.clone()
+            },
+            Target {
+                endpoint: "192.0.2.1:8443".parse().unwrap(),
+                ..t.clone()
+            },
+            Target {
+                endpoint: "[2001:db8::1]:443".parse().unwrap(),
+                ..t.clone()
+            },
+            Target {
+                interface: 7,
+                ..t.clone()
+            },
+            Target {
+                network: "other".into(),
+                ..t.clone()
+            },
+            Target {
+                profile: 2,
+                ..t.clone()
+            },
+            Target {
+                backend: 2,
+                ..t.clone()
+            },
+            Target {
+                prefix: true,
+                ..t.clone()
+            },
+        ] {
+            check(&c, &other, 101, None);
+        }
+        c.rows[0].report.confirmations = 0;
+        check(&c, &t, 101, None);
+        c.rows[0].report.confirmations = 1;
+        c.rows[0].report.recheck_since = Some(101);
+        check(&c, &t, 102, None);
+        c.rows[0].report.clear_recheck();
+        assert!(c.domain_state.direct_clear(&t, 102));
+        check(&c, &t, 103, None);
+    }
+
+    #[test]
+    fn video_peer_ranking_preserves_exact_shape_and_prefers_a_nearby_node() {
+        for (remote, near, target) in [
+            ("192.0.3.2:443", "192.0.2.255:443", "192.0.2.1:443"),
+            (
+                "[2001:db8:0:1::1]:443",
+                "[2001:db8::ffff]:443",
+                "[2001:db8::1]:443",
+            ),
+        ] {
+            let mut c = crate::Catalog::default();
+            let mut row = binding("rr1---sn-other.c.youtube.com", 100);
+            row.recipe = Recipe::Header;
+            row.target.endpoint = near.parse().unwrap();
+            c.save(row.clone(), 1);
+            row.target.host = "rr1---sn-ours.c.youtube.com".into();
+            row.target.endpoint = remote.parse().unwrap();
+            row.recipe = Recipe::Reverse;
+            row.at += 1;
+            c.save(row.clone(), 1);
+            row.target.host = "popular.example.org".into();
+            row.recipe = Recipe::Middle;
+            row.at += 1;
+            c.save(row.clone(), 1);
+            c.rows[0].report.confirmations = 50;
+            let mut t = row.target;
+            t.host = "r2---sn-ours.googlevideo.com".into();
+            t.endpoint = target.parse().unwrap();
+            let pick = |c: &crate::Catalog| {
+                c.family_candidate(&t, 110, &mut Default::default())
+                    .unwrap()
+                    .recipe
+            };
+            assert_eq!(pick(&c), Recipe::Header);
+            assert_eq!(
+                c.own_plans(&t, 110, None, 0)[0].plan.recipe,
+                Recipe::Reverse
+            );
+            c.rows[2].report.recheck_since = Some(105);
+            assert_eq!(pick(&c), Recipe::Reverse);
+            c.rows[1].target.shape = r2o_core::control::SHAPE_LEGACY;
+            assert_eq!(c.own_plans(&t, 110, None, 0)[0].plan.recipe, Recipe::Middle);
+        }
+    }
+
+    #[test]
+    fn sibling_order_uses_binding_counts_even_after_recipe_history_eviction() {
+        let mut c = crate::Catalog::default();
+        c.save(binding("one.example.org", 100), 1);
+        let mut row = binding("two.example.org", 101);
+        row.recipe = Recipe::Reverse;
+        c.save(row, 1);
+        c.rows[1].report.confirmations = 5;
+        c.experience[0].successes = 30;
+        let t = binding("third.example.org", 102).target;
+        for _ in 0..2 {
+            assert_eq!(
+                c.family_candidate(&t, 102, &mut Default::default())
+                    .unwrap()
+                    .recipe,
+                Recipe::Middle
+            );
+            c.experience.clear();
+        }
+    }
+
+    #[test]
     fn folded_history_keeps_the_series_through_reload_and_repeat() {
         let mut c = crate::Catalog::default();
         let mut row = binding("one.test", 100);

@@ -97,7 +97,7 @@ def record(text, name):
 selection = section(discovery, "    let compatible_boxes: Vec<usize>", "    let compiled = crate::plan_text::compile_plan(&plan_text)?;")
 save = section(discovery[discovery.index("    let compatible_boxes: Vec<usize>"):],
                "    let box_index = if let Some(index) = catalog", "    if learn_group &&")
-signature = section(discovery, "fn add_measured_binding_with_fingerprint_in_box_learn(", "    if excluded_endpoint(&target.endpoint)")
+signature = section(discovery, "fn add_measured_binding_with_fingerprint_in_box_learn(", "    if target.is_excluded()")
 signature = signature.replace("fn add_measured_binding_with_fingerprint_in_box_learn(", "pub fn save(")
 outcomes = source("discovery/outcomes")
 binding_reference = [
@@ -123,7 +123,8 @@ binding_reference = [
     "#[derive(Default)] pub struct Catalog { pub boxes: Vec<BoxRecord>, pub domain_state: Option<DomainState> }",
     "impl Catalog {",
     *(section(catalog, signature, "\n    }") + "\n    }" for signature in (
-        "    pub fn remove_excluded(", "    pub fn prune_empty_boxes(",
+        "    pub fn remove_excluded(", "    pub(crate) fn remove_excluded_with_ru(",
+        "    pub fn prune_empty_boxes(",
         "    fn prune_unavailable_domain_groups(")),
     "}",
     section(catalog, "impl DomainState {", "\n    }").replace("crate::groups::", "super::groups::") + "\n    }\n}",
@@ -137,6 +138,10 @@ binding_reference = [
     "mod tcp_order { use r2o_core::control::{self, *};",
     section(source("tcp_order"), "pub fn valid_shape(", "\n}") + "\n}\n}",
     "fn excluded_endpoint(_: &str) -> bool { false }",
+    "fn excluded_host(_: &str) -> bool { false }",
+    "fn explicitly_excluded_host(_: &str) -> bool { false }",
+    "fn explicitly_excluded(_: IpAddr) -> bool { false }",
+    section(discovery, "pub fn cdn_node_cluster(", "\n}") + "\n}",
     record(discovery, "DiscoveryTarget"),
     record(discovery, "DirectClearBindingUpdate"),
     section(discovery, "impl DiscoveryTarget {", "    /// Временный TCP-опыт"),
@@ -162,6 +167,7 @@ binding_reference = [
     "}",
 ]
 module = "\n".join(binding_reference).replace("crate::catalog::", "catalog::")
+module = module.replace("crate::discovery::cdn_node_cluster", "super::cdn_node_cluster")
 module = module.replace("crate::tcp_order::", "tcp_order::")
 module = module.replace("crate::r2o_fallback::", "crate::bindings_replay::reference::r2o_fallback::")
 module = module.replace("crate::plan_text::", "r2o_core::plan_text::")
@@ -181,8 +187,8 @@ reference = [
     "impl Queue {", methods, "}",
     section(limits, "const R2O_DEFAULT_MEASUREMENT_LIMIT:", "pub(crate) fn limiter_thresholds"),
     section(limits, "#[derive(Clone, Copy, Debug, Default, Eq, Ord,", "#[derive(Clone, Copy)]\nstruct NfqueueSample"),
-    section(limits, "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nstruct R2oCpuCounters", "fn r2o_parse_cpu_stat("),
-    section(limits, "fn r2o_cpu_delta(", "#[cfg(target_os = \"linux\")]"),
+    "use r2o_core::cpu::{R2oCpuCoreCounters, R2oCpuCounters, r2o_cpu_delta};",
+    section(limits, "#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]\npub struct R2oCpuCoreLoad", "#[cfg(target_os = \"linux\")]"),
     section(limits, "fn r2o_cpu_percent(", "fn r2o_meminfo_field("),
     section(limits, "struct R2oAdaptiveLimit {", "struct R2oGateState {"),
 ]

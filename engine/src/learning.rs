@@ -314,7 +314,7 @@ impl Catalog {
             active -= 1;
         }
     }
-    fn touch(&mut self, target: &Target, recipe: Recipe) {
+    fn touch(&mut self, target: &Target, recipe: Recipe, now: u64) {
         let entries = &mut self.experience;
         let entry = if let Some(i) = entries
             .iter()
@@ -342,9 +342,24 @@ impl Catalog {
             }
         };
         entries.insert(0, entry);
-        if entries.len() > CAPACITY
-            && let Some(old) = entries.pop()
-        {
+        if entries.len() > CAPACITY {
+            // Список упорядочен по успеху, но у старой строки мог только
+            // что появиться запрет. Учитываем его время до следующей очистки.
+            let i = entries
+                .iter()
+                .enumerate()
+                .skip(1)
+                .min_by_key(|(i, e)| {
+                    (
+                        e.fresh(now),
+                        e.success_at
+                            .max(if e.suspended(now) { e.rejected_at } else { 0 }),
+                        std::cmp::Reverse(*i),
+                    )
+                })
+                .unwrap()
+                .0;
+            let old = entries.remove(i);
             self.prior_plans
                 .retain(|e| e.recipe != old.recipe || e.target != old.target);
         }
@@ -379,7 +394,7 @@ impl Catalog {
             attempt,
             evidence,
         } = sample;
-        self.touch(t, recipe);
+        self.touch(t, recipe, at);
         let record = &mut self.experience[0];
         let ms = ms.min(u16::MAX as u64) as u16;
         let probes = attempt.clamp(1, 255) as u8;
@@ -472,6 +487,17 @@ impl Catalog {
         self.experience
             .iter()
             .any(|e| e.recipe == recipe && &e.target == t && e.suspended(at))
+    }
+    // Для прохода по каталогу строим индекс только по активным штрафам.
+    pub(crate) fn suspended_recipes(
+        &self,
+        at: u64,
+    ) -> std::collections::HashSet<(&Target, Recipe)> {
+        self.experience
+            .iter()
+            .filter(|e| e.suspended(at))
+            .map(|e| (&e.target, e.recipe))
+            .collect()
     }
     pub(crate) fn scores(&self, t: &Target, at: u64) -> [u32; 16] {
         let mut scores = [0; 16];

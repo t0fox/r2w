@@ -1,8 +1,8 @@
 # Карта исходников R2O и R2W
 
-[Ревизия R2O](https://github.com/t0fox/r2o/tree/8c91218308303ba90f3b69a96021c8da7df44b93) · [Сценарии и проверки](parity.md)
+[Ревизия R2O](https://github.com/t0fox/r2o/tree/af00613a41c21dc8fcad30deb5d4d78cc0955945) · [Сценарии и проверки](parity.md)
 
-В таблице учтены 460 файлов Rust в каталогах `crates/*/src` и `vendor/*/src`, включая тестовые модули. Имена в первой колонке даны относительно `crates/r2o-<пакет>/src` без расширения. Сторонние библиотеки сгруппированы по пакету. Ссылки указывают на точку интеграции или ближайший аналог. Покрытие списка файлов не доказывает тождество функций.
+В таблице учтены 467 файлов Rust в каталогах `crates/*/src` и `vendor/*/src`, включая тестовые модули. Имена в первой колонке даны относительно `crates/r2o-<пакет>/src` без расширения. Сторонние библиотеки сгруппированы по пакету. Ссылки указывают на точку интеграции или ближайший аналог. Покрытие списка файлов не доказывает тождество функций.
 
 Для обновления выполните `python qa/modules.py ../r2o`. Если в закреплённой версии остались файлы вне групп или исчезла точка интеграции, проверка завершится с ошибкой. Ресурсы панели и ключи проверяет `qa/compare_upstream.py`.
 
@@ -10,8 +10,15 @@
 | --- | ---: | --- | --- | --- |
 | WARP, включая интеграции в других пакетах | 40 | Исключено | — | По условиям переноса. |
 | Отдельные модули DNS | 8 | Исключено | — | Разбор адресных записей нужен Meta Protector. |
-| **core** `cidr` | 1 | Общая зависимость | [`engine/Cargo.toml`](../engine/Cargo.toml) | Разбор CIDR доступен в r2o-core. Панель исключений R2O в Windows не подключена. |
-| **panel** `exclusions`, `policies` | 2 | Пробел | [`desktop/src/screen.rs`](../desktop/src/screen.rs) | Нет управления исключениями R2O и политиками Keenetic. |
+| **core** `cidr` | 1 | Общая библиотека | [`engine/src/exclusions.rs`](../engine/src/exclusions.rs) | Индекс IP, IPv4/IPv6 CIDR, доменов и поддоменов. Разметка совместима с прежним списком адресов Windows. |
+| **core** `cpu` | 1 | Платформа | [`desktop/src/resources.rs`](../desktop/src/resources.rs) | Системные времена Windows и снимки процессов панели и службы. |
+| **core** `rci` | 1 | Платформа | [`service/src/network.rs`](../service/src/network.rs) | Windows получает состояние интерфейсов через IP Helper. Доступ к Keenetic RCI не требуется. |
+| **panel** `exclusions` | 1 | Адаптер | [`desktop/src/exclusion_files.rs`](../desktop/src/exclusion_files.rs) | Редактор, TXT, добавление из коробки и согласование версии списка. Российская база роутера отдельно не загружается. |
+| **panel** `policies` | 1 | Платформа | [`service/src/network.rs`](../service/src/network.rs) | Состояние локальной сети определяется в Windows. Политики Keenetic не управляют компьютером. |
+| **panel** `cpu_history` | 1 | Адаптер | [`desktop/src/resources.rs`](../desktop/src/resources.rs) | История CPU и памяти в панели Windows, до 5760 архивных точек. |
+| **panel** `diagnostic_export` | 1 | Адаптер | [`desktop/src/diagnostics.rs`](../desktop/src/diagnostics.rs) | Ограниченный JSON без имён и адресов. Доступен последний снимок при задержке IPC. |
+| **datapath** `diagnostic_evidence/video` | 1 | Частично | [`desktop/src/diagnostics.rs`](../desktop/src/diagnostics.rs) | По именованным видеоузлам видны локальные отказы QUIC, ответы TLS и тайм-ауты. Нет полного журнала байтов видеопотока. |
+| **telegram** `system_dns` | 1 | Платформа | [`service/src/telegram/policy.rs`](../service/src/telegram/policy.rs) | Адреса маршрута разрешаются в Windows. Отдельный DNS-сервис не устанавливается. |
 | **controller** `catalog` | 1 | Адаптер | [`engine/src/boxes.rs`](../engine/src/boxes.rs) | Отпечатки, совместимость, перенос привязки и идентификаторы хранятся в каталоге Windows. |
 | **controller** `r2o_volume` | 1 | Перенесено | [`engine/src/r2o_volume.rs`](../engine/src/r2o_volume.rs) | Исходный верификатор R2O. Адаптер Windows подаёт наблюдения за ответами HTTP без расшифровки TLS. |
 | **telegram** `cf_h2`, `cf_h2/tests` | 2 | Адаптер | [`service/src/telegram/cf_h2.rs`](../service/src/telegram/cf_h2.rs) | HTTP/2 через локальный SOCKS5, проверка resPQ, ограничение очереди, восстановление и контроль простоя. DNS системный. |
@@ -42,12 +49,12 @@
 | **datapath** `scheduler` | 1 | Частично | [`service/src/divert/pacing.rs`](../service/src/divert/pacing.rs) | 128 ожидающих пакетов. Срок отправки на запрос IP Discovery, перед закрытием очередь опустошается. Общая очередь планов отсутствует. |
 | **datapath** `capture`, `engine`, `flow_capacity`, `hold` | 4 | Частично | [`service/src/divert.rs`](../service/src/divert.rs) | Раздельный перехват и наблюдение. Отсутствует управление NFQUEUE. |
 | **datapath** `control`, `diagnostic_evidence`, `error_text`, `flow_journal`, `lib`, `main`, `reason_stats`, `session_stats` | 8 | Адаптер | [`engine/src/lib.rs`](../engine/src/lib.rs) | Отдельная схема IPC и ограниченная история Windows. |
-| **manager** `config`, `install`, `install/abi`, `install/rollback_archive`, `lib`, `main`, `space` | 7 | Платформа | [`desktop/src/portable.rs`](../desktop/src/portable.rs) | Один EXE и дополнительная установка через NSIS. Проверка жизненного цикла в tests/portable.ps1. |
-| **manager** `update`, `update/catalog`, `update/lifecycle`, `update/mirrors`, `update/resume`, `update/scheduler` | 6 | Частично | [`desktop/src/update.rs`](../desktop/src/update.rs) | Подписанный канал установленной версии. Portable заменяется вручную. |
-| **panel** `cli`, `diagnostic_export`, `lib`, `main`, `process_memory`, `remote_access`, `server`, `telegram_proxy` | 8 | Частично | [`desktop/src/main.rs`](../desktop/src/main.rs) | Локальная панель Rust + Slint, системный трей и команды IPC. Нет удалённого входа и настроек администратора роутера. |
+| **manager** `config`, `install`, `install/abi`, `install/cache_tail`, `install/rollback_archive`, `lib`, `main`, `space` | 8 | Платформа | [`desktop/src/portable.rs`](../desktop/src/portable.rs) | Один EXE и дополнительная установка через NSIS. Проверка жизненного цикла в tests/portable.ps1. |
+| **manager** `update`, `update/catalog`, `update/lifecycle`, `update/mirrors`, `update/resume`, `update/scheduler` | 6 | Частично | [`desktop/src/update.rs`](../desktop/src/update.rs) | Подписанная версия и описание. Установка по отдельной команде. Portable заменяется вручную. |
+| **panel** `cli`, `lib`, `main`, `process_memory`, `remote_access`, `server`, `telegram_proxy` | 7 | Частично | [`desktop/src/main.rs`](../desktop/src/main.rs) | Локальная панель Rust + Slint, системный трей и команды IPC. Нет удалённого входа и настроек администратора роутера. |
 | **telegram** `crypto`, `dc_discovery`, `dc_map`, `diagnostics`, `health`, `response_observer`, `stats` | 7 | Частично | [`service/src/telegram/response.rs`](../service/src/telegram/response.rs) | Контроль ответа WSS и диагностических запросов. Прямой TCP учитывается отдельно. |
-| **telegram** `cf_domain_pool`, `default_domains`, `default_domains/http`, `default_domains/http/tests`, `default_domains/tests`, `outbound/connector`, `outbound/mod`, `outbound/network`, `routing`, `upstream`, `ws_client`, `ws_client/tests` | 12 | Частично | [`service/src/telegram/policy.rs`](../service/src/telegram/policy.rs) | CFWorker, HTTP/2 для медиа DC1–DC5, CFProxy WSS и разрешённый резерв TCP. Очередь зон учитывает DC и класс трафика. Список доменов статический. |
-| **telegram** `list_update`, `meta_dns`, `meta_dns/dnsmasq`, `meta_edge`, `meta_knowledge` | 5 | Частично | [`service/src/protector.rs`](../service/src/protector.rs) | Проверка A и AAAA, собственный кеш. Динамического обновления списков и dnsmasq нет. |
+| **telegram** `cf_domain_pool`, `default_domains`, `default_domains/http`, `default_domains/http/tests`, `default_domains/tests`, `outbound/connector`, `outbound/mod`, `outbound/network`, `routing`, `upstream`, `ws_client`, `ws_client/tests` | 12 | Частично | [`service/src/telegram/policy.rs`](../service/src/telegram/policy.rs) | CFWorker, HTTP/2 для медиа DC1–DC5, CFProxy WSS и разрешённый резерв TCP. Очередь зон учитывает DC и класс трафика. Доступны свои домены и встроенный список без фонового обновления. |
+| **telegram** `list_update`, `meta_dns`, `meta_dns/dnsmasq`, `meta_dns/reserve`, `meta_edge`, `meta_knowledge` | 6 | Частично | [`service/src/protector.rs`](../service/src/protector.rs) | Проверка A и AAAA, собственный кеш. Динамического обновления списков и dnsmasq нет. |
 | **telegram** `cf_proxy_doh`, `doh_wire`, `transparent`, `transparent_proxy` | 4 | Пробел | [`service/src/telegram.rs`](../service/src/telegram.rs) | Системный DNS Windows и локальный SOCKS5. Прозрачный прокси роутера отсутствует. |
 | **telegram** `bridge`, `cli`, `config`, `identity`, `lib`, `limits`, `main`, `runtime`, `server`, `splitter`, `splitter/tests` | 11 | Адаптер | [`service/src/telegram.rs`](../service/src/telegram.rs) | Локальный сервер SOCKS5 из vendor. Без CLI и лимитов памяти роутера. |
 | vendor/quinn | 12 | Отличается | [`Cargo.lock`](../Cargo.lock) | Патч из дерева vendor R2O напрямую не подключается. |

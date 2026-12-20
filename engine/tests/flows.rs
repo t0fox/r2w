@@ -343,6 +343,33 @@ fn quic_preserves_name() {
     }
 }
 #[test]
+fn http_error_with_incomplete_body_does_not_time_out_or_promote_a_plan() {
+    use std::time::{Duration, Instant};
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        for status in [400, 403, 404, 451, 503] {
+            let request = b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n";
+            let response = format!("HTTP/1.1 {status} Error\r\nContent-Length: 8192\r\n\r\npart");
+            e.process(&frame(v6, true, 80, false, request), true, 1, &mut sink);
+            e.process(
+                &frame(v6, false, 80, false, response.as_bytes()),
+                false,
+                1,
+                &mut sink,
+            );
+            e.tick(Instant::now() + Duration::from_secs(8));
+            assert_eq!(e.outcomes[0].stage, "http_error");
+            assert_eq!(
+                (e.stats.timeouts, e.stats.protocol, e.stats.application),
+                (0, 0, 0)
+            );
+            assert!(e.config.catalog.rows.is_empty() && e.config.catalog.experience.is_empty());
+        }
+    }
+}
+
+#[test]
 fn http_only_complete_is_application() {
     let mut e = init();
     let mut sink = Capture::default();
@@ -477,7 +504,21 @@ fn protector_only_repairs_verified_matching_a_records() {
     e.process(&query, true, 1, &mut sink);
     let job = e.meta_job(std::time::Instant::now()).unwrap();
     assert_eq!(job.host, "www.instagram.com");
-    assert!(job.addresses(&a).is_empty());
+    assert!(job.addresses(&a, &e.config.exclusions).is_empty());
+    let mut list = job.query().unwrap();
+    list[2..4].copy_from_slice(&[0x81, 0x80]);
+    list[7] = 4;
+    for last in 1..=4 {
+        list.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 157, 240, 1, last]);
+    }
+    let rules = Exclusions::parse("157.240.1.1\n157.240.1.2".into()).unwrap();
+    assert_eq!(
+        job.addresses(&list, &rules),
+        [
+            ("157.240.1.3".parse().unwrap(), 60),
+            ("157.240.1.4".parse().unwrap(), 60)
+        ]
+    );
     assert!(!meta_edge("127.0.0.1".parse().unwrap()));
     e.meta_result(job, Some(("157.240.1.1".parse().unwrap(), 60)));
     e.process(&response, false, 2, &mut sink);
@@ -523,10 +564,94 @@ fn discovery(reply: bool) -> [u8; 74] {
     }
     d
 }
+
+#[test]
+fn failed_voice_send_is_local_and_never_retires_a_newer_socket() {
+    use std::time::{Duration, Instant};
+    struct RejectOriginal;
+    impl PacketIo for RejectOriginal {
+        fn binding(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn send(&mut self, _: &[u8]) -> io::Result<()> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+    for v6 in [false, true] {
+        let mut e = init();
+        let request = frame(v6, true, 19337, true, &discovery(false));
+        let reply = frame(v6, false, 19337, true, &discovery(true));
+        let mut sink = Capture::default();
+        e.process(&request, true, 2, &mut RejectOriginal);
+        assert_eq!((e.stats.local_errors, e.stats.voice_stage), (1, 7));
+        e.process(&reply, false, 2, &mut sink);
+        e.tick(Instant::now() + Duration::from_secs(8));
+        assert_eq!((e.stats.voice_replies, e.stats.voice_timeouts), (0, 0));
+        e.process(&request, true, 2, &mut sink);
+        let previous = e.voice_attempt_id();
+        e.reset("B".into());
+        e.process(&request, true, 2, &mut sink);
+        e.voice_send_failed(previous);
+        e.process(&reply, false, 2, &mut sink);
+        assert_eq!((e.stats.voice_replies, e.stats.voice_stage), (1, 2));
+        e.process(&request, true, 3, &mut sink);
+        let current = e.voice_attempt_id();
+        e.voice_send_failed(current);
+        e.voice_send_failed(current);
+        e.tick(Instant::now() + Duration::from_secs(8));
+        assert_eq!((e.stats.local_errors, e.stats.voice_timeouts), (1, 0));
+        assert_eq!(e.stats.voice_stage, 7);
+        assert!(e.config.catalog.rows.is_empty());
+    }
+}
+
+#[test]
+fn stun_ice_rotates_four_ids_without_resetting_the_rtp_proof() {
+    use r2o_core::stun::binding_request;
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        let request = |id| frame(v6, true, 50006, true, &binding_request([id; 12]));
+        let reply = |id| {
+            let mut data = binding_request([id; 12]).to_vec();
+            data[0] = 1;
+            data[3] = 12;
+            data.extend_from_slice(&[0, 32, 0, 8, 0, 1, 0, 9, 1, 2, 3, 4]);
+            frame(v6, false, 50006, true, &data)
+        };
+        for id in [1, 2, 3, 4, 5, 5] {
+            e.process(&request(id), true, 1, &mut sink);
+        }
+        assert_eq!(e.stats.voice_requests, 1);
+        e.process(&reply(1), false, 1, &mut sink);
+        e.process(&reply(2), false, 3, &mut sink);
+        assert_eq!(e.stats.voice_replies, 0);
+        e.process(&reply(2), false, 1, &mut sink);
+        e.process(&reply(5), false, 1, &mut sink);
+        assert_eq!(e.stats.voice_replies, 1);
+        for seq in 0..3 {
+            for out in [false, true] {
+                let mut rtp = [0; 16];
+                rtp[0] = 128;
+                rtp[1] = 111;
+                rtp[3] = seq;
+                rtp[11] = if out { 19 } else { 13 };
+                e.process(&frame(v6, out, 50006, true, &rtp), out, 1, &mut sink);
+            }
+            e.process(&request(6 + seq), true, 1, &mut sink);
+        }
+        assert_eq!(
+            (e.stats.voice, e.stats.voice_requests, e.stats.voice_stage),
+            (1, 1, 3)
+        );
+        assert!(e.config.catalog.rows.is_empty());
+    }
+}
+
 #[test]
 fn discord_discovery_multi_port_requires_exact_reply_and_media() {
     for v6 in [true, false] {
-        for port in [50002, 51892] {
+        for port in [19294, 19344, 50002, 51892] {
             let mut e = init();
             let mut sink = Capture::default();
             let request = frame(v6, true, port, true, &discovery(false));
@@ -654,6 +779,128 @@ fn hello_named(host: &str) -> Vec<u8> {
     assert_eq!(&data[name], host.as_bytes());
     data
 }
+
+fn quic_named(host: &str) -> Vec<u8> {
+    let hello = hello_named(host);
+    quic::r2o_quic_initial_build(&hello[5..], &[0x51; 8], 1200).unwrap()
+}
+
+#[test]
+fn video_initial_fallback_is_local_scoped_and_respects_the_current_catalog() {
+    use std::time::{Duration, Instant};
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        for host in [
+            "googlevideo.com",
+            "rr2---sn-test.GoogleVideo.com.",
+            "v.c.youtube.com",
+        ] {
+            let packet = frame(v6, true, 443, true, &quic_named(host));
+            e.process(&packet, true, 1, &mut sink);
+            assert!(sink.0.is_empty());
+            assert!(e.latest().is_empty());
+            assert_eq!(e.outcomes[0].stage, "quic-denied");
+            assert!(e.outcomes[0].execution.is_none());
+            assert!(!e.outcomes[0].acked);
+        }
+        e.tick(Instant::now() + Duration::from_secs(6));
+        assert_eq!(
+            (e.stats.timeouts, e.stats.protocol, e.stats.applied),
+            (0, 0, 0)
+        );
+        assert!(e.config.catalog.rows.is_empty() && e.config.catalog.experience.is_empty());
+        for host in [
+            "notgooglevideo.com",
+            "googlevideo.com.invalid",
+            "www.youtube.com",
+        ] {
+            let packet = frame(v6, true, 443, true, &quic_named(host));
+            e.process(&packet, true, 1, &mut sink);
+            assert!(!sink.0.is_empty());
+            assert_eq!(e.latest()[0].host, host);
+            sink.0.clear();
+        }
+        let host = "rr1---sn-test.googlevideo.com";
+        let packet = frame(v6, true, 443, true, &quic_named(host));
+        let prior = e.latest().pop().unwrap();
+        let scope = std::sync::Arc::new(vec![host.to_owned()]);
+        e.diagnostic_hosts = std::sync::Arc::downgrade(&scope);
+        let previous = e.outcomes.len();
+        e.process(&packet, true, 1, &mut sink);
+        assert_eq!(sink.0.pop().unwrap(), packet);
+        assert_eq!(e.outcomes.len(), previous);
+        assert!(e.latest().is_empty());
+        drop(scope);
+        let mut binding = Binding {
+            target: Target {
+                host: host.into(),
+                network: "A".into(),
+                interface: 1,
+                endpoint: prior.endpoint,
+                transport: 17,
+                shape: r2o_core::control::SHAPE_QUIC,
+                profile: 0,
+                backend: prior.execution.unwrap().backend,
+                prefix: false,
+            },
+            recipe: Recipe::Direct,
+            evidence: Evidence::Protocol,
+            report: Default::default(),
+            at: now(),
+            ms: 7,
+        };
+        e.config.catalog.rows.push(binding.clone());
+        e.process(&packet, true, 1, &mut sink);
+        assert_eq!(sink.0.pop().unwrap(), packet);
+        assert!(e.latest()[0].warm);
+        e.reset("A".into());
+        e.process(&packet, true, 2, &mut sink);
+        assert!(sink.0.is_empty());
+        binding.report.recheck_since = Some(now());
+        e.config.catalog.rows[0] = binding;
+        e.process(&packet, true, 1, &mut sink);
+        assert!(sink.0.is_empty());
+    }
+}
+
+#[test]
+fn excluded_names_skip_http_tls_and_quic_without_excluding_a_shared_peer() {
+    for v6 in [false, true] {
+        let mut e = init();
+        let mut sink = Capture::default();
+        e.config.exclusions = Exclusions::parse("googlevideo.com\n192.0.2.7".into()).unwrap();
+        let host = "rr1---sn-test.GoogleVideo.com";
+        for (port, udp, data) in [
+            (443, false, hello_named("192.0.2.7")),
+            (443, true, quic_named(host)),
+            (443, false, hello_named(host)),
+            (
+                80,
+                false,
+                format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
+            ),
+        ] {
+            let request = frame(v6, true, port, udp, &data);
+            e.process(&request, true, 1, &mut sink);
+            assert_eq!(sink.0.pop().unwrap(), request);
+            assert!(sink.0.is_empty() && e.latest().is_empty() && e.outcomes.is_empty());
+        }
+        let other = frame(v6, true, 443, false, &hello_named("other.example.org"));
+        e.process(&other, true, 1, &mut sink);
+        assert_eq!(e.latest()[0].host, "other.example.org");
+        let excluded = frame(v6, true, 443, false, &hello_named(host));
+        e.process(&excluded, true, 1, &mut sink);
+        let reply = frame(v6, false, 443, false, &server());
+        e.process(&reply, false, 1, &mut sink);
+        assert!(e.latest().is_empty() && e.config.catalog.rows.is_empty());
+        e.process(&other, true, 1, &mut sink);
+        e.process(&reply, false, 1, &mut sink);
+        assert_eq!(e.config.catalog.rows[0].target.host, "other.example.org");
+        assert_eq!(e.config.catalog.rows.len(), 1);
+    }
+}
+
 #[test]
 fn upstream_rtc_signaling_matches_port_and_sni_and_rejects_alert() {
     for port in [
@@ -855,6 +1102,38 @@ fn tls_frame(v6: bool, out: bool, port: u16, data: &[u8]) -> Vec<u8> {
     p
 }
 const FATAL: &[u8] = &[21, 3, 3, 0, 2, 2, 40];
+
+#[test]
+fn incomplete_tls_is_not_silence_or_a_reason_to_replace_a_working_binding() {
+    use std::time::{Duration, Instant};
+    for v6 in [false, true] {
+        for fin in [false, true] {
+            let mut e = init();
+            let mut sink = Capture::default();
+            let send = tls_frame(v6, true, 32100, HELLO);
+            e.process(&send, true, 2, &mut sink);
+            e.process(&tls_frame(v6, false, 32100, &server()), false, 2, &mut sink);
+            let row = e.config.catalog.rows[0].clone();
+            e.process(&send, true, 2, &mut sink);
+            let mut truncated = tls_frame(v6, false, 32100, &server()[..20]);
+            if fin {
+                truncated[if v6 { 53 } else { 33 }] |= 1;
+            }
+            e.process(&truncated, false, 2, &mut sink);
+            e.tick(Instant::now() + Duration::from_secs(8));
+            assert_eq!(e.outcomes[0].stage, "incomplete");
+            assert_eq!(
+                (e.stats.timeouts, e.stats.protocol, e.stats.application),
+                (0, 1, 0)
+            );
+            assert!(e.check_status(Instant::now()).is_empty());
+            assert_eq!(e.config.catalog.exact(&row.target, now()), Some(row.recipe));
+            e.process(&send, true, 2, &mut sink);
+            assert_eq!(e.latest()[0].attempt, 1);
+            assert!(e.latest()[0].warm);
+        }
+    }
+}
 
 #[test]
 fn tls_strongest_signal_counts_once_for_each_execution() {

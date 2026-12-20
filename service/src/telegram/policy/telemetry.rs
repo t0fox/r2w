@@ -1,4 +1,4 @@
-//! Из r2o-telegram/src/stats.rs (8c91218, AGPL-3.0-only).
+//! Из r2o-telegram/src/stats.rs (af00613, AGPL-3.0-only).
 //! Таймер клиента включает подбор маршрута, а задержка маршрута начинается
 //! с первой отправки. Проверки панели не создают клиентский сеанс.
 use super::{Activity, Edge, Transport};
@@ -18,6 +18,7 @@ pub(super) struct Counters {
     pub(super) current: TelegramActivity,
     runtime: TelegramRuntime,
     sessions: BTreeMap<u64, TelegramSession>,
+    recent: VecDeque<TelegramSession>,
     samples: VecDeque<u64>,
     by_route: BTreeMap<String, VecDeque<u64>>,
 }
@@ -64,19 +65,48 @@ impl Connection {
             .get_mut(&self.id)
         {
             session.transport = path.label().into();
+            if session.attempts.len() < engine::TG_ATTEMPT_LIMIT {
+                session.attempts.push(session.transport.clone());
+            }
         }
+    }
+
+    pub(super) fn end(&self, reason: &str) {
+        self.activity.edit_session(self.id, |s| {
+            if s.end.is_empty() {
+                s.end = reason.to_owned();
+            }
+        });
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         let mut counters = self.activity.stats.lock().unwrap();
-        counters.sessions.remove(&self.id);
+        if let Some(mut s) = counters.sessions.remove(&self.id) {
+            s.duration_ms = self.started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            if s.end.is_empty() {
+                s.end = "cancelled".into();
+            }
+            // Имена Worker и адреса нужны лишь для живого подключения.
+            s.upstream_host = String::new();
+            s.edge_ip = None;
+            if counters.recent.len() == engine::TG_HISTORY_LIMIT {
+                counters.recent.pop_back();
+            }
+            counters.recent.push_front(s);
+        }
         counters.runtime.active_connections -= 1;
     }
 }
 
 impl Activity {
+    pub(super) fn edit_session(&self, id: u64, f: impl FnOnce(&mut TelegramSession)) {
+        if let Some(session) = self.stats.lock().unwrap().sessions.get_mut(&id) {
+            f(session);
+        }
+    }
+
     pub(crate) fn snapshot(&self, detailed: bool) -> TelegramActivity {
         let counters = self.stats.lock().unwrap();
         let mut snapshot = counters.current.clone();
@@ -84,6 +114,7 @@ impl Activity {
         if detailed {
             let mut runtime = counters.runtime.clone();
             runtime.active_sessions = counters.sessions.values().cloned().collect();
+            runtime.recent_sessions = counters.recent.iter().cloned().collect();
             snapshot.runtime = Some(runtime);
         }
         snapshot

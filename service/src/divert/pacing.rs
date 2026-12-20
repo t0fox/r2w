@@ -14,6 +14,7 @@ struct Pending {
     due: Instant,
     address: Address,
     bytes: Box<[u8]>,
+    attempt: u64,
 }
 
 pub(super) struct Queue {
@@ -43,7 +44,7 @@ impl Queue {
                 }
             }
             if tx.send(&packet.bytes).is_err() {
-                engine.lock().unwrap().stats.local_errors += 1;
+                engine.lock().unwrap().voice_send_failed(packet.attempt);
             }
             scratch = tx.scratch;
         })
@@ -64,13 +65,20 @@ impl Queue {
         })
     }
 
-    pub(super) fn schedule(&self, at: Instant, address: Address, bytes: &[u8]) -> bool {
+    pub(super) fn schedule(
+        &self,
+        at: Instant,
+        address: Address,
+        bytes: &[u8],
+        attempt: u64,
+    ) -> bool {
         self.sender.as_ref().is_some_and(|sender| {
             sender
                 .try_send(Pending {
                     due: at + INTERVAL,
                     address,
                     bytes: bytes.into(),
+                    attempt,
                 })
                 .is_ok()
         })
@@ -94,8 +102,13 @@ mod tests {
         let (sent, received) = mpsc::channel();
         let start = Instant::now();
         let queue = Queue::spawn(move |packet| {
-            sent.send((packet.due, packet.address.interface, packet.bytes))
-                .unwrap();
+            sent.send((
+                packet.due,
+                packet.address.interface,
+                packet.bytes,
+                packet.attempt,
+            ))
+            .unwrap();
         })
         .unwrap();
         for n in 0..32u8 {
@@ -103,13 +116,14 @@ mod tests {
                 interface: n.into(),
                 ..Address::default()
             };
-            assert!(queue.schedule(start, address, &[n; 74]));
+            assert!(queue.schedule(start, address, &[n; 74], 500 + n as u64));
         }
         drop(queue);
         for n in 0..32u8 {
-            let (due, interface, packet) = received.recv().unwrap();
+            let (due, interface, packet, attempt) = received.recv().unwrap();
             assert_eq!(due, start + INTERVAL);
             assert_eq!(interface, u32::from(n));
+            assert_eq!(attempt, 500 + n as u64);
             assert_eq!(&packet[..], &[n; 74]);
         }
         assert!(received.recv().is_err());
@@ -128,7 +142,7 @@ mod tests {
             }
         })
         .unwrap();
-        let push = || queue.schedule(Instant::now(), Address::default(), &[1; 74]);
+        let push = || queue.schedule(Instant::now(), Address::default(), &[1; 74], 42);
         assert!(push());
         wait.recv().unwrap();
         let count = (0..=MAX_SCHEDULED_PACKETS).take_while(|_| push()).count();

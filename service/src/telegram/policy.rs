@@ -33,6 +33,8 @@ use tokio::{
 type Task<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 const FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const MEDIA_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
+const CF_EDGE_PREFERENCE_TTL: Duration = Duration::from_secs(120);
+const WSS_IDLE_EOF: Duration = Duration::from_secs(90);
 const RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,11 +46,26 @@ struct Edge {
     endpoint: SocketAddr,
 }
 
+impl Edge {
+    fn proxy_zone(&self) -> Option<&str> {
+        if self.path != Transport::Proxy {
+            return None;
+        }
+        self.name.split_once('.').map(|(_, zone)| zone)
+    }
+}
+
+#[derive(Debug)]
+struct Preferred {
+    name: String,
+    endpoint: Option<(SocketAddr, Instant)>,
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct Activity {
     stats: Mutex<Counters>,
     failed: Mutex<HashMap<Edge, Instant>>,
-    preferred: Mutex<HashMap<(Transport, u32, bool), String>>,
+    preferred: Mutex<HashMap<(Transport, u32, bool), Preferred>>,
     offsets: Mutex<HashMap<(u32, bool), usize>>,
     limited: Mutex<HashMap<String, (u8, Instant)>>,
     probes: Mutex<HashMap<SocketAddr, (u8, bool, &'static str)>>,
@@ -76,13 +93,71 @@ impl Activity {
     }
 
     fn available(&self, edge: &Edge) -> bool {
+        if edge.proxy_zone().is_some_and(|zone| self.limited(zone)) {
+            return false;
+        }
         self.failed
             .lock()
             .unwrap()
             .get(edge)
             .is_none_or(|until| *until <= Instant::now())
     }
+
+    fn rejected_upgrade(&self, edge: &Edge, result: &WsConnectResult) {
+        // Публичный API tg-ws-proxy-rs для WSS возвращает ответ upgrade
+        // строкой. Распознаём только точный формат закреплённой версии.
+        let reason = match result {
+            WsConnectResult::Redirect(_) => "перенаправление WSS",
+            WsConnectResult::TimedOut => "тайм-аут WSS",
+            WsConnectResult::ConnectTimedOut(_) => "тайм-аут TCP",
+            WsConnectResult::Failed(message) if message == "HTTP 429 from server" => {
+                if let Some(zone) = edge.proxy_zone() {
+                    self.rate_limit(zone);
+                }
+                "HTTP 429"
+            }
+            WsConnectResult::Failed(message) if message == "HTTP 503 from server" => "HTTP 503",
+            WsConnectResult::Failed(message) if message == "HTTP 404 from server" => "HTTP 404",
+            _ => "ошибка соединения WSS",
+        };
+        self.pause(edge);
+        self.dial_failure(edge.path, edge.dc, edge.media, reason);
+    }
+    fn order_addresses(
+        &self,
+        path: Transport,
+        dc: u32,
+        media: bool,
+        name: &str,
+        candidates: &mut [String],
+    ) {
+        // Успех на одном узле не разрешает добавлять его в новый ответ DNS.
+        let preferred = self.preferred.lock().unwrap();
+        if let Some(record) = preferred.get(&(path, dc, media))
+            && record.name == name
+            && let Some((peer, at)) = record.endpoint
+            && at.elapsed() < CF_EDGE_PREFERENCE_TTL
+        {
+            let key = peer.to_string();
+            if let Some(i) = candidates.iter().position(|addr| addr == &key) {
+                candidates[..=i].rotate_right(1);
+            }
+        }
+    }
+
     fn pause(&self, edge: &Edge) {
+        if let Some(record) = self
+            .preferred
+            .lock()
+            .unwrap()
+            .get_mut(&(edge.path, edge.dc, edge.media))
+            && record.name == edge.name
+            && record
+                .endpoint
+                .is_some_and(|(peer, _)| peer == edge.endpoint)
+        {
+            record.endpoint = None;
+        }
         let now = Instant::now();
         let mut failed = self.failed.lock().unwrap();
         failed.retain(|_, until| *until > now);
@@ -145,6 +220,9 @@ struct Pending {
     client: Option<Arc<Connection>>,
     first_sent: Option<Instant>,
     observer: Option<MtprotoResponseObserver>,
+    progress_only: bool,
+    awaiting_reply: bool,
+    idle_since: Option<Instant>,
     since: Option<Instant>,
     confirmed: bool,
     active: bool,
@@ -210,6 +288,17 @@ impl Session {
             self.confirm(&mut p, ttfb);
         }
     }
+    pub(super) fn socket_error(&self, error: &std::io::Error) {
+        if let Some(errno) = error.raw_os_error() {
+            self.activity
+                .edit_session(self.id, |s| s.socket_errno = Some(errno));
+        }
+    }
+    pub(super) fn end(&self, reason: &str) {
+        if let Some(client) = &self.pending.lock().unwrap().client {
+            client.end(reason);
+        }
+    }
     fn close(&self) {
         let mut p = self.pending.lock().unwrap();
         if !p.active {
@@ -232,6 +321,19 @@ impl Drop for Session {
     }
 }
 
+fn bridge_end_label(reason: BridgeEnd) -> &'static str {
+    match reason {
+        BridgeEnd::ClientClosed => "client_closed",
+        BridgeEnd::ClientReadError => "client_read_error",
+        BridgeEnd::ClientWriteError => "client_write_error",
+        BridgeEnd::UpstreamClosed => "upstream_closed",
+        BridgeEnd::UpstreamEof | BridgeEnd::UpstreamReadError => "upstream_read_error",
+        BridgeEnd::UpstreamSendError => "upstream_send_error",
+        BridgeEnd::Stalled => "stalled",
+        BridgeEnd::TaskFailed => "task_failed",
+    }
+}
+
 impl WsObserver for Session {
     fn start(&self, proto: ProtoTag, cipher: Option<AesCtr256>) {
         self.activate(Some(MtprotoResponseObserver::with_cipher(cipher, proto)));
@@ -241,17 +343,39 @@ impl WsObserver for Session {
         if !p.active || bytes == 0 {
             return;
         }
-        self.activity
-            .stats
-            .lock()
-            .unwrap()
-            .traffic(self.id, bytes, 0);
+        p.idle_since = None;
+        p.awaiting_reply = true;
         if p.since.is_none() && (!p.confirmed || self.edge.media) {
             let now = Instant::now();
             p.first_sent.get_or_insert(now);
             p.since = Some(now);
             self.request.notify_one();
         }
+    }
+    fn sent(&self, bytes: usize) {
+        let mut p = self.pending.lock().unwrap();
+        if !p.active || bytes == 0 {
+            return;
+        }
+        // upload запускает ожидание, sent подтверждает запись в сокет.
+        self.activity
+            .stats
+            .lock()
+            .unwrap()
+            .traffic(self.id, bytes, 0);
+        p.idle_since = None;
+        if p.progress_only
+            && let Some(since) = &mut p.since
+        {
+            *since = Instant::now();
+        }
+    }
+    fn socket_error(&self, error: &std::io::Error) {
+        Session::socket_error(self, error);
+    }
+    fn close_code(&self, code: u16) {
+        self.activity
+            .edit_session(self.id, |s| s.ws_close_code = Some(code));
     }
     fn download(&self, payload: &[u8]) {
         let mut p = self.pending.lock().unwrap();
@@ -263,11 +387,22 @@ impl WsObserver for Session {
             .lock()
             .unwrap()
             .traffic(self.id, 0, payload.len());
+        let now = Instant::now();
+        p.idle_since = None;
+        if let Some(since) = &mut p.since {
+            *since = now;
+        }
         let Some(observer) = &mut p.observer else {
+            if p.confirmed && !p.progress_only {
+                p.idle_since = Some(now);
+            }
             return;
         };
         let Ok(complete) = observer.observe(payload) else {
+            // Потеря границ пакета не подтверждает MTProto. Пока передаются байты,
+            // таймер следит за фактическим прогрессом в обоих направлениях.
             p.observer = None;
+            p.progress_only = true;
             return;
         };
         let partial = observer.packet_pending();
@@ -275,24 +410,41 @@ impl WsObserver for Session {
         if complete && !p.confirmed {
             self.confirm(&mut p, first.elapsed());
             self.activity.failed.lock().unwrap().remove(&self.edge);
+            if let Some(zone) = self.edge.proxy_zone() {
+                self.activity.limited.lock().unwrap().remove(zone);
+            }
             if matches!(self.edge.path, Transport::Worker | Transport::Proxy) {
                 self.activity.preferred.lock().unwrap().insert(
                     (self.edge.path, self.edge.dc, self.edge.media),
-                    self.edge.name.clone(),
+                    Preferred {
+                        name: self.edge.name.clone(),
+                        endpoint: Some((self.edge.endpoint, now)),
+                    },
                 );
             }
             if !self.edge.media {
                 p.observer = None;
             }
         }
-        if p.confirmed && (!self.edge.media || complete && !partial) {
+        if complete {
+            p.awaiting_reply = false;
+        }
+        if p.confirmed && (!self.edge.media || !p.awaiting_reply && !partial) {
             p.since = None;
-        } else if (partial || p.since.is_some()) && p.since.replace(Instant::now()).is_none() {
+            if !partial {
+                p.idle_since = Some(now);
+            }
+        } else if partial && p.since.is_none() {
+            p.since = Some(now);
             self.request.notify_one();
         }
     }
     fn client_write_resumed(&self) {
-        if let Some(last) = &mut self.pending.lock().unwrap().since {
+        let mut p = self.pending.lock().unwrap();
+        if let Some(last) = &mut p.since {
+            *last = Instant::now();
+        }
+        if let Some(last) = &mut p.idle_since {
             *last = Instant::now();
         }
     }
@@ -304,15 +456,29 @@ impl WsObserver for Session {
         if !p.active {
             return;
         }
+        let idle = reason == BridgeEnd::UpstreamEof
+            && p.idle_since
+                .is_some_and(|last| last.elapsed() >= WSS_IDLE_EOF);
+        let end = match reason {
+            _ if idle => "upstream_idle_eof",
+            BridgeEnd::Stalled if p.progress_only => "no_byte_progress",
+            BridgeEnd::Stalled if p.confirmed => "media_response",
+            BridgeEnd::Stalled => "first_response",
+            BridgeEnd::UpstreamClosed if p.since.is_some() => "incomplete_response",
+            _ => bridge_end_label(reason),
+        };
         let message = match reason {
+            _ if idle => None,
+            BridgeEnd::Stalled if p.progress_only => Some("нет передачи данных WSS"),
             BridgeEnd::Stalled if p.confirmed => Some("остановилась передача медиа"),
             BridgeEnd::Stalled => Some("нет первого ответа MTProto"),
             BridgeEnd::UpstreamClosed if p.since.is_some() => Some("WSS закрыт до полного ответа"),
-            BridgeEnd::UpstreamReadError => Some("ошибка чтения WSS"),
+            BridgeEnd::UpstreamEof | BridgeEnd::UpstreamReadError => Some("ошибка чтения WSS"),
             BridgeEnd::UpstreamSendError => Some("ошибка отправки WSS"),
             _ => None,
         };
         drop(p);
+        self.end(end);
         if let Some(msg) = message {
             self.activity
                 .failure(&self.edge, msg, reason == BridgeEnd::Stalled);
@@ -343,11 +509,23 @@ impl WsObserver for Session {
 }
 
 impl TcpObserver for Session {
+    fn socket_error(&self, error: &std::io::Error) {
+        Session::socket_error(self, error);
+    }
+    fn finished(&self, reason: BridgeEnd) {
+        self.end(bridge_end_label(reason));
+        self.close();
+    }
     fn connected(&self) {
         self.activate(None);
     }
     fn failed(&self, timed_out: bool) {
         if !self.diagnostic {
+            self.end(if timed_out {
+                "tcp_timeout"
+            } else {
+                "tcp_failed"
+            });
             self.activity.failure(
                 &self.edge,
                 if timed_out {
@@ -483,6 +661,67 @@ where
     (None, failures)
 }
 
+// Как в r2o-telegram/src/routing.rs. Запрос клиента получает только
+// выбранное соединение. Проигравшая подготовка отменяется при выходе.
+static MEDIA_HEDGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+fn media_dial_budget(remaining: Duration, parallel: bool) -> (Duration, Duration) {
+    if parallel {
+        (
+            remaining.min(cf_h2::MAX_SETUP_TIMEOUT),
+            (remaining / 4).min(Duration::from_secs(1)),
+        )
+    } else {
+        ((remaining / 2).min(cf_h2::SETUP_TIMEOUT), remaining)
+    }
+}
+
+async fn first_wss_success<D, C, T>(primary: D, backup: C, hedge_delay: Duration) -> Option<T>
+where
+    D: std::future::Future<Output = Option<T>>,
+    C: std::future::Future<Output = Option<T>>,
+{
+    tokio::pin!(primary);
+    tokio::pin!(backup);
+    let delay = tokio::time::sleep(hedge_delay);
+    tokio::pin!(delay);
+
+    let mut primary_done = false;
+    let mut backup_done = false;
+
+    tokio::select! {
+        result = &mut primary => match result {
+            Some(value) => return Some(value),
+            None => primary_done = true,
+        },
+        _ = &mut delay => {}
+    }
+
+    if primary_done {
+        return backup.await;
+    }
+
+    loop {
+        tokio::select! {
+            result = &mut primary, if !primary_done => match result {
+                Some(value) => return Some(value),
+                None => primary_done = true,
+            },
+            result = &mut backup, if !backup_done => match result {
+                Some(value) => return Some(value),
+                None => backup_done = true,
+            }
+        }
+
+        if primary_done {
+            return backup.await;
+        }
+        if backup_done {
+            return primary.await;
+        }
+    }
+}
+
 const DIRECT_WS_HEDGE_DELAY: Duration = Duration::from_millis(125);
 static DIRECT_WS_DIALS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 const CF_EDGE_HEDGE_DELAY: Duration = Duration::from_millis(125);
@@ -528,18 +767,27 @@ impl Transport {
 
 impl Policy {
     pub fn new(cfg: &Config, routes: &super::Routes) -> Self {
+        // Как в CfDomainPool R2O, свои домены идут перед публичными.
+        // Сохранённые, но выключенные имена не попадают даже в список проб.
+        let mut domains = Vec::new();
+        if routes.cf && routes.proxy.uses_own() {
+            domains.extend_from_slice(routes.proxy.hosts());
+        }
+        if routes.cf && routes.proxy.uses_public() {
+            for name in FALLBACK_ENCODED
+                .iter()
+                .filter_map(|s| tg_ws_proxy_rs::default_domains::deobfuscate(s))
+            {
+                if !domains.contains(&name) {
+                    domains.push(name);
+                }
+            }
+        }
         Self {
             activity: Arc::default(),
             media_pool: cf_h2::Pool::default(),
             direct: cfg.dc_redirects(),
-            domains: if routes.cf {
-                FALLBACK_ENCODED
-                    .iter()
-                    .filter_map(|s| tg_ws_proxy_rs::default_domains::deobfuscate(s))
-                    .collect()
-            } else {
-                vec![]
-            },
+            domains,
             routes: routes.clone(),
         }
     }
@@ -632,15 +880,7 @@ impl Policy {
             });
         }
         if client.is_some() {
-            let reason = match dial {
-                WsConnectResult::Redirect(_) => "перенаправление WSS",
-                WsConnectResult::TimedOut => "тайм-аут WSS",
-                WsConnectResult::ConnectTimedOut(_) => "тайм-аут TCP",
-                _ => "ошибка соединения WSS",
-            };
-            self.activity.pause(&edge);
-            self.activity
-                .dial_failure(edge.path, edge.dc, edge.media, reason);
+            self.activity.rejected_upgrade(&edge, &dial);
         }
         Err(matches!(dial, WsConnectResult::ConnectTimedOut(_)))
     }
@@ -676,6 +916,10 @@ impl Policy {
                     .dial_failure(path, dc, media, "DNS не вернул публичный адрес");
             }
             return Err(());
+        }
+        if client.is_some() {
+            self.activity
+                .order_addresses(path, dc, media, &name, &mut candidates);
         }
         let (winner, _) = race_ws_candidates(
             candidates,
@@ -742,7 +986,7 @@ impl Policy {
             .lock()
             .unwrap()
             .get(&(Transport::Proxy, dc, media))
-            .cloned();
+            .map(|record| record.name.clone());
         let sticky = preferred
             .as_deref()
             .and_then(|host| host.split_once('.'))
@@ -771,10 +1015,11 @@ impl Policy {
         };
         let mut preferred = self.activity.preferred.lock().unwrap();
         let key = (Transport::Proxy, dc, media);
-        if preferred
-            .get(&key)
-            .is_some_and(|host| host.split_once('.').is_some_and(|(_, zone)| zone != first))
-        {
+        if preferred.get(&key).is_some_and(|host| {
+            host.name
+                .split_once('.')
+                .is_some_and(|(_, zone)| zone != first)
+        }) {
             return;
         }
         preferred.remove(&key);
@@ -867,7 +1112,7 @@ impl Policy {
                 .lock()
                 .unwrap()
                 .get(&(path, dc, media))
-            && let Some(i) = hosts.iter().position(|name| name == host)
+            && let Some(i) = hosts.iter().position(|name| name == &host.name)
         {
             hosts[..=i].rotate_right(1);
         }
@@ -881,14 +1126,19 @@ impl Policy {
         winner.map(|(_, route)| route)
     }
 
-    async fn cf_media(&self, dc: u32, client: Option<&Arc<Connection>>) -> Option<RouterUpstream> {
+    async fn cf_media(
+        &self,
+        dc: u32,
+        client: Option<&Arc<Connection>>,
+        deadline: Instant,
+    ) -> Option<RouterUpstream> {
         let preferred = self
             .activity
             .preferred
             .lock()
             .unwrap()
             .get(&(Transport::Proxy, dc, true))
-            .cloned();
+            .map(|record| record.name.clone());
         let sticky = preferred
             .as_deref()
             .and_then(|host| host.split_once('.'))
@@ -910,7 +1160,7 @@ impl Policy {
         } else {
             cf_h2::LiveRoute::admit(&self.media_pool, dc)?
         };
-        match cf_h2::connect(&self.media_pool, dc, zone).await {
+        match cf_h2::connect(&self.media_pool, dc, zone, deadline).await {
             Ok(Some((upstream, _))) => {
                 let edge = Edge {
                     path: Transport::MediaH2,
@@ -944,6 +1194,39 @@ impl Policy {
         }
     }
 
+    async fn prepare_media(
+        &self,
+        req: &RouteRequest,
+        client: Option<&Arc<Connection>>,
+        deadline: Instant,
+    ) -> Option<(Transport, RouterUpstream)> {
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
+        let permit = MEDIA_HEDGES.try_acquire().ok();
+        let (budget, delay) = media_dial_budget(remaining, permit.is_some());
+        let media_deadline = now + budget;
+        let h2 = async move {
+            let _permit = permit;
+            tokio::time::timeout_at(
+                media_deadline,
+                self.cf_media(req.dc, client, media_deadline),
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|route| (Transport::MediaH2, route))
+        };
+        let wss = async {
+            if let Some(connection) = client {
+                connection.connecting(Transport::Proxy);
+            }
+            self.websocket(Transport::Proxy, req, client)
+                .await
+                .map(|route| (Transport::Proxy, route))
+        };
+        first_wss_success(h2, wss, delay).await
+    }
+
     async fn route(&self, req: &RouteRequest, diagnostic: bool) -> Option<RouterUpstream> {
         // Все попытки выбора маршрута относятся к одному подключению клиента.
         let guard = (!diagnostic).then(|| Connection::begin(&self.activity, req.dc, req.media));
@@ -951,7 +1234,8 @@ impl Policy {
         // Как в cf_tiers R2O, Worker получает до половины общего времени.
         let budget = Duration::from_secs(if self.routes.cf { 10 } else { 5 });
         let deadline = Instant::now() + budget;
-        for path in self.order(req.dc, req.media) {
+        let mut paths = self.order(req.dc, req.media).peekable();
+        while let Some(path) = paths.next() {
             if let Some(connection) = client {
                 connection.connecting(path);
             }
@@ -963,7 +1247,10 @@ impl Policy {
                     name: String::new(),
                     endpoint: req.destination,
                 };
-                if !diagnostic && !self.activity.available(&edge) {
+                if let Some(connection) = client
+                    && !self.activity.available(&edge)
+                {
+                    connection.end("tcp_cooldown");
                     return None;
                 }
                 if diagnostic {
@@ -973,29 +1260,30 @@ impl Policy {
                     observer: Arc::new(Session::for_client(self.activity.clone(), edge, client)),
                 });
             }
-            let now = Instant::now();
-            let end = if path == Transport::MediaH2 {
-                now + deadline.saturating_duration_since(now) / 2
-            } else if path == Transport::Worker && !self.domains.is_empty() {
+            let end = if path == Transport::Worker && !self.domains.is_empty() {
                 deadline - budget / 2
             } else {
                 deadline
             };
+            let media = path == Transport::MediaH2 && paths.next_if_eq(&Transport::Proxy).is_some();
             let connect = async {
-                if path == Transport::MediaH2 {
-                    self.cf_media(req.dc, client).await
+                if media {
+                    self.prepare_media(req, client, end).await
                 } else {
-                    self.websocket(path, req, client).await
+                    self.websocket(path, req, client)
+                        .await
+                        .map(|route| (path, route))
                 }
             };
             match tokio::time::timeout_at(end, connect).await {
-                Ok(Some(route)) => {
+                Ok(Some((selected, route))) => {
                     if diagnostic {
-                        self.activity.selected(req.peer, path);
+                        self.activity.selected(req.peer, selected);
                     }
                     return Some(route);
                 }
                 Err(_) if !diagnostic => {
+                    let path = if media { Transport::Proxy } else { path };
                     if path == Transport::Proxy
                         && let Some(first) = self.proxy_order(req.dc, req.media).first()
                     {
@@ -1007,7 +1295,8 @@ impl Policy {
                 _ => (),
             }
         }
-        if !diagnostic {
+        if let Some(connection) = client {
+            connection.end("no_route");
             let stats = &mut self.activity.stats.lock().unwrap().current;
             stats.failures += 1;
             stats.last_error = format!("DC{} · нет доступного маршрута · TCP отключён", req.dc);
@@ -1042,6 +1331,10 @@ impl tg_ws_proxy_rs::router::MediaBridge for RouterMedia {
                     &session,
                 )
                 .await;
+            session.end(match &result {
+                Ok(()) => "client_closed",
+                Err(error) => error.timeout.unwrap_or(error.stage),
+            });
             if let Err(error) = result
                 && error.is_upstream_failure()
                 && !session.diagnostic
@@ -1050,8 +1343,7 @@ impl tg_ws_proxy_rs::router::MediaBridge for RouterMedia {
                 if error.http_status == Some(429) {
                     session.activity.rate_limit(&zone);
                 }
-                let stalled =
-                    error.reason.starts_with("тайм-аут") || error.reason.starts_with("нет первого");
+                let stalled = error.timeout.is_some();
                 session
                     .activity
                     .failure(&session.edge, &error.reason, stalled);
@@ -1093,17 +1385,25 @@ impl RouterPolicy for Policy {
     }
 }
 
-// Из r2o-telegram/src/ws_client.rs на ревизии 15bcf86.
+// Из r2o-telegram/src/ws_client.rs на ревизии af00613.
+/// Имена CF-прокси возвращаются в порядке попытки для каждой зоны.
+///
+/// В зоне может не быть отдельной записи для медиа. Сначала используем
+/// базовое имя того же DC, сохраняя `kws{N}-1` в резерве для медиа.
+/// Нестандартные номера DC из официальной карты не переназначаются.
 pub fn cf_ws_domains(dc: u32, cf_domains: &[String], is_media: bool) -> Vec<String> {
     let mut hosts = Vec::with_capacity(cf_domains.len() * if is_media { 2 } else { 1 });
     for cf_domain in cf_domains {
+        hosts.push(format!("kws{dc}.{cf_domain}"));
         if is_media {
             hosts.push(format!("kws{dc}-1.{cf_domain}"));
         }
-        hosts.push(format!("kws{dc}.{cf_domain}"));
     }
     hosts
 }
+
+#[cfg(test)]
+mod feedback_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1113,9 +1413,62 @@ mod tests {
         let routes = super::super::Routes {
             cf,
             workers: engine::Workers::parse(workers).unwrap(),
+            proxy: engine::ProxyDomains::default(),
             no_tcp,
         };
         Policy::new(&Config::embedded_defaults().with_defaults(), &routes)
+    }
+
+    #[test]
+    fn proxy_modes_control_the_live_and_diagnostic_pools_independently_of_workers() {
+        let public = test_policy(true, "", false).domains;
+        let build = |cf: bool, mode: &str, names: &str| {
+            let config = engine::Config {
+                telegram_cf: cf,
+                telegram_proxy: engine::ProxyDomains::parse(mode, names).unwrap(),
+                telegram_workers: engine::Workers::parse("worker.example").unwrap(),
+                telegram_no_tcp: true,
+                ..Default::default()
+            };
+            Policy::new(
+                &Config::embedded_defaults().with_defaults(),
+                &(&config).into(),
+            )
+        };
+        let own = build(true, "own", "Private.Example,private.example.");
+        assert_eq!(own.domains, ["private.example"]);
+        assert_eq!(
+            own.names(3, true),
+            [
+                "worker.example",
+                "private.example",
+                "kws3.private.example",
+                "kws3-1.private.example"
+            ]
+        );
+        let mixed = build(true, "mixed", &format!("private.example,{}", public[0]));
+        assert_eq!(mixed.domains[0], "private.example");
+        assert_eq!(mixed.domains[1..], public);
+        let only_public = build(true, "public", "private.example");
+        assert_eq!(only_public.domains, public);
+        assert_eq!(only_public.routes.proxy.hosts(), ["private.example"]);
+        assert!(
+            !only_public
+                .names(3, true)
+                .iter()
+                .any(|name| name.ends_with("private.example"))
+        );
+        let empty = build(true, "own", "");
+        assert_eq!(
+            empty.order(3, true).collect::<Vec<_>>(),
+            [Transport::Worker]
+        );
+        let disabled = build(false, "mixed", "private.example");
+        assert!(disabled.domains.is_empty());
+        assert_eq!(
+            disabled.order(3, true).collect::<Vec<_>>(),
+            [Transport::Direct]
+        );
     }
 
     #[test]
@@ -1152,7 +1505,7 @@ mod tests {
                 assert_eq!(&names[..2], ["w.example.org", "backup.example.org"]);
                 assert!(
                     names[2 + usize::from(h2) * full.domains.len()]
-                        .starts_with(&format!("kws{dc}{}.", if media { "-1" } else { "" }))
+                        .starts_with(&format!("kws{dc}."))
                 );
                 assert!(!names.iter().any(|name| name.ends_with("web.telegram.org")));
                 assert_eq!(legacy.names(dc, media), ws_client::ws_domains(dc, media));
@@ -1238,11 +1591,13 @@ mod tests {
         assert_eq!(p.proxy_order(3, true)[0], original[3]);
         assert_eq!(p.proxy_order(3, false), original);
         assert_eq!(p.proxy_order(2, true), original);
-        p.activity
-            .preferred
-            .lock()
-            .unwrap()
-            .insert((Transport::Proxy, 3, true), format!("kws3.{}", original[1]));
+        p.activity.preferred.lock().unwrap().insert(
+            (Transport::Proxy, 3, true),
+            Preferred {
+                name: format!("kws3.{}", original[1]),
+                endpoint: None,
+            },
+        );
         p.advance_proxy(3, true, &original[3], 2);
         assert_eq!(p.proxy_order(3, true)[0], original[1]);
         p.activity.rate_limit(&original[1]);
@@ -1297,7 +1652,7 @@ mod tests {
         );
     }
 
-    fn edge() -> Edge {
+    pub(super) fn edge() -> Edge {
         Edge {
             path: Transport::Proxy,
             dc: 4,
@@ -1335,7 +1690,7 @@ mod tests {
         }
         assert_eq!(
             cf_ws_domains(4, &["example.org".into()], true),
-            ["kws4-1.example.org", "kws4.example.org"]
+            ["kws4.example.org", "kws4-1.example.org"]
         );
     }
 
@@ -1358,6 +1713,7 @@ mod tests {
         session.start(ProtoTag::Intermediate, None);
         tokio::time::advance(Duration::from_millis(7)).await;
         WsObserver::upload(&session, 40);
+        session.sent(40);
         tokio::time::advance(Duration::from_millis(11)).await;
         WsObserver::download(&session, &[0, 0, 0, 128]);
         let mut frame = vec![40, 0, 0, 0];
@@ -1369,6 +1725,7 @@ mod tests {
         tokio::time::advance(Duration::from_micros(4500)).await;
         WsObserver::download(&session, &frame[43..]);
         WsObserver::upload(&session, 40);
+        session.sent(40);
         WsObserver::download(&session, &frame);
         let snapshot = activity.snapshot(true).runtime.unwrap();
         assert_eq!(
@@ -1393,7 +1750,7 @@ mod tests {
         assert!(s.connected && s.is_media);
         assert_eq!(s.wire, "wss/443");
         assert!(activity.snapshot(false).runtime.is_none());
-        session.finished(BridgeEnd::ClientClosed);
+        WsObserver::finished(&session, BridgeEnd::ClientClosed);
         let done = activity.snapshot(true).runtime.unwrap();
         assert_eq!((done.active_connections, done.mtproto_success), (0, 1));
         assert!(done.active_sessions.is_empty());
@@ -1440,8 +1797,8 @@ mod tests {
         let ws = Session::new(activity.clone(), edge(), false);
         ws.start(ProtoTag::Intermediate, None);
         WsObserver::upload(&ws, 40);
-        ws.finished(BridgeEnd::Stalled);
-        ws.finished(BridgeEnd::UpstreamClosed);
+        WsObserver::finished(&ws, BridgeEnd::Stalled);
+        WsObserver::finished(&ws, BridgeEnd::UpstreamClosed);
         let done = activity.snapshot(true).runtime.unwrap();
         assert_eq!(
             (
@@ -1508,6 +1865,7 @@ mod tests {
         let session = Session::new(activity.clone(), edge(), false);
         session.start(ProtoTag::Intermediate, None);
         WsObserver::upload(&session, 40);
+        session.sent(40);
         WsObserver::download(&session, &[0, 0, 0, 128]);
         let mut frame = vec![40, 0, 0, 0];
         frame.extend([1; 40]);
@@ -1515,7 +1873,7 @@ mod tests {
         assert_eq!(activity.snapshot(true).confirmed, 0);
         WsObserver::download(&session, &frame[43..]);
         assert_eq!(activity.snapshot(true).confirmed, 1);
-        session.finished(BridgeEnd::ClientClosed);
+        WsObserver::finished(&session, BridgeEnd::ClientClosed);
         drop(session);
         let stats = activity.snapshot(true);
         assert_eq!(
@@ -1526,12 +1884,45 @@ mod tests {
         test.start(ProtoTag::Intermediate, None);
         WsObserver::upload(&test, 40);
         WsObserver::download(&test, &frame);
-        test.finished(BridgeEnd::Stalled);
+        WsObserver::finished(&test, BridgeEnd::Stalled);
         let stats = activity.snapshot(true);
         assert_eq!(
             (stats.active, stats.confirmed, stats.failures, stats.sent),
             (0, 0, 0, 40)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn media_setup_keeps_time_for_wss_under_the_same_deadline() {
+        use tokio::time::{Instant, sleep, timeout};
+        let second = Duration::from_secs;
+        for (parallel, remaining, h2_time, winner, elapsed) in [
+            (true, 10, 4, "h2", 4),    // медленный H2 успевает подтвердить resPQ
+            (true, 10, 12, "wss", 5),  // WSS стартует до тайм-аута H2
+            (false, 10, 12, "wss", 7), // без свободного слота попытки последовательны
+            (true, 4, 12, "timeout", 4),
+            (false, 4, 12, "timeout", 4),
+        ] {
+            let (setup, delay) = super::media_dial_budget(second(remaining), parallel);
+            let start = Instant::now();
+            let h2 = async {
+                timeout(setup, sleep(second(h2_time)))
+                    .await
+                    .ok()
+                    .map(|_| "h2")
+            };
+            let wss = async {
+                sleep(second(4)).await;
+                Some("wss")
+            };
+            let selected = timeout(second(remaining), first_wss_success(h2, wss, delay))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or("timeout");
+            assert_eq!(selected, winner);
+            assert_eq!(start.elapsed(), second(elapsed));
+        }
     }
 
     #[tokio::test]
@@ -1570,7 +1961,7 @@ mod tests {
         timeout(Duration::from_secs(1), s.wait_for_stall())
             .await
             .unwrap();
-        s.finished(BridgeEnd::Stalled);
+        WsObserver::finished(&s, BridgeEnd::Stalled);
         assert!(!activity.available(&edge()));
         assert_eq!(activity.snapshot(true).stalls, 1);
     }

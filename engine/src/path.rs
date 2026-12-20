@@ -15,6 +15,15 @@ use std::{
 };
 
 pub const MAX_FLOWS: usize = 2048;
+
+// Имена из r2o-datapath/src/main.rs::r2o_quic_video_deny_name. На ПК
+// решение принимается только по открытому имени, а не по общему IP кэша.
+pub fn video_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host == "googlevideo.com"
+        || host.ends_with(".googlevideo.com")
+        || host.ends_with(".c.youtube.com")
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
     local: SocketAddr,
@@ -197,6 +206,7 @@ impl Engine {
                 "alert" => 4,
                 "closed" => 6,
                 "cancelled" => 7,
+                "incomplete" => 8,
                 _ => 5,
             };
         }
@@ -379,7 +389,12 @@ impl Engine {
                 self.observe(&f, at, "cancelled");
                 continue;
             }
-            if f.http.as_ref().is_some_and(|response| response.gap()) {
+            if f.http.as_ref().is_some_and(|response| response.gap())
+                || (f.http.is_none() && f.received_payload)
+            {
+                // Наблюдатель WinDivert получает выборку сегментов TLS.
+                // Неполная запись или зашифрованные данные не доказывают
+                // молчание сервера и не должны менять очередь рецептов.
                 self.observe(&f, at, "incomplete");
                 continue;
             }
@@ -553,9 +568,14 @@ impl Engine {
     }
     pub fn process(&mut self, packet: &[u8], out: bool, interface: u32, io: &mut impl PacketIo) {
         self.stats.packets += 1;
+        let previous_voice = self.voice_serial;
         let at = Instant::now();
         if self.inspect(packet, out, interface, at, io) != Some(true) && io.send(packet).is_err() {
-            self.stats.local_errors += 1
+            if self.voice_serial != previous_voice {
+                self.voice_send_failed(self.voice_serial);
+            } else {
+                self.stats.local_errors += 1;
+            }
         }
     }
     fn inspect(
@@ -719,7 +739,9 @@ impl Engine {
                     let http = &response.parser;
                     let stage = if http.is_invalid() || http.is_halted() {
                         "invalid"
-                    } else if http.is_complete() && !(200..400).contains(&http.status()) {
+                    } else if http.headers_complete() && !(200..400).contains(&http.status()) {
+                        // Кода сервера уже достаточно для отказа HTTP. Таймер
+                        // неполного тела не должен превращать 403 в молчание.
                         "http_error"
                     } else if !http.is_complete() && closed {
                         "closed"
@@ -751,6 +773,8 @@ impl Engine {
                             let f = self.flows.remove(&k)?;
                             if f.client_fin {
                                 self.observe(&f, at, "cancelled");
+                            } else if f.received_payload {
+                                self.observe(&f, at, "incomplete");
                             } else {
                                 self.observe(&f, at, "closed");
                                 self.reject(&f, at);
@@ -990,11 +1014,16 @@ impl Engine {
             }
             t
         };
-        if self
-            .diagnostic_hosts
-            .upgrade()
-            .is_some_and(|hosts| hosts.contains(&target.host))
+        if self.config.exclusions.matches(&target)
+            || self
+                .diagnostic_hosts
+                .upgrade()
+                .is_some_and(|hosts| hosts.contains(&target.host))
         {
+            // Повторное использование сокета не даёт права сопоставить
+            // ответ исключённого сайта предыдущему запросу по тому же ключу.
+            self.flows.remove(&k);
+            self.syn.remove(&k);
             return None;
         }
         if target.transport == 17 || target.endpoint.port() == 443 {
@@ -1042,6 +1071,28 @@ impl Engine {
             catalog.exact_binding(&target, timestamp)
         };
         let cached = bound.map(|row| row.recipe);
+        if fresh && cached.is_none() && target.shape == SHAPE_QUIC && video_host(&target.host) {
+            // Локальное решение до отправки Initial. Не создаём Flow, пробу,
+            // подтверждение прямого соединения или штраф за отсутствие ответа.
+            self.next_id = self.next_id.wrapping_add(1);
+            self.outcomes.push_front(Observation {
+                execution: None,
+                id: self.next_id,
+                attempt: 1,
+                acked: false,
+                at: timestamp,
+                host: target.host,
+                endpoint: peer,
+                transport: 17,
+                shape: SHAPE_QUIC,
+                recipe: Recipe::Direct,
+                warm: false,
+                ms: 0,
+                stage: "quic-denied".into(),
+            });
+            self.outcomes.truncate(80);
+            return Some(true);
+        }
         let group = if fresh && cached.is_none() {
             catalog.group_candidate(&target, timestamp)
         } else {

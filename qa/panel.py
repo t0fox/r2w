@@ -97,7 +97,7 @@ for size in ("normal", "small", "large"):
         if rec["page"]==5:
             assert rec["rows"]==7, rec
     assert len(unique)==20
-    for page in ("tg-runtime-dark", "tg-runtime-light", "exclusions-dark", "exclusions-light", "exclude-ip", "worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
+    for page in ("folded-overview-dark", "folded-overview-light", "update-preview-dark", "update-preview-light", "tg-runtime-dark", "tg-runtime-light", "exclusions-dark", "exclusions-light", "exclude-ip", "worker-invalid", "worker-settings", "plans", "box-dark", "target-dark", "boxes-dark", "box-folded", "bindings", "experience", "box-filter"):
         assert (shots / (page+".png")).stat().st_size>5000
     for a,b in (("box-dark","box-folded"),("box-dark","target-dark"),("box-dark","plans")):
         assert (shots / f"{a}.png").read_bytes() != (shots / f"{b}.png").read_bytes(), (a,b)

@@ -56,6 +56,8 @@ pub struct View {
     pub minimized: bool,
     pub waiting: bool,
     refresh_diagnostics: bool,
+    received_at_ms: u64,
+    brief: bool,
     tx: mpsc::Sender<Job>,
     snapshot: Snapshot,
     index: Index,
@@ -97,6 +99,8 @@ impl View {
             prefs,
             waiting: false,
             refresh_diagnostics: false,
+            received_at_ms: 0,
+            brief: true,
             minimized: false,
             snapshot: Snapshot::default(),
             index: Index::default(),
@@ -171,7 +175,14 @@ impl View {
     }
     fn shows_history(&self) -> bool {
         let d = self.ui.global::<D>();
-        d.get_page() == 2 && d.get_filter() == 5 && d.get_inspector().is_empty()
+        d.get_page() == 2
+            && d.get_inspector().is_empty()
+            && (d.get_filter() == 5
+                || d.get_filter() == 3
+                    && self.open.contains("experience-families")
+                    && d.get_query().trim().is_empty()
+                    && d.get_protocol() == screen::PROTOCOLS[0]
+                    && !d.get_network())
     }
     pub(super) fn query(&self) -> Command {
         let d = self.ui.global::<D>();
@@ -232,6 +243,8 @@ impl View {
             mut snapshot,
             index,
         } = reply;
+        self.received_at_ms = diagnostics::now_ms();
+        self.brief = matches!(op, Command::Overview | Command::TelegramMonitor);
         let prev = &mut self.snapshot;
         let changed = snapshot.network_epoch != prev.network_epoch
             || snapshot.network != prev.network
@@ -257,15 +270,24 @@ impl View {
         if !op.query() {
             self.pending = 0;
         }
-        let workers_saved = matches!(op, Command::TelegramWorkers(_));
+        let workers_saved = matches!(
+            op,
+            Command::TelegramWorkers(_) | Command::TelegramRoutes(..)
+        );
         self.snapshot = snapshot;
         self.ready = true;
         if full {
             self.receive_exclusions(&op);
         }
         if workers_saved {
-            self.ui.global::<D>().set_worker_edit(false);
-            self.toast("Домены CFWorker сохранены");
+            if self.snapshot.error.is_empty() {
+                self.ui.global::<D>().set_worker_edit(false);
+                self.toast("Маршруты Telegram сохранены");
+            } else {
+                self.ui
+                    .global::<D>()
+                    .set_worker_error(self.snapshot.error.as_str().into());
+            }
         }
         if changed {
             self.unfreeze()
@@ -315,6 +337,7 @@ impl View {
         self.refresh_diagnostics = matches!(page, 3 | 7) && (self.waiting || self.pending > 0);
         d.set_query("".into());
         d.set_filter(0);
+        d.set_live_stage(0);
         d.set_network(false);
         d.set_protocol(screen::PROTOCOLS[0].into());
         d.set_filters(strings(screen::filters(page)));
@@ -357,7 +380,7 @@ impl View {
             2 => screen::boxes(&d, s, &self.index, &self.open),
             3..=5 => screen::services(&d, s, page),
             8 => screen::logs(&d, s),
-            _ => screen::system(&d, s, page),
+            _ => screen::system(&d, s, page, &self.open),
         };
         if rows.is_empty() {
             rows.push(screen::row(
@@ -382,8 +405,24 @@ impl View {
     pub fn frame(&mut self) {
         let d = self.ui.global::<D>();
         let t = self.clock.elapsed().as_secs_f32();
+        if d.get_motion() {
+            d.set_brand_step((t * 40. / 7.5) as i32 % 40);
+        }
         match d.get_page() {
-            0 => d.set_wave(graphics::wave(t, d.get_light())),
+            0 => {
+                let light = d.get_light();
+                if d.get_wave_light() != light || d.get_wave().size().width == 0 {
+                    d.set_wave_back(graphics::wave(false, light));
+                    d.set_wave(graphics::wave(true, light));
+                    d.set_wave_light(light);
+                }
+                // Два независимых цикла swell/drift без отдельного таймера.
+                if d.get_motion() {
+                    let phase = |period: f32| 0.5 - 0.5 * (t * std::f32::consts::PI / period).cos();
+                    d.set_swell(phase(10.));
+                    d.set_drift(phase(7.));
+                }
+            }
             3 => d.set_globe(graphics::globe(t, d.get_light())),
             _ => (),
         }
@@ -399,6 +438,9 @@ impl View {
         d.set_ram_engine(unit(p.value(1, false), false).into());
         d.set_ram_gui(unit(p.value(2, false), false).into());
         d.set_load((p.system.unwrap_or_default() / 100.) as f32);
+        d.set_cpu_engine_load((p.service.unwrap_or_default() / 100.) as f32);
+        d.set_cpu_gui_load((p.gui.unwrap_or_default() / 100.) as f32);
+        d.set_slot_count(s.capacity.min(16) as i32);
         d.set_capacity((s.stats.active as f32 / s.capacity.max(1) as f32).min(1.));
         d.set_slots(if s.capacity == 0 {
             "Нет замеров".into()
@@ -407,14 +449,22 @@ impl View {
         });
         let now = engine::now();
         if d.get_page() == 0 {
-            let ratio = if p.engine + p.panel == 0 {
-                -1
+            let total = p.engine as f64 + p.panel as f64;
+            let share = if total == 0. {
+                -1.
             } else {
-                (p.engine as f64 / (p.engine + p.panel) as f64 * 360.) as i32
+                p.engine as f64 / total
             };
-            if self.needs_graph || self.ring != Some(ratio) {
+            d.set_ram_share(share as f32);
+            let ratio = (share * 360.) as i32;
+            if !d.get_ram_folded() && (self.needs_graph || self.ring != Some(ratio)) {
                 d.set_ring(graphics::ring(ratio as f32 / 360., d.get_light()));
                 self.ring = Some(ratio)
+            }
+            if d.get_cpu_folded() {
+                // При раскрытии обработчик «cpu» сразу запросит свежий график.
+                self.needs_graph = false;
+                return;
             }
             self.plot_at = now;
             self.recent = self
@@ -605,14 +655,24 @@ impl View {
         true
     }
 
-    pub(super) fn worker_reply(&mut self, id: u64, result: io::Result<engine::Workers>) {
+    pub(super) fn worker_reply(
+        &mut self,
+        id: u64,
+        result: io::Result<(engine::Workers, engine::ProxyDomains)>,
+    ) {
         let d = self.ui.global::<D>();
         if self.worker_request != Some(id) || !d.get_worker_edit() || d.get_page() != 3 {
             return;
         }
         self.worker_request = None;
         match result {
-            Ok(workers) => {
+            Ok((workers, proxy)) => {
+                d.set_proxy_hosts(proxy.hosts().join(", ").into());
+                d.set_proxy_mode(match proxy.mode() {
+                    "own" => 1,
+                    "public" => 2,
+                    _ => 0,
+                });
                 d.set_worker_hosts(workers.hosts().join(", ").into());
                 d.set_worker_ready(true);
             }
@@ -664,7 +724,12 @@ impl View {
             self.exclusion_message("", false);
         }
         if saved {
-            if matches!(op, Command::Exclusions(engine::ExclusionEdit::Add(_))) {
+            if matches!(
+                op,
+                Command::Exclusions(
+                    engine::ExclusionEdit::Add(_) | engine::ExclusionEdit::AddDomain(_)
+                )
+            ) {
                 self.close_box();
             }
             if self.snapshot.error.is_empty() {
@@ -672,6 +737,7 @@ impl View {
                 self.toast("Исключения применены");
             } else {
                 self.exclusion_message(&self.snapshot.error, true);
+                self.toast(self.snapshot.error.clone());
             }
         }
     }
@@ -692,6 +758,7 @@ impl View {
         if !self.ready
             || self.pending != 0
             || d.get_exclusions_loading()
+            || d.get_file_pending()
             || self.snapshot.exclusions.is_none()
         {
             return;
@@ -701,6 +768,25 @@ impl View {
             "exclusions" => {
                 d.set_exclusions_open(!d.get_exclusions_open());
                 self.receive_exclusions(&Command::Status);
+                return;
+            }
+            "exclusions-import" | "exclusions-export" => {
+                exclusion_files::start(&self.ui, cmd == "exclusions-export");
+                return;
+            }
+            "exclusions-add" => {
+                let draft = engine::Exclusions::parse(d.get_exclusions_text().to_string())
+                    .and_then(|list| list.append(&d.get_rule_address(), &d.get_rule_comment()));
+                match draft {
+                    Err(e) => self.exclusion_message(&e.to_string(), true),
+                    Ok(next) => {
+                        d.set_exclusions_text(next.text().into());
+                        d.set_exclusions_dirty(true);
+                        d.set_rule_address("".into());
+                        d.set_rule_comment("".into());
+                        self.exclusion_message("Правило добавлено. Нажмите «Сохранить».", false);
+                    }
+                }
                 return;
             }
             "exclusions-reload" if d.get_exclusions_dirty() => (
@@ -724,11 +810,11 @@ impl View {
                 self.exclusion_edit = Some(engine::ExclusionEdit::Replace { previous, list });
                 (
                     "Применить исключения?".to_owned(),
-                    "R2W удалит привязки и опыт для адресов из списка. Активная обработка перезапустится. Если убрать адрес, подбор для него начнётся заново.",
+                    "R2W удалит привязки и опыт для указанных доменов, их поддоменов и адресов во всех сетях. Активная обработка перезапустится.",
                     "Применить",
                 )
             }
-            "exclude" => {
+            "exclude" | "exclude-domain" => {
                 if d.get_exclusions_dirty() {
                     self.back_to_catalog();
                     let d = self.ui.global::<D>();
@@ -739,27 +825,45 @@ impl View {
                     );
                     return;
                 }
-                let Ok(ip) = arg.parse::<std::net::IpAddr>() else {
-                    return;
-                };
-                if !self
-                    .snapshot
-                    .catalog
-                    .iter()
-                    .any(|b| b.target.endpoint.ip() == ip)
-                {
-                    self.toast("Привязка изменилась. Обновите каталог.");
-                    return;
+                if cmd == "exclude-domain" {
+                    if !engine::Exclusions::valid_domain(arg)
+                        || !self.snapshot.catalog.iter().any(|b| b.target.host == arg)
+                    {
+                        self.toast("Привязка изменилась. Обновите каталог.");
+                        return;
+                    }
+                    self.exclusion_edit = Some(engine::ExclusionEdit::AddDomain(arg.to_owned()));
+                    note_ip = format!(
+                        "Домен {arg} и его поддомены\n\nR2W удалит их привязки и опыт во всех сетях. Другие сайты на этом IP сохранят свои планы. Обработка перезапустится."
+                    );
+                    (
+                        "Не трогать этот домен?".to_owned(),
+                        note_ip.as_str(),
+                        "Не трогать",
+                    )
+                } else {
+                    let Ok(ip) = arg.parse::<std::net::IpAddr>() else {
+                        return;
+                    };
+                    if !self
+                        .snapshot
+                        .catalog
+                        .iter()
+                        .any(|b| b.target.endpoint.ip() == ip)
+                    {
+                        self.toast("Привязка изменилась. Обновите каталог.");
+                        return;
+                    }
+                    self.exclusion_edit = Some(engine::ExclusionEdit::Add(ip));
+                    note_ip = format!(
+                        "Адрес {ip}\n\nR2W пропустит соединения с этим IP на любых портах и удалит его привязки и опыт для всех доменов. Активная обработка перезапустится."
+                    );
+                    (
+                        "Не трогать этот IP?".to_owned(),
+                        note_ip.as_str(),
+                        "Не трогать",
+                    )
                 }
-                self.exclusion_edit = Some(engine::ExclusionEdit::Add(ip));
-                note_ip = format!(
-                    "Адрес {ip}\n\nR2W пропустит соединения с этим IP на любых портах и удалит его привязки и опыт для всех доменов. Активная обработка перезапустится."
-                );
-                (
-                    "Не трогать этот IP?".to_owned(),
-                    note_ip.as_str(),
-                    "Не трогать",
-                )
             }
             _ => return,
         };
@@ -794,7 +898,8 @@ impl View {
                     self.render()
                 }
             }
-            "exclusions" | "exclusions-save" | "exclusions-reload" | "exclude" => {
+            "exclusions" | "exclusions-save" | "exclusions-reload" | "exclusions-add"
+            | "exclusions-import" | "exclusions-export" | "exclude" | "exclude-domain" => {
                 self.edit_exclusions(cmd, arg)
             }
             "back" => self.back_to_catalog(),
@@ -954,6 +1059,9 @@ impl View {
                 d.set_worker_ready(false);
                 d.set_worker_error("".into());
                 d.set_worker_hosts("".into());
+                d.set_proxy_hosts("".into());
+                d.set_proxy_error("".into());
+                d.set_proxy_mode(0);
                 d.set_worker_edit(!d.get_worker_edit());
                 if d.get_worker_edit() {
                     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -971,7 +1079,17 @@ impl View {
                     && d.get_worker_ready() =>
             {
                 match engine::Workers::parse(d.get_worker_hosts().as_str()) {
-                    Ok(hosts) => self.request(Command::TelegramWorkers(hosts)),
+                    Ok(hosts) => {
+                        let mode = match d.get_proxy_mode() {
+                            1 => "own",
+                            2 => "public",
+                            _ => "mixed",
+                        };
+                        match engine::ProxyDomains::parse(mode, &d.get_proxy_hosts()) {
+                            Ok(proxy) => self.request(Command::TelegramRoutes(hosts, proxy)),
+                            Err(reason) => d.set_proxy_error(reason.into()),
+                        }
+                    }
                     Err(reason) => {
                         let input = d.get_worker_hosts();
                         let (start, end) = invalid_worker_range(input.as_str());
@@ -991,13 +1109,38 @@ impl View {
             "check" => self.request(Command::MetaCheck),
             "dc" => self.request(Command::TelegramCheck),
             "refresh" => self.request(Command::Status),
-            "upgrade" if !PORTABLE => {
-                d.set_update("Проверка обновлений…".into());
-                update_now();
-                self.render()
+            "upgrade" if !d.get_update_busy() => update_now(None),
+            "install-update"
+                if !PORTABLE && !d.get_update_busy() && !d.get_update_version().is_empty() =>
+            {
+                update_now(Some((
+                    d.get_update_version().to_string(),
+                    d.get_update_hash().to_string(),
+                )));
             }
-            "export" => {
-                let _ = self.tx.send(Job::Export);
+            "export" if self.ready => {
+                let current = self.index.current(s);
+                let refresh = !current
+                    || self.brief
+                    || diagnostics::now_ms().abs_diff(self.received_at_ms) > 2_000
+                    || s.enabled && s.telegram && s.telegram_activity.runtime.is_none();
+                let result = start_export(
+                    &self.tx,
+                    || {
+                        diagnostics::Report::capture(
+                            s,
+                            self.received_at_ms,
+                            current,
+                            &self.resources.recent,
+                            self.prefs.collect.then_some(&self.resources.history),
+                        )
+                    },
+                    refresh,
+                );
+                match result {
+                    Ok(message) => self.toast(message),
+                    Err(e) => self.toast(e.to_string()),
+                }
             }
             "palette" if d.get_dialog().is_empty() => {
                 self.dismiss();
@@ -1022,6 +1165,7 @@ impl View {
             }
             "proxy" => self.copy("tg://socks?server=127.0.0.1&port=11443"),
             "source" => self.copy(screen::SOURCE),
+            "release-list" => self.copy(format!("{}/releases", screen::SOURCE)),
             "licenses" => self.copy(
                 [
                     include_str!("../../THIRD_PARTY_NOTICES.md"),

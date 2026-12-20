@@ -290,6 +290,10 @@ impl Service {
                     Command::TelegramWorkers(ref workers) => {
                         e.config.telegram_workers.clone_from(workers)
                     }
+                    Command::TelegramRoutes(ref workers, ref proxy) => {
+                        e.config.telegram_workers.clone_from(workers);
+                        e.config.telegram_proxy.clone_from(proxy);
+                    }
                     Command::TelegramNoTcp(disabled) => e.config.telegram_no_tcp = disabled,
                     Command::TelegramOn | Command::TelegramOff => {
                         e.config.telegram = cmd == Command::TelegramOn
@@ -383,6 +387,7 @@ impl Service {
             telegram: e.config.telegram,
             telegram_cf: e.config.telegram_cf,
             telegram_workers: e.config.telegram_workers.clone(),
+            telegram_proxy: e.config.telegram_proxy.clone(),
             telegram_no_tcp: e.config.telegram_no_tcp,
             telegram_activity: self
                 .tg
@@ -416,8 +421,11 @@ fn run(
     };
     let disk = Disk(std::env::current_exe()?.with_file_name("state.json"));
     let mut engine = Engine::default();
-    let (config, folded) = disk.load_with_migration()?;
+    let (config, folded, cleaned) = disk.load_for_service()?;
     engine.config = config;
+    if cleaned && owner.is_none() {
+        engine.dirty = true;
+    }
     if folded != 0 && owner.is_none() {
         engine.dirty = true;
         engine.record(format!("Объединено повторяющихся планов · {folded}"));

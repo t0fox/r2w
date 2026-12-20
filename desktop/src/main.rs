@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod catalog;
+mod diagnostics;
+mod exclusion_files;
 #[cfg(feature = "portable")]
 mod portable;
 const PORTABLE: bool = cfg!(feature = "portable");
@@ -110,101 +112,53 @@ fn local_data() -> io::Result<PathBuf> {
             .ok_or_else(|| io::Error::other("Не найден LOCALAPPDATA"))
     }
 }
-fn redact(s: &mut Snapshot) {
-    for row in &mut s.catalog {
-        row.target.host.clear();
-        row.target.network.clear();
-        row.target.interface = 0;
-        row.target
-            .endpoint
-            .set_ip(if row.target.endpoint.is_ipv4() {
-                std::net::Ipv4Addr::UNSPECIFIED.into()
-            } else {
-                std::net::Ipv6Addr::UNSPECIFIED.into()
-            });
+fn start_export(
+    queue: &mpsc::Sender<Job>,
+    report: impl FnOnce() -> diagnostics::Report,
+    refresh: bool,
+) -> io::Result<&'static str> {
+    static EXPORTING: AtomicBool = AtomicBool::new(false);
+    if EXPORTING.swap(true, Ordering::AcqRel) {
+        return Ok("Отчёт уже готовится");
     }
-    s.exclusions = None;
-    s.exclusion_error.clear();
-    s.network.clear();
-    s.network_epoch.clear();
-    s.activity.clear();
-    s.outcomes.clear();
-    s.experience.clear();
-    s.prior_plans.clear();
-    s.boxes.clear();
-    s.path_checks.clear();
-    s.domain_state = Default::default();
-    s.telegram_workers = Default::default();
-    s.log.clear();
-    s.error.clear();
-    s.probe.clear();
-    s.telegram_activity.last_error.clear();
-    s.telegram_activity.last_dial_error.clear();
-    if let Some(stats) = &mut s.telegram_activity.runtime {
-        stats.active_sessions.clear();
-    }
-    s.telegram_status.clear();
-}
-#[test]
-fn export_keeps_measurements_without_hosts_or_queued_targets() {
-    let mut snapshot = Snapshot::default();
-    snapshot.telegram_workers = engine::Workers::parse("hidden-worker.example.org").unwrap();
-    snapshot
-        .domain_state
-        .observations
-        .push(engine::domain_state::DomainObservation {
-            name: "hidden-group.example.org".into(),
-            ..Default::default()
+    let mut report = report();
+    let queue = queue.clone();
+    let result = thread::Builder::new()
+        .name("r2w-export".into())
+        .spawn(move || {
+            if refresh {
+                let (tx, rx) = mpsc::channel();
+                let deadline = std::time::Instant::now() + diagnostics::WAIT;
+                let _ = queue.send(Job::Export(deadline, tx));
+                report.refresh(deadline, rx);
+            }
+            let message = export(&mut report).map_or_else(
+                |e| format!("Не удалось сохранить отчёт · {e}"),
+                |path| {
+                    let status = if report.used_fallback() {
+                        "Нет свежего ответа. Сохранён последний снимок"
+                    } else {
+                        "Отчёт сохранён"
+                    };
+                    format!("{status} · {}", path.display())
+                },
+            );
+            EXPORTING.store(false, Ordering::Release);
+            let _ = slint::invoke_from_event_loop(move || with_view(|v| v.toast(message)));
         });
-    snapshot.path_checks.push(engine::CheckStatus {
-        target: engine::Target {
-            network: "hidden-network".into(),
-            interface: 17,
-            backend: 1,
-            endpoint: "192.0.2.7:443".parse().unwrap(),
-            host: "hidden-check.example.org".into(),
-            transport: 6,
-            shape: 1,
-            profile: 1,
-            prefix: false,
-        },
-        wait_ms: 10,
-        elapsed_ms: None,
-        cancelled: false,
-        promoted: false,
-    });
-    snapshot.telegram_activity.last_dial_error = "hidden-connection".into();
-    snapshot.telegram_activity.runtime = Some(engine::TelegramRuntime {
-        accepted_connections: 9,
-        client_response_latency_p50_us: 321000,
-        active_sessions: vec![engine::TelegramSession {
-            upstream_host: "hidden-server.example.org".into(),
-            edge_ip: Some("2001:db8::17".parse().unwrap()),
-            ..Default::default()
-        }],
-        ..Default::default()
-    });
-    redact(&mut snapshot);
-    let json = serde_json::to_string(&snapshot).unwrap();
-    for token in ["hidden-", "192.0.2.7", "2001:db8"] {
-        assert!(!json.contains(token));
+    if let Err(e) = result {
+        EXPORTING.store(false, Ordering::Release);
+        return Err(e);
     }
-    let decoded: Snapshot = serde_json::from_str(&json).unwrap();
-    let r = decoded.telegram_activity.runtime.unwrap();
-    assert_eq!(
-        (r.accepted_connections, r.client_response_latency_p50_us),
-        (9, 321000)
-    );
-    assert!(r.active_sessions.is_empty());
+    Ok("Готовим отчёт без имён и IP-адресов")
 }
 
-fn export() -> io::Result<PathBuf> {
+fn export(report: &mut diagnostics::Report) -> io::Result<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::{
         System::Com::CoTaskMemFree,
         UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath},
     };
-    let mut s = ipc(Command::Status)?;
     let dir = unsafe {
         let mut p = std::ptr::null_mut();
         if SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut p) < 0 {
@@ -218,33 +172,80 @@ fn export() -> io::Result<PathBuf> {
         CoTaskMemFree(p.cast());
         path
     };
-    redact(&mut s);
-    let path = dir.join(format!("r2w-desktop-{}.json", engine::now()));
-    serde_json::to_writer_pretty(std::fs::File::create_new(&path)?, &s)?;
+    let path = dir.join(format!("r2w-desktop-{}.json", diagnostics::now_ms()));
+    report.save(&path)?;
     Ok(path)
 }
-fn update_now() {
-    if PORTABLE || UPDATING.swap(true, Ordering::AcqRel) {
+#[derive(Default)]
+struct UpdateState {
+    message: String,
+    version: String,
+    hash: String,
+    notes: String,
+    checked: u64,
+    error: bool,
+}
+impl UpdateState {
+    fn show(&self, d: &D) {
+        d.set_update(self.message.as_str().into());
+        d.set_update_version(self.version.as_str().into());
+        d.set_update_hash(self.hash.as_str().into());
+        d.set_update_notes(self.notes.as_str().into());
+        d.set_update_error(self.error);
+        d.set_update_busy(UPDATING.load(Ordering::Acquire));
+        if self.checked != 0 {
+            d.set_update_checked(screen::time(self.checked).into());
+        }
+    }
+}
+
+fn update_now(selected: Option<(String, String)>) {
+    if PORTABLE && selected.is_some() || UPDATING.swap(true, Ordering::AcqRel) {
         return;
     }
-    thread::spawn(|| {
-        let message = match local_data()
+    let _ =
+        slint::invoke_from_event_loop(|| with_view(|v| v.ui.global::<D>().set_update_busy(true)));
+    thread::spawn(move || {
+        let installing = selected.is_some();
+        let result = selected
+            .map(|selection| local_data().map(|dir| (selection, dir.join("Updates"))))
+            .transpose()
             .map_err(|e| e.to_string())
-            .and_then(|p| update::run(p.join("Updates")).map_err(|e| e.to_string()))
-        {
-            Ok(true) => {
+            .and_then(|request| update::run(request).map_err(|e| e.to_string()));
+        let mut status = UpdateState {
+            checked: engine::now(),
+            ..Default::default()
+        };
+        match result {
+            Ok(_) if installing => {
                 quit();
                 return;
             }
-            Ok(false) => "Установлена последняя версия".to_owned(),
-            Err(e) => format!("Обновление недоступно · {e}"),
-        };
-        UPDATING.store(false, Ordering::Release);
+            Ok(release) => {
+                status.notes = release.notes;
+                status.message = if release.available {
+                    status.version = release.version;
+                    status.hash = release.hash;
+                    format!("Доступна версия {}", status.version)
+                } else {
+                    "Установлена актуальная версия".to_owned()
+                };
+            }
+            Err(e) => {
+                status.error = true;
+                status.message = if !installing && e.contains("404") {
+                    "Подписанный выпуск пока недоступен".into()
+                } else {
+                    format!("Не удалось обновить · {e}")
+                };
+            }
+        }
         let _ = slint::invoke_from_event_loop(move || {
+            UPDATING.store(false, Ordering::Release);
             APP.with_borrow_mut(|app| {
-                app.update = message;
+                app.update = status;
                 if let Some(v) = app.view.as_mut() {
-                    v.ui.global::<D>().set_update(app.update.as_str().into());
+                    app.update.show(&v.ui.global::<D>());
                     v.render();
                 }
             })
@@ -254,7 +255,7 @@ fn update_now() {
 enum Job {
     Query(Command),
     LoadWorkers(u64),
-    Export,
+    Export(std::time::Instant, mpsc::Sender<Snapshot>),
     Write(PathBuf, Vec<u8>),
 }
 struct Reply {
@@ -268,7 +269,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
     for job in rx {
         match job {
             Job::LoadWorkers(id) => {
-                let result = ipc(Command::Overview).map(|s| s.telegram_workers);
+                let result = ipc(Command::Overview).map(|s| (s.telegram_workers, s.telegram_proxy));
                 let _ = slint::invoke_from_event_loop(move || {
                     with_view(|v| v.worker_reply(id, result))
                 });
@@ -284,12 +285,12 @@ fn worker(rx: mpsc::Receiver<Job>) {
                 });
                 let _ = slint::invoke_from_event_loop(move || result(op, response));
             }
-            Job::Export => {
-                let message = export().map_or_else(
-                    |e| e.to_string(),
-                    |path| format!("Отчёт сохранён · {}", path.display()),
-                );
-                let _ = slint::invoke_from_event_loop(move || with_view(|v| v.toast(message)));
+            Job::Export(deadline, tx) => {
+                if std::time::Instant::now() < deadline
+                    && let Ok(s) = ipc(Command::Status)
+                {
+                    let _ = tx.send(s);
+                }
             }
             Job::Write(file, bytes) => {
                 if let Err(e) = save(&file, &bytes) {
@@ -315,7 +316,7 @@ struct App {
     view: Option<View>,
     tx: Option<mpsc::Sender<Job>>,
     busy: bool,
-    update: String,
+    update: UpdateState,
     poll: Timer,
     animate: Timer,
     last_page: i32,
@@ -481,9 +482,10 @@ fn open() {
             ui,
             app.tx.as_ref().unwrap().clone(),
             app.last_page,
-            &app.update,
+            &app.update.message,
         )
     });
+    APP.with_borrow(|app| app.update.show(&v.ui.global::<D>()));
     if let Err(e) = v.ui.show() {
         warning(&e.to_string());
         return;
@@ -618,7 +620,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             thread::sleep(Duration::from_secs(60));
             loop {
                 if setting("updates", None).unwrap_or_default() {
-                    update_now()
+                    update_now(None)
                 }
                 thread::sleep(Duration::from_secs(86400))
             }

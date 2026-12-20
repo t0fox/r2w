@@ -105,6 +105,79 @@ pub(super) fn counters(d: &D, a: &TelegramActivity) -> Vec<Metric> {
     ]
 }
 
+fn end_label(reason: &str) -> (&'static str, i32) {
+    match reason {
+        "client_closed" => ("Клиент отключился", 0),
+        "upstream_idle_eof" | "idle" => ("Завершено после простоя", 0),
+        "upstream_closed" => ("Сервер закрыл соединение", 0),
+        "cancelled" => ("Отменено", 0),
+        "client_read_error" | "client_write_error" | "client" => ("Ошибка клиента", 2),
+        "no_route" => ("Нет маршрута", 4),
+        "tcp_cooldown" => ("Пауза TCP после сбоя", 2),
+        "tcp_timeout" => ("Тайм-аут TCP", 4),
+        "tcp_failed" => ("Ошибка TCP", 4),
+        "upstream_read_error" => ("Ошибка чтения", 4),
+        "upstream_send_error" => ("Ошибка отправки", 4),
+        "no_byte_progress" => ("Нет обмена WSS", 4),
+        "incomplete_response" => ("Ответ прерван", 4),
+        "first_response" => ("Нет ответа MTProto", 4),
+        "media_response" => ("Медиа остановились", 4),
+        "response_headers" => ("Тайм-аут заголовков", 4),
+        "response_body" => ("Тайм-аут загрузки", 4),
+        "post" => ("Тайм-аут HTTP/2", 4),
+        "http" => ("Ошибка HTTP/2", 4),
+        "mtproto" => ("Ошибка MTProto", 4),
+        "memory" | "capacity" => ("Достигнут лимит", 2),
+        "task_failed" => ("Ошибка передачи", 4),
+        _ => ("Завершено", 0),
+    }
+}
+
+fn history(rows: &mut Vec<Item>, stats: &TelegramRuntime) {
+    if stats.recent_sessions.is_empty() {
+        return;
+    }
+    rows.push(head(
+        "Завершённые сеансы",
+        format!("Последние {}", stats.recent_sessions.len()),
+    ));
+    for session in &stats.recent_sessions {
+        let (reason, tone) = end_label(&session.end);
+        let kind = if session.is_media {
+            "Медиа"
+        } else {
+            "Чат"
+        };
+        let mut note = vec![format!("{} мс", session.duration_ms)];
+        if let Some(code) = session.ws_close_code {
+            note.push(format!("WS {code}"));
+        }
+        if let Some(code) = session.socket_errno {
+            note.push(format!("Сокет {code}"));
+        }
+        if let Some(ms) = session.first_response_ms {
+            note.push(format!("MTProto {ms} мс"));
+        }
+        note.push(format!(
+            "↑ {}  ↓ {}",
+            bytes(session.bytes_from_clients),
+            bytes(session.bytes_from_upstreams)
+        ));
+        if session.attempts.len() > 1 {
+            note.push(format!("Попытки {}", session.attempts.join(" → ")));
+        }
+        rows.push(row(
+            format!(
+                "#{} · DC{} · {kind} · {}",
+                session.id, session.dc, session.transport
+            ),
+            reason,
+            note.join(" · "),
+            tone,
+        ));
+    }
+}
+
 pub(super) fn details(rows: &mut Vec<Item>, a: &TelegramActivity, open: bool) {
     let Some(stats) = a.runtime.as_ref() else {
         return;
@@ -161,6 +234,11 @@ pub(super) fn details(rows: &mut Vec<Item>, a: &TelegramActivity, open: bool) {
             if s.first_response_ms.is_some() { 3 } else { 2 },
         ));
     }
+    timings(rows, stats);
+    history(rows, stats);
+}
+
+fn timings(rows: &mut Vec<Item>, stats: &TelegramRuntime) {
     if stats.client_response_latency_samples == 0 {
         rows.push(row(
             "До первого ответа MTProto",
@@ -205,6 +283,35 @@ pub(super) fn details(rows: &mut Vec<Item>, a: &TelegramActivity, open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_attempts_are_visible_without_a_latency_sample_only_when_expanded() {
+        let mut stats = TelegramRuntime::default();
+        stats.recent_sessions.push(engine::TelegramSession {
+            id: 8,
+            dc: 3,
+            is_media: true,
+            transport: "CFProxy".into(),
+            attempts: vec!["CFWorker".into(), "CFProxy".into()],
+            end: "first_response".into(),
+            ws_close_code: Some(1001),
+            socket_errno: Some(10054),
+            ..Default::default()
+        });
+        let activity = TelegramActivity {
+            runtime: Some(stats),
+            ..Default::default()
+        };
+        let mut rows = vec![];
+        details(&mut rows, &activity, false);
+        assert_eq!(rows.len(), 1);
+        details(&mut rows, &activity, true);
+        let last = rows.last().unwrap();
+        assert!(last.label.contains("DC3"));
+        assert_eq!(last.value, "Нет ответа MTProto");
+        for expected in ["1001", "10054", "CFWorker → CFProxy"] {
+            assert!(last.note.contains(expected));
+        }
+    }
     #[test]
     fn latency_rounding_and_fallback_require_unambiguous_samples() {
         let mut s = TelegramRuntime::default();

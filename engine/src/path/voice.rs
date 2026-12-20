@@ -3,6 +3,7 @@
 //! метки роутера или отдельные пробы. Для записи в каталог одного STUN недостаточно.
 use super::*;
 use r2o_core::stun;
+use std::collections::VecDeque;
 // Лимит попыток совпадает с R2O. Память выделяем по мере поступления запросов.
 const LIMIT: usize = 1024;
 const VOICE_SILENCE: Duration = Duration::from_secs(2);
@@ -12,7 +13,9 @@ const VOICE_TRIAL_TTL: Duration = Duration::from_secs(120);
 include!("rtp.rs");
 enum Request {
     Discovery([u8; 4]),
-    Binding([u8; 12]),
+    // Как в R2oVoiceSessions, учитываем до четырёх последних транзакций
+    // одного сокета. Смена ID при ICE не продлевает срок ожидания.
+    Binding(VecDeque<[u8; 12]>),
 }
 pub(super) struct Media {
     request: Request,
@@ -60,6 +63,27 @@ fn discovery_response(data: &[u8], ssrc: &[u8; 4], ipv6: bool) -> bool {
 }
 
 impl Engine {
+    /// Очередь возврата забирает ID сразу после process под той же блокировкой.
+    /// Счётчик не сбрасывается при смене сети и повторном открытии сокета.
+    pub fn voice_attempt_id(&self) -> u64 {
+        self.voice_serial
+    }
+
+    /// Удаляем только попытку, для которой WinDivert не отправил запрос.
+    /// Позднее сообщение очереди не должно отменять новый сеанс на том же порту.
+    pub fn voice_send_failed(&mut self, serial: u64) {
+        let before = self.media.len();
+        self.media
+            .retain(|_, m| m.serial != serial || m.reply.is_some());
+        if self.media.len() != before {
+            self.stats.local_errors += 1;
+            if self.voice_serial == serial {
+                self.stats.voice_stage = 7;
+                self.stats.voice_ms = None;
+            }
+        }
+    }
+
     pub(super) fn recent_media(&self, at: Instant) -> usize {
         self.media
             .values()
@@ -105,23 +129,33 @@ impl Engine {
     ) {
         if out && stun::is_discord_voice_request(data, k.peer.port()) {
             let discovery = stun::is_discord_ip_discovery_request(data);
-            let old = self.media.get(&k);
-            if old.is_none() && self.media.len() >= LIMIT {
-                return;
-            }
-            if let Some(m) = old {
+            if let Some(m) = self.media.get_mut(&k) {
                 // Быстрый повтор относится к той же попытке. Вспомогательный
                 // запрос STUN не заменяет клиентский SSRC.
-                if (!m.expired && !discovery && matches!(m.request, Request::Discovery(_)))
-                    || !m.expired
-                        && at.duration_since(m.start) < DISCOVERY_START_SILENCE
-                        && match m.request {
-                            Request::Discovery(ssrc) => discovery && data[4..8] == ssrc,
-                            Request::Binding(id) => !discovery && data[8..20] == id,
+                if !m.expired && at.duration_since(m.at) < VOICE_TRIAL_TTL {
+                    if !discovery {
+                        if let Request::Binding(ids) = &mut m.request
+                            && m.reply.is_none()
+                        {
+                            let id = data[8..20].try_into().unwrap();
+                            if !ids.contains(&id) {
+                                if ids.len() == 4 {
+                                    ids.pop_front();
+                                }
+                                ids.push_back(id);
+                            }
                         }
-                {
-                    return;
+                        return;
+                    }
+                    if let Request::Discovery(ssrc) = m.request
+                        && data[4..8] == ssrc
+                        && at.duration_since(m.start) < DISCOVERY_START_SILENCE
+                    {
+                        return;
+                    }
                 }
+            } else if self.media.len() >= LIMIT {
+                return;
             }
             let Some(target) = Target::new(
                 &self.network,
@@ -154,7 +188,12 @@ impl Engine {
             let attempt = previous.map_or(1, |m| m.attempt.saturating_add(1));
             if let Some(m) = previous {
                 self.stats.voice_retries += 1;
-                if !m.expired && old.is_some_and(|same| same.serial == m.serial) {
+                if !m.expired
+                    && self
+                        .media
+                        .get(&k)
+                        .is_some_and(|same| same.serial == m.serial)
+                {
                     self.stats.voice_timeouts += 1;
                 }
             }
@@ -172,7 +211,9 @@ impl Engine {
                 }
                 Request::Discovery(data[4..8].try_into().unwrap())
             } else {
-                Request::Binding(data[8..20].try_into().unwrap())
+                let mut ids = VecDeque::with_capacity(4);
+                ids.push_back(data[8..20].try_into().unwrap());
+                Request::Binding(ids)
             };
             if discovery && cached == Some(recipe) {
                 self.stats.cached += 1;
@@ -214,9 +255,11 @@ impl Engine {
             if out || at.duration_since(m.start) >= Duration::from_secs(5) {
                 return;
             }
-            let valid = match m.request {
-                Request::Discovery(ssrc) => discovery_response(data, &ssrc, k.peer.is_ipv6()),
-                Request::Binding(tx) => stun::verified_binding_address(data, &tx).is_some(),
+            let valid = match &m.request {
+                Request::Discovery(ssrc) => discovery_response(data, ssrc, k.peer.is_ipv6()),
+                Request::Binding(ids) => ids
+                    .iter()
+                    .any(|tx| stun::verified_binding_address(data, tx).is_some()),
             };
             if valid {
                 m.reply = Some(at.duration_since(m.start).as_millis() as u64);

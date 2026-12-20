@@ -70,7 +70,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     v.action("workers");
     v.worker_reply(
         v.worker_request.unwrap(),
-        Ok(snapshot.telegram_workers.clone()),
+        Ok((
+            snapshot.telegram_workers.clone(),
+            snapshot.telegram_proxy.clone(),
+        )),
     );
     v.ui.global::<D>()
         .set_worker_hosts("ok.example.org, ошибка, last.example.org".into());
@@ -152,6 +155,73 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 assert_eq!(d.get_counts().row_count(), 6);
             }
             let shot = v.ui.window().take_snapshot()?;
+            if page == 0 {
+                assert!(d.get_wave().size().width > 0 && d.get_wave_back().size().width > 0);
+                d.set_cpu_folded(true);
+                d.set_ram_folded(true);
+                v.action("cpu");
+                snapshot(&v, &dir, &format!("folded-overview-{mode}"))?;
+                let d = v.ui.global::<D>();
+                d.set_cpu_folded(false);
+                d.set_ram_folded(false);
+                v.action("cpu");
+            }
+            if page == 1 {
+                let mut expected = [0, data.activity.len(), 0, data.outcomes.len()];
+                for check in &data.path_checks {
+                    expected[if check.cancelled {
+                        3
+                    } else if check.elapsed_ms.is_some() {
+                        1
+                    } else {
+                        2
+                    }] += 1;
+                }
+                expected[0] = expected[1..].iter().sum();
+                for scope in [1, 2, 3, 0] {
+                    v.ui.global::<D>().set_live_stage(scope as i32);
+                    v.render();
+                    let d = v.ui.global::<D>();
+                    let actual = d
+                        .get_rows()
+                        .iter()
+                        .filter(|r| r.id.starts_with("fold:event:") || r.id.starts_with("matches:"))
+                        .count();
+                    assert_eq!(actual, expected[scope]);
+                    assert_eq!(d.get_live_tabs().row_count(), 4);
+                    assert!(
+                        d.get_live_tabs()
+                            .row_data(scope)
+                            .unwrap()
+                            .ends_with(&format!("  {actual}"))
+                    );
+                }
+            }
+            if page == 6 {
+                let d = v.ui.global::<D>();
+                let state = UpdateState {
+                    message: "Доступна тестовая версия".to_owned(),
+                    version: "0.2.0".to_owned(),
+                    notes: "Обновлены карточки каталога и история подключений.\nДобавлены исключения для доменов.".into(),
+                    hash: "0".repeat(64),
+                    ..Default::default()
+                };
+                state.show(&d);
+                assert_eq!(d.get_update_hash().len(), 64);
+                snapshot(&v, &dir, &format!("update-preview-{mode}"))?;
+                UpdateState::default().show(&d);
+                assert!(d.get_update_version().is_empty() && d.get_update_hash().is_empty());
+            }
+            if page == 7 {
+                let before = v.ui.global::<D>().get_rows().row_count();
+                v.action("fold:system:discovery");
+                let rows = v.ui.global::<D>().get_rows();
+                assert!(rows.row_count() < before);
+                assert!(rows.iter().any(|r| r.id == "fold:system:video"));
+                assert!(rows.iter().any(|r| r.id == "page:8"));
+                v.action("fold:system:discovery");
+                assert_eq!(v.ui.global::<D>().get_rows().row_count(), before);
+            }
             if page == 2 && data.exclusions.is_some() {
                 let d = v.ui.global::<D>();
                 assert!(d.get_exclusions_available());
@@ -161,6 +231,11 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                 let original = d.get_exclusions_text();
                 d.set_exclusions_text("192.0.2.7 # Рабочий адрес\n2001:db8:1::/48".into());
                 d.set_exclusions_dirty(true);
+                d.set_rule_address("vpn.example.net".into());
+                d.set_rule_comment("Работа".into());
+                v.action("exclusions-add");
+                let d = v.ui.global::<D>();
+                assert!(d.get_exclusions_text().contains("vpn.example.net # Работа"));
                 snapshot(&v, &dir, &format!("exclusions-{mode}"))?;
                 v.action("exclusions-save");
                 assert_eq!(v.ui.global::<D>().get_confirm().as_str(), "Применить");
@@ -245,7 +320,13 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                     v.action("workers");
                     let current = v.worker_request.unwrap();
                     assert_ne!(old, current);
-                    v.worker_reply(old, Ok(engine::Workers::parse("old.example.org").unwrap()));
+                    v.worker_reply(
+                        old,
+                        Ok((
+                            engine::Workers::parse("old.example.org").unwrap(),
+                            Default::default(),
+                        )),
+                    );
                     assert!(v.ui.global::<D>().get_worker_hosts().is_empty());
                     v.worker_reply(current, Err(io::ErrorKind::TimedOut.into()));
                     assert!(!v.ui.global::<D>().get_worker_ready());
@@ -254,7 +335,10 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                     assert!(!v.ui.global::<D>().get_busy());
                     v.action("workers");
                     v.action("workers");
-                    v.worker_reply(v.worker_request.unwrap(), Ok(data.telegram_workers.clone()));
+                    v.worker_reply(
+                        v.worker_request.unwrap(),
+                        Ok((data.telegram_workers.clone(), data.telegram_proxy.clone())),
+                    );
                     let d = v.ui.global::<D>();
                     assert!(d.get_worker_edit());
                     assert!(d.get_worker_ready());
@@ -273,7 +357,18 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
                     );
                     d.set_worker_error("".into());
                     d.set_worker_hosts("my-worker.example.org".into());
+                    d.set_proxy_mode(1);
+                    d.set_proxy_hosts("proxy.example.org/path".into());
+                    v.action("workers-save");
+                    let d = v.ui.global::<D>();
+                    assert!(!d.get_proxy_error().is_empty() && !d.get_busy());
+                    d.set_proxy_error("".into());
+                    d.set_proxy_hosts("proxy.example.org".into());
                     v.render();
+                    assert_eq!(
+                        v.ui.global::<D>().get_proxy_hosts().as_str(),
+                        "proxy.example.org"
+                    );
                     assert_eq!(
                         v.ui.global::<D>().get_worker_hosts().as_str(),
                         "my-worker.example.org"
@@ -372,6 +467,15 @@ fn capture(mut v: View, dir: PathBuf, data: Snapshot) -> Result<(), Box<dyn std:
             );
             snapshot(&v, &dir, "exclude-ip")?;
             v.dismiss();
+            if first.can_exclude_domain {
+                v.action(&format!("exclude-domain:{}", first.host));
+                assert!(
+                    v.ui.global::<D>()
+                        .get_dialog_note()
+                        .contains(first.host.as_str())
+                );
+                v.dismiss();
+            }
         }
         let d = v.ui.global::<D>();
         d.set_proof_key(first.id.clone());

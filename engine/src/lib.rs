@@ -47,7 +47,10 @@ pub trait Ipc {
 }
 
 mod telegram;
-pub use telegram::Workers;
+pub use r2o_core::telegram_cf::{
+    ATTEMPT_LIMIT as TG_ATTEMPT_LIMIT, HISTORY_LIMIT as TG_HISTORY_LIMIT,
+};
+pub use telegram::{ProxyDomains, Workers};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +72,7 @@ pub enum Command {
     TelegramCheck,
     TelegramCf(bool),
     TelegramWorkers(Workers),
+    TelegramRoutes(Workers, ProxyDomains),
     TelegramNoTcp(bool),
     TelegramOn,
     TelegramOff,
@@ -93,6 +97,7 @@ impl Default for Config {
             telegram: false,
             telegram_cf: true,
             telegram_workers: Workers::default(),
+            telegram_proxy: ProxyDomains::default(),
             telegram_no_tcp: false,
             meta_disabled: 0,
         }
@@ -103,13 +108,19 @@ impl Default for Config {
 pub struct Config {
     pub enabled: bool,
     pub catalog: Catalog,
-    #[serde(skip_serializing_if = "Exclusions::blank")]
+    #[serde(
+        skip_serializing_if = "Exclusions::blank",
+        serialize_with = "exclusions::store",
+        deserialize_with = "exclusions::restore"
+    )]
     pub exclusions: Exclusions,
     #[serde(default)]
     pub meta_enabled: bool,
     pub telegram: bool,
     pub telegram_cf: bool,
     pub telegram_workers: Workers,
+    #[serde(skip_serializing_if = "ProxyDomains::is_default")]
+    pub telegram_proxy: ProxyDomains,
     pub telegram_no_tcp: bool,
     #[serde(default)]
     pub meta_disabled: u8,
@@ -217,6 +228,8 @@ pub struct TelegramRuntime {
     pub last_success_route: String,
     pub last_success_latency_ms: u64,
     pub active_sessions: Vec<TelegramSession>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_sessions: Vec<TelegramSession>,
     pub sessions_by_route: std::collections::BTreeMap<String, u64>,
     pub ttfb: std::collections::BTreeMap<String, TelegramPercentiles>,
 }
@@ -235,6 +248,11 @@ pub struct TelegramSession {
     pub first_response_ms: Option<u64>,
     pub bytes_from_clients: u64,
     pub bytes_from_upstreams: u64,
+    pub attempts: Vec<String>,
+    pub end: String,
+    pub duration_ms: u64,
+    pub ws_close_code: Option<u16>,
+    pub socket_errno: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -304,6 +322,8 @@ pub struct Snapshot {
     pub telegram_cf: bool,
     #[serde(default)]
     pub telegram_workers: Workers,
+    #[serde(default, skip_serializing_if = "ProxyDomains::is_default")]
+    pub telegram_proxy: ProxyDomains,
     #[serde(default)]
     pub telegram_no_tcp: bool,
     #[serde(default)]

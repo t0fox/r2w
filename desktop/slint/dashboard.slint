@@ -6,57 +6,97 @@ export component Strip inherits Rectangle {
     in property <bool> compact;
     in property <bool> badges;
     private property <[image]> glyphs: [@image-url("assets/search.svg"), @image-url("assets/timer.svg"), @image-url("assets/queue.svg"), @image-url("assets/verified.svg"), @image-url("assets/probes.svg"), @image-url("assets/reject.svg")];
-    height: compact ? 76px : 106px;
+    private property <[color]> inks: [D.acc, D.amber, D.sky, D.acc, D.acc, D.warn];
+    private property <bool> stacked: !compact && self.width < 830px;
+    private property <int> columns: stacked ? 3 : max(1, data.length);
+    height: compact ? 76px : stacked ? 176px : 108px;
     for cell[i] in root.data: Rectangle {
-        width: root.width / max(1, root.data.length);
-        x: i * self.width;
-        height: 100%;
+        width: root.width / root.columns;
+        x: mod(i, root.columns) * self.width;
+        height: root.stacked ? 88px : root.height;
+        y: floor(i / root.columns) * self.height;
         private property <length> pad: min(22px, self.width * 0.13);
-        if i > 0: Rectangle { width: 1px; x: 0px; height: parent.height - 42px; background: D.line; }
+        if mod(i, root.columns) != 0: Rectangle { width: 1px; x: 0px; height: parent.height * 0.54; background: D.line; }
+        if i >= root.columns: Rectangle { y: 0px; height: 1px; background: D.line; }
         Rectangle {
-            background: hit.has-hover && cell.id != "" ? D.acc.transparentize(0.94) : transparent;
+            background: hit.has-hover && cell.id != "" ? D.raised : transparent;
             animate background { duration: D.fast; }
             border-radius: 12px;
         }
         if !root.compact: Glyph {
-            x: parent.pad; y: 29px; width: 19px; height: 19px;
-            ink: D.tone(cell.tone); source: root.glyphs[i];
+            x: parent.pad; y: parent.height / 2 - 25px; width: 21px; height: 21px;
+            ink: root.inks[i]; source: root.glyphs[i];
         }
         Label {
-            x: parent.pad; y: root.compact ? 6px : 55px; height: 31px;
+            x: parent.pad; y: root.compact ? 6px : parent.height / 2 + 2px; height: 31px;
             width: parent.width - self.x - 3px; text: parent.width < 120px && cell.label == "План не подошёл" ? "Отказы" : parent.width < 120px && cell.label == "Подтверждения" ? "Подтвержд." : cell.label;
-            color: D.sub; font-size: parent.width < 121px ? 11px : 13px; font-weight: 700;
+            color: D.sub; font-size: parent.width < 121px ? 11px : 13px; font-weight: root.compact ? 700 : 500;
         }
         Heading {
-            x: parent.pad + (root.compact ? 0px : 29px);
+            x: parent.pad + (root.compact ? 0px : 30px);
             width: parent.width - self.x - 5px;
-            y: root.compact ? 33px : 21px; height: 35px;
-            font-size: root.compact && parent.width < 170px ? 17px : 23px;
+            y: root.compact ? 33px : parent.height / 2 - 32px; height: 35px;
+            font-size: root.compact ? (parent.width < 170px ? 17px : 23px) : clamp(21px, parent.width * 0.16, 29px);
             text: cell.value; color: root.compact ? D.tone(cell.tone) : D.ink;
         }
+        accessible-role: button; accessible-label: cell.label + " " + cell.value;
+        accessible-action-default => { if cell.id != "" { D.action(cell.id); } }
         hit := TouchArea { enabled: cell.id != ""; mouse-cursor: pointer; clicked => { D.action(cell.id); } }
     }
 }
 
 component Hero inherits Card {
-    height: 303px;
+    height: root.head + metrics.height + 2px;
+    out property <length> head: clamp(184px, self.width * 0.207, 224px);
+    private property <length> pad: clamp(22px, self.width * 0.033, 40px);
     clip: true;
-    Rectangle { y: 195px; x: 1px; height: parent.height - 196px; width: parent.width - 2px; background: D.deep; }
-    Rectangle { y: 194px; height: 1px; background: D.line; }
-    Image { x: parent.width - self.width; y: 1px; width: parent.width * 0.49; height: 192px; source: D.wave; image-fit: fill; }
-    Glyph { x: 32px; y: 37px; source: @image-url("assets/diagnostics.svg"); }
-    Mono { x: 63px; y: 35px; height: 24px; text: "DISCOVERY"; font-size: 13px; letter-spacing: 1.7px; color: D.acc; font-weight: 600; }
-    Btn { x: parent.width - 49px; y: 15px; width: 33px; height: 33px; border-radius: 17px;
-        text: D.motion ? "Ⅱ" : "▶"; size: 12px; clicked => { D.action("motion"); } }
-    Label {
-        x: 32px; y: 67px; height: 62px; width: parent.width - 62px;
-        text: D.title; font-size: min(40px, parent.width * 0.046); font-weight: 800;
+    Rectangle {
+        x: 1px; y: 1px; height: root.head - 1px; width: parent.width - 2px; clip: true;
+        private property <length> layer-width: self.width * 0.62;
+        private property <float> alpha: !D.enabled || D.failed ? 0.24 : D.light ? 0.84 : 1;
+        // Преобразования слоёв swell и drift вокруг точки 70% × 65%.
+        Image {
+            source: D.wave-back; image-fit: fill; opacity: parent.alpha;
+            width: parent.layer-width * (1.05 + D.swell * 0.05); height: parent.height * (0.92 + D.swell * 0.16);
+            x: parent.width * 0.4 + (parent.layer-width - self.width) * 0.7 + parent.layer-width * (D.swell * 0.04 - 0.02);
+            y: (parent.height - self.height) * 0.65 + parent.height * (0.03 - D.swell * 0.05);
+        }
+        Image {
+            source: D.wave; image-fit: fill; opacity: parent.alpha;
+            width: parent.layer-width * (1.04 + D.drift * 0.10); height: parent.height * (0.94 + D.drift * 0.15);
+            x: parent.width * 0.4 + (parent.layer-width - self.width) * 0.7 + parent.layer-width * (0.01 - D.drift * 0.025);
+            y: (parent.height - self.height) * 0.65 - parent.height * D.drift * 0.02;
+        }
+    }
+    Glyph { x: root.pad; y: root.head/2 - 57px; width: 23px; height: 23px; source: @image-url("assets/diagnostics.svg"); }
+    Mono { x: root.pad + 32px; y: root.head/2 - 58px; height: 24px; text: "DISCOVERY"; font-size: 13px; letter-spacing: 1.7px; color: D.acc; font-weight: 600; }
+    Rectangle {
+        x: parent.width - 48px; y: 15px; width: 32px; height: 32px; border-radius: 16px;
+        border-width: 1px; border-color: pause.has-hover ? D.acc-line : D.line; background: D.deep;
+        accessible-role: button; accessible-label: D.motion ? "Приостановить анимацию" : "Продолжить анимацию";
+        accessible-action-default => { D.action("motion"); }
+        Path {
+            x: 10px; y: 9px; width: 12px; height: 14px; fill: pause.has-hover ? D.acc : D.sub;
+            commands: D.motion ? "M1 0h4v14H1zM8 0h4v14H8z" : "M1 0v14l12-7z";
+        }
+        pause := TouchArea { mouse-cursor: pointer; clicked => { D.action("motion"); } }
+    }
+    prefix := Heading {
+        x: root.pad; y: root.head/2 - 29px; height: 56px;
+        text: D.headline; font-size: clamp(26px, root.width * 0.041, 46px);
+    }
+    Heading {
+        x: prefix.x + prefix.width + prefix.font-size * 0.23; y: prefix.y; height: prefix.height;
+        width: root.width - self.x - 42px; text: D.emphasis; font-size: prefix.font-size;
+        color: D.failed ? D.bad : D.enabled ? D.acc : D.sub;
     }
     Label {
-        x: 32px; y: 129px; height: 34px; width: parent.width - 55px;
-        color: D.sub; text: D.subtitle; font-size: 16px; font-weight: 700;
+        x: root.pad; y: root.head/2 + 34px; height: 43px; width: min(620px, parent.width * 0.62);
+        color: D.sub; text: D.subtitle; font-size: parent.width < 710px ? 14px : 16px;
+        wrap: word-wrap; vertical-alignment: top;
     }
-    Strip { y: 195px; width: parent.width; data: D.counts; }
+    Rectangle { y: root.head; height: 1px; background: D.line; }
+    metrics := Strip { x: 1px; y: root.head + 1px; width: parent.width - 2px; data: D.counts; background: D.deep; }
 }
 
 export component Plot inherits Rectangle {
@@ -83,65 +123,188 @@ export component Plot inherits Rectangle {
         clicked => { D.cursor(self.mouse-x / self.width, root.archive); }
     }
 }
+component ResourceHeading inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> brief;
+    in property <bool> folded;
+    callback toggle;
+    height: 62px; y: 0px;
+    accessible-role: button;
+    accessible-label: (folded ? "Развернуть " : "Свернуть ") + title + " " + brief;
+    accessible-action-default => {root.toggle();}
+    Glyph { x: 20px; source: root.icon; }
+    Heading {
+        x: 51px; width: root.width - self.x - 56px - (root.folded ? value.width + 10px : 0px);
+        font-size: root.width < 410px ? 16px : 17px;
+        text: root.title; color: hit.has-hover ? D.acc : D.ink;
+    }
+    value := Label {
+        x: parent.width - 53px - self.width; visible: root.folded; text: root.brief;
+        font-weight: 700; font-size: 15px;
+    }
+    Path {
+        x: parent.width - 37px; y: 28px; width: 10px; height: 5px;
+        commands: root.folded ? "M0 0 L5 5 L10 0" : "M0 5 L5 0 L10 5";
+        stroke: hit.has-hover ? D.acc : D.sub; stroke-width: 1.6px;
+    }
+    hit := TouchArea {mouse-cursor: pointer; clicked => {root.toggle();}}
+}
+
 component CpuCard inherits Card {
-    height: 355px;
-    Glyph { x: 20px; y: 27px; source: @image-url("assets/cpu.svg"); }
-    Heading { x: 51px; y: 21px; height: 32px; width: parent.width - 171px; text: parent.width < 380px ? "CPU" : "Общая нагрузка CPU"; }
-    Rectangle {
-        x: parent.width - 134px; y: 21px; width: 114px; height: 34px; background: D.bg; border-radius: 9px;
-        for t[i] in ["1 мин","5 мин"]: Btn {
-            width: 53px; height: 28px; x: i * 55px + 3px; text: t; flat: true; size: 12px;
-            selected: D.cpu-range == i; clicked => { D.cpu-range = i; D.action("cpu"); }
+    height: D.cpu-folded ? 62px : 355px;
+    animate height {duration: D.motion ? 220ms : 0ms; easing: cubic-bezier(0.2,0.7,0.3,1);}
+    clip: true;
+    ResourceHeading {
+        icon: @image-url("assets/cpu.svg"); title: "Общая нагрузка CPU"; brief: D.cpu; folded: D.cpu-folded;
+        toggle => {D.cpu-folded = !D.cpu-folded; if !D.cpu-folded {D.action("cpu");}}
+    }
+    if self.height > 62px: Rectangle {
+        y: 62px; height: 293px;
+        current := Heading {x: 21px; y: 0px; height: 35px; font-size: 28px; text: D.cpu;}
+        Rectangle {
+            x: current.x + current.width + 15px; y: 15px; width: ranges.x - self.x - 15px;
+            height: 4px; background: D.line; border-radius: 2px;
+            Rectangle {
+                x: 0px; height: 100%; width: D.load * parent.width; background: D.acc; border-radius: 2px;
+                animate width { duration: D.fast; easing: ease-out; }
+            }
+        }
+        ranges := Rectangle {
+            x: parent.width - 134px; y: 0px; width: 114px; height: 34px; background: D.bg; border-radius: 9px;
+            for t[i] in ["1 мин","5 мин"]: Btn {
+                width: 53px; height: 28px; x: i * 55px + 3px; text: t; flat: true; size: 12px;
+                background: D.cpu-range == i ? D.hover : transparent; border-width: 0px;
+                clicked => { D.cpu-range = i; D.action("cpu"); }
+            }
+        }
+        Plot { x: 21px; width: parent.width - 42px; y: 39px; left-label: D.cpu-range == 0 ? "−60 с" : "−5 мин"; center-label: D.cpu-range == 0 ? "−30 с" : "−150 с"; }
+        for name[i] in ["Движок","Панель"]: Rectangle {
+            x: 21px + (self.width + 18px) * i; y: 172px; width: (parent.width - 60px)/2; height: 35px;
+            Label { x: 0px; y: 1px; text: name; color: cpu-link.has-hover ? D.acc : D.sub; font-size: 13px; }
+            Mono { x: parent.width - self.width; y: 1px; text: i == 0 ? D.cpu-engine : D.cpu-gui; color: D.ink; font-weight: 600; font-size: 14px; }
+            Rectangle {
+                y: parent.height - 4px; height: 3px; border-radius: 2px; background: D.line;
+                Rectangle {
+                    x: 0px; width: parent.width * (i == 0 ? D.cpu-engine-load : D.cpu-gui-load);
+                    background: i == 0 ? D.amber : D.ok; border-radius: 2px;
+                    animate width {duration: D.fast;}
+                }
+            }
+            accessible-role: button; accessible-label: "История CPU · " + name;
+            accessible-action-default => {D.graph-mode = 1; D.graph-source = i + 1; D.navigate(7);}
+            cpu-link := TouchArea {mouse-cursor: pointer; clicked => { D.graph-mode = 1; D.graph-source = i + 1; D.navigate(7); }}
+        }
+        Rectangle { y: 220px; height: 1px; x: 21px; width: parent.width - 42px; background: D.line; }
+        Label { x: 21px; y: 230px; height: 23px; font-weight: 700; text: "Слоты замеров"; }
+        Mono { x: parent.width - 21px - self.width; y: 230px; height: 23px; color: D.capacity >= 1 ? D.amber : D.sub; text: D.slots; }
+        // В Windows ёмкость достигает 2048 потоков. Каждое деление
+        // отображает долю от общего лимита, точные числа приведены выше.
+        for i in D.slot-count: Rectangle {
+            x: 21px + i * (self.width + 4px); y: 263px;
+            width: (parent.width - 38px) / max(1, D.slot-count) - 4px;
+            height: 7px; background: D.line; border-radius: 4px;
+            Rectangle {
+                width: parent.width * clamp(D.capacity * D.slot-count - i, 0, 1);
+                x: 0px; background: D.bronze; border-radius: 4px;
+                animate width {duration: D.motion ? 340ms : 0ms; easing: ease-out;}
+            }
         }
     }
-    Heading { x: 21px; y: 66px; height: 32px; font-size: 21px; text: D.cpu; }
-    Rectangle { x: 110px; y: 81px; width: parent.width - self.x - 22px; height: 5px; background: D.line; border-radius: 3px;
-        Rectangle { x: 0px; height: 100%; width: D.load * parent.width; background: D.acc; border-radius: 2px;
-            animate width { duration: D.fast; } }
-    }
-    Plot { x: 21px; width: parent.width - 42px; y: 101px; left-label: D.cpu-range == 0 ? "−60 с" : "−5 мин"; center-label: D.cpu-range == 0 ? "−30 с" : "−150 с"; }
-    for name[i] in ["Движок","Панель"]: Rectangle {
-        x: 21px + self.width * i; y: 232px; width: (parent.width - 42px)/2; height: 32px;
-        Label { x: 0px; text: name; color: D.sub; font-size: 13px; }
-        Mono { x: parent.width - self.width - 8px; text: i == 0 ? D.cpu-engine : D.cpu-gui; color: D.ink; }
-    }
-    Rectangle { y: 278px; height: 1px; x: 21px; width: parent.width - 42px; background: D.line; }
-    Label { x: 21px; y: 292px; height: 23px; font-weight: 700; text: "Слоты замеров"; }
-    Mono { x: parent.width - 21px - self.width; y: 292px; height: 23px; text: D.slots; }
-    Rectangle { x: 21px; y: 323px; width: parent.width - 42px; height: 4px; background: D.line;
-        Rectangle { width: parent.width * D.capacity; x: 0px; background: D.amber; }
-    }
 }
+
 component RamCard inherits Card {
-    height: 355px;
-    Glyph { x: 20px; y: 27px; source: @image-url("assets/memory.svg"); }
-    Heading { x: 51px; y: 21px; height: 32px; text: "Память R2W"; }
-    Glyph { x: parent.width - 42px; y: 27px; source: @image-url("assets/arrow.svg"); ink: D.dim; }
-    Rectangle {
-        width: min(176px, parent.width * 0.40); height: self.width; x: 21px;
-        Image { source: D.ring; width: 100%; height: 100%; }
-        Heading { text: D.ram; font-size: parent.width < 140px ? 16px : 21px; y: parent.height/2 - 25px; }
-        Label { y: parent.height/2 + 5px; text: "Сумма RSS"; color: D.sub; font-size: 12px; }
+    height: D.ram-folded ? 62px : 355px;
+    animate height {duration: D.motion ? 220ms : 0ms; easing: cubic-bezier(0.2,0.7,0.3,1);}
+    clip: true;
+    ResourceHeading {
+        icon: @image-url("assets/memory.svg"); title: "Память R2W"; brief: D.ram; folded: D.ram-folded;
+        toggle => {D.ram-folded = !D.ram-folded; if !D.ram-folded {D.action("graph");}}
     }
-    for name[i] in ["Движок","Панель"]: Rectangle {
-        x: parent.width * 0.49; y: 112px + i * 61px; width: parent.width - self.x - 18px; height: 53px;
-        Rectangle { x: 0px; y: 6px; width: 8px; height: 8px; border-radius: 4px; background: i == 0 ? D.acc : D.amber; }
-        Label { text: name; x: 17px; y: 0px; font-weight: 700; }
-        Mono { text: i == 0 ? D.ram-engine : D.ram-gui; x: 17px; y: 25px; }
+    if self.height > 62px: body := Rectangle {
+        y: 62px; height: 293px;
+        in-out property <int> hovered: -1;
+        Rectangle {
+            width: min(192px, parent.width * 0.40); height: self.width; x: 21px; y: (232px - self.height)/2;
+            Image { source: D.ring; width: 100%; height: 100%; }
+            Heading {
+                text: body.hovered == 0 ? D.ram-engine : body.hovered == 1 ? D.ram-gui : D.ram;
+                font-size: min(22px, parent.width * 0.116); y: parent.height/2 - 25px;
+                color: body.hovered == 0 ? D.acc : body.hovered == 1 ? D.amber : D.ink;
+            }
+            Label { y: parent.height/2 + 5px; text: body.hovered == 0 ? "Движок" : body.hovered == 1 ? "Панель" : "Сумма RSS"; color: D.sub; font-size: 12px; }
+            accessible-role: button; accessible-label: "История памяти R2W";
+            accessible-action-default => {D.graph-mode = 0; D.graph-source = 0; D.navigate(7);}
+            TouchArea {mouse-cursor: pointer; clicked => {D.graph-mode = 0; D.graph-source = 0; D.navigate(7);}}
+        }
+        for name[i] in ["Движок","Панель"]: Rectangle {
+            x: parent.width * 0.47; y: 51px + i * 68px; width: parent.width - self.x - 16px; height: 62px;
+            private property <color> ink: i == 0 ? D.acc : D.amber;
+            private property <bool> active: ram-link.has-hover;
+            private property <bool> narrow: self.width < 207px;
+            changed active => {if self.active {body.hovered = i;} else if body.hovered == i {body.hovered = -1;}}
+            background: active ? D.raised : transparent; border-radius: 8px;
+            animate background { duration: D.fast; }
+            Rectangle {
+                x: 7px; width: 28px; height: 28px; border-radius: 8px; background: parent.ink.transparentize(0.88);
+                Glyph {width: 16px; height: 16px; source: i == 0 ? @image-url("assets/datapath.svg") : @image-url("assets/panel.svg"); ink: i == 0 ? D.acc : D.amber;}
+            }
+            Label { text: name; x: 43px; y: parent.narrow ? 4px : 11px; font-weight: 700; }
+            Mono {
+                text: i == 0 ? D.ram-engine : D.ram-gui; x: parent.narrow ? 43px : parent.width - self.width - 8px;
+                y: parent.narrow ? 25px : 13px; color: D.ink; font-size: 13px;
+            }
+            Rectangle {
+                x: 43px; width: parent.width - 51px; y: parent.narrow ? 48px : 39px;
+                height: 3px; border-radius: 2px; background: D.line;
+                Rectangle {
+                    x: 0px; width: parent.width * (D.ram-share < 0 ? 0 : i == 0 ? D.ram-share : 1 - D.ram-share);
+                    background: i == 0 ? D.acc : D.amber; border-radius: 2px;
+                    animate width {duration: D.fast;}
+                }
+            }
+            accessible-role: button; accessible-label: "История памяти · " + name;
+            accessible-action-default => {D.graph-mode = 0; D.graph-source = i + 1; D.navigate(7);}
+            ram-link := TouchArea {mouse-cursor: pointer; clicked => {D.graph-mode = 0; D.graph-source = i + 1; D.navigate(7);}}
+        }
+        Rectangle { x: 21px; width: parent.width - 42px; y: 238px; height: 1px; background: D.line; }
+        Label { x: 21px; y: 252px; height: 23px; font-size: 12px; text: "Рабочие наборы процессов Windows"; color: D.dim; }
     }
-    Rectangle { x: 21px; width: parent.width - 42px; y: 300px; height: 1px; background: D.line; }
-    Label { x: 21px; y: 314px; height: 23px; font-size: 12px; text: "Рабочие наборы процессов Windows"; color: D.dim; }
-    TouchArea {mouse-cursor: pointer; clicked => { D.navigate(7); }}
 }
+
+component SectionLink inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <int> page;
+    x: 16px; y: 16px; height: 36px;
+    Glyph { x: 8px; source: root.icon; ink: D.focus; }
+    Heading {x: 40px; text: root.title; color: link.has-hover ? D.acc : D.ink;}
+    Glyph { x: parent.width - 26px; source: @image-url("assets/arrow.svg"); ink: link.has-hover ? D.acc : D.dim; }
+    accessible-role: button; accessible-label: title;
+    accessible-action-default => {D.navigate(root.page);}
+    link := TouchArea {mouse-cursor: pointer; clicked => {D.navigate(root.page);}}
+}
+
 export component Overview inherits ScrollView {
     content-width: self.visible-width;
     // Повторная отправка задачи на каждое смещение мешает Windows отрисовать кадр.
-    private property <bool> wave-visible: self.content-y > -195px;
+    private property <bool> wave-visible: self.content-y > -hero.head;
     changed wave-visible => { D.hero-visible = self.wave-visible; D.moving(); }
     VerticalLayout {
         width: root.visible-width; padding: 2px; spacing: 18px;
-        Hero {}
-        HorizontalLayout { spacing: 18px; CpuCard {horizontal-stretch: 1;} RamCard {horizontal-stretch: 1;} }
+        hero := Hero {}
+        resources := Rectangle {
+            private property <bool> stacked: root.visible-width < 830px;
+            height: self.stacked ? cpu.height + ram.height + 18px : max(cpu.height, ram.height);
+            cpu := CpuCard {
+                x: 0px; y: 0px;
+                width: resources.stacked ? resources.width : (resources.width - 18px)/2;
+            }
+            ram := RamCard {
+                x: resources.stacked ? 0px : cpu.width + 18px; y: resources.stacked ? cpu.height + 18px : 0px;
+                width: cpu.width;
+            }
+        }
         // Обе карточки сохраняют место при смене числа и длины строк.
         // Ширина зависит только от окна, прокрутка не меняет размеры заголовков.
         pair := Rectangle {
@@ -151,10 +314,9 @@ export component Overview inherits ScrollView {
                 x: 0px; y: 0px; height: 352px;
                 width: pair.stacked ? pair.width : round((pair.width - 18px) * 0.56 / 1px) * 1px;
                 clip: true;
-                Btn {
-                    x: 16px; y: 16px; width: parent.width - 32px; height: 36px;
-                    glyph: @image-url("assets/probes.svg"); text: "Живые поиски"; flat: true;
-                    clicked => { D.navigate(1); }
+                SectionLink {
+                    width: parent.width - 32px;
+                    icon: @image-url("assets/probes.svg"); title: "Живые поиски"; page: 1;
                 }
                 for row[i] in D.latest: Line {
                     x: 16px; y: 56px + i * 71px; width: parent.width - 32px; height: 67px;
@@ -166,19 +328,50 @@ export component Overview inherits ScrollView {
                 y: pair.stacked ? 370px : 0px;
                 width: pair.width - self.x; height: pair.stacked ? 216px : 352px;
                 clip: true;
-                Btn {
-                    x: 16px; y: 16px; width: parent.width - 32px; height: 36px;
-                    glyph: @image-url("assets/boxes.svg"); text: "Каталог обходов"; flat: true;
-                    clicked => { D.navigate(2); }
+                SectionLink {
+                    width: parent.width - 32px;
+                    icon: @image-url("assets/boxes.svg"); title: "Каталог обходов"; page: 2;
                 }
-                for row[i] in D.services: Line {
-                    x: 16px; y: 56px + i * (self.height + 4px); width: parent.width - 32px;
-                    height: (parent.height - 80px) / 3;
-                    data: row; compact: true; clicked => { D.action(row.id); }
+                for cell[i] in D.summary: Rectangle {
+                    x: 20px + mod(i, 2) * (self.width + 8px); y: 64px + floor(i/2) * (self.height + 8px);
+                    width: (parent.width - 48px)/2; height: (parent.height - 92px)/2;
+                    border-radius: 10px; background: cell-link.has-hover ? D.raised : D.deep;
+                    animate background {duration: D.fast;}
+                    Heading {
+                        x: 13px; y: parent.height / 2 - 30px; height: 34px;
+                        text: cell.value; color: D.tone(cell.tone); font-size: pair.stacked ? 19px : 24px;
+                    }
+                    Label {
+                        x: 13px; y: parent.height / 2 + 3px; height: 25px; width: parent.width - 20px;
+                        text: cell.label; color: D.sub; font-size: 13px;
+                    }
+                    accessible-role: button; accessible-label: cell.label + " " + cell.value;
+                    accessible-action-default => { D.action(cell.id); }
+                    cell-link := TouchArea { mouse-cursor: pointer; clicked => { D.action(cell.id); } }
                 }
             }
         }
-        Card { Strip {data: D.summary; compact: true;} height: 78px; }
+        Card {
+            height: 78px;
+            for service[i] in D.services: Rectangle {
+                width: (parent.width - 8px) / 3; x: 4px + self.width * i; height: 70px; border-radius: 10px;
+                background: show.has-hover ? D.raised : transparent;
+                animate background {duration: D.fast;}
+                if i > 0: Rectangle {width: 1px; x: 0px; height: 44px; background: D.line;}
+                Glyph {
+                    x: 16px; width: 18px; height: 18px; y: 13px;
+                    source: i == 0 ? @image-url("assets/telegram.svg") : i == 1 ? @image-url("assets/controller.svg") : @image-url("assets/datapath.svg");
+                }
+                Label {x: 42px; y: 12px; text: service.label; font-weight: 700;}
+                Label {
+                    x: 16px; y: 37px; width: parent.width - 25px; font-size: 13px;
+                    text: service.value; color: service.tone == 0 ? D.sub : D.tone(service.tone);
+                }
+                accessible-role: button; accessible-label: service.label + " " + service.value;
+                accessible-action-default => { D.action(service.id); }
+                show := TouchArea { mouse-cursor: pointer; clicked => {D.action(service.id);} }
+            }
+        }
         Mono { text: "R2W    /    Windows 11 x64    ·    AGPL-3.0-only"; height: 48px; }
     }
 }

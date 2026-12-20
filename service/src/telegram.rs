@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 pub struct Routes {
     cf: bool,
     workers: engine::Workers,
+    proxy: engine::ProxyDomains,
     no_tcp: bool,
 }
 impl From<&engine::Config> for Routes {
@@ -21,6 +22,7 @@ impl From<&engine::Config> for Routes {
         Self {
             cf: config.telegram_cf,
             workers: config.telegram_workers.clone(),
+            proxy: config.telegram_proxy.clone(),
             no_tcp: config.telegram_no_tcp,
         }
     }

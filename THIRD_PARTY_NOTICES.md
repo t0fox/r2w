@@ -4,10 +4,15 @@ Copyright (c) 2026 t0fox. GNU AGPL version 3 only, see LICENSE.
 
 Originally derived from https://github.com/t0fox/r2o/tree/8f26f4749e622b2385fca4b9c66fca4da0abee76
 on 2026-12-12. The r2o-core and tg-ws-proxy-rs dependencies now use upstream
-commit 69cbd55cd0ca3cf46f8832cdf2eb8fdb55181b89. Desktop adaptations
+commit af00613a41c21dc8fcad30deb5d4d78cc0955945. Desktop adaptations
 are in engine/src, service/src and desktop/slint and desktop/src. The full upstream notices are at
 https://github.com/t0fox/r2o/blob/8f26f4749e622b2385fca4b9c66fca4da0abee76/THIRD_PARTY_NOTICES.md.
 
+- The video cluster ranking, domain exclusions and storage, Telegram media
+  routing, response handling, diagnostic summaries and panel layout draw on
+  r2o-controller, r2o-core, r2o-datapath, r2o-telegram and r2o-panel at
+  af00613a41c21dc8fcad30deb5d4d78cc0955945 (AGPL-3.0-only). The existing
+  Meta icon atlas in PNG has the same decoded pixels as the upstream WebP.
 - Box assignment, fingerprints and volume verification reuse r2o-controller/src/
   {catalog,discovery,r2o_volume}. Domain observations, voting, exclusions and
   tests in engine/src/domain_state come from r2o-controller/src/{groups,catalog}

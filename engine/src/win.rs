@@ -364,8 +364,12 @@ impl Disk {
     // Чтение снимка панелью само по себе не даёт права менять файл.
     // Службе сообщаем число объединений для записи после запуска.
     pub fn load_with_migration(&self) -> io::Result<(Config, usize)> {
+        self.load_for_service().map(|(c, n, _)| (c, n))
+    }
+    // Старый выпуск мог заново сохранить опыт по временно скрытым доменам.
+    pub fn load_for_service(&self) -> io::Result<(Config, usize, bool)> {
         match File::open(&self.0) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Config::default(), 0)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Config::default(), 0, false)),
             Err(e) => Err(e),
             Ok(f) => {
                 let size = state_size(f.metadata()?.len())?;
@@ -376,10 +380,20 @@ impl Disk {
                 state_size(bytes.len() as u64)?;
                 let mut c: Config = serde_json::from_slice(&bytes)?;
                 drop(bytes);
+                let lengths = |c: &Config| {
+                    (
+                        c.catalog.rows.len(),
+                        c.catalog.prior_plans.len(),
+                        c.catalog.experience.len(),
+                        c.catalog.domain_state.observations.len(),
+                    )
+                };
+                let before = lengths(&c);
                 c.remove_excluded()?;
+                let cleaned = before != lengths(&c);
                 c.catalog.prune(now());
                 let folded = c.catalog.fold_equivalent_plans();
-                Ok((c, folded))
+                Ok((c, folded, cleaned))
             }
         }
     }

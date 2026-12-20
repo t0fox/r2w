@@ -2,6 +2,7 @@
 
 python3 qa/compare_upstream.py ../r2o [--against origin/main]"""
 import argparse
+import hashlib
 import re
 import subprocess
 import tomllib
@@ -69,8 +70,13 @@ verify_file("engine/tests/fixtures/quic_v1_initial.bin",
             "crates/r2o-core/tests/fixtures/quic_v1_initial.bin")
 verify_file("desktop/release-public.pem", "crates/r2o-manager/release-public.pem")
 assets = "crates/r2o-panel/assets/"
-for name in ("favicon.svg", "meta-marks.png"):
-    verify_file("desktop/slint/assets/" + name, assets + name)
+verify_file("desktop/slint/assets/favicon.svg", assets + "favicon.svg")
+# R2O поставляет WebP, в Slint остаётся PNG с теми же пикселями RGBA.
+# Обе суммы фиксируют сверенную пару без установки декодеров в Windows CI.
+require(hashlib.sha256(source(assets + "meta-marks.webp")).hexdigest()
+        == "06060a5362dc2b3b5a79c286286feb1fc7005ebd61b4d32c56669836c57b2110", "Verify updated WebP")
+require(hashlib.sha256((root / "desktop/slint/assets/meta-marks.png").read_bytes()).hexdigest()
+        == "a1ea7b8ee1aa920f01e36fb0f2aa333625d3417903e3375df46203854c0dbbf4", "Verify updated PNG")
 for font in ("manrope", "plexmono", "unbounded"):
     name = f"OFL-{font}.txt"
     verify_file("desktop/slint/assets/" + name, assets + "fonts/" + name)
@@ -91,13 +97,19 @@ check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/defaul
       "static FALLBACK_ENCODED:", "/// Расшифровать"))
 # Для Worker используется туннель из общей зависимости. Сверяем путь с клиентом R2O.
 worker_path = fragment("crates/r2o-telegram/src/ws_client.rs",
-                       "pub fn cf_worker_path(", "pub(crate) async fn connect_ws_for_dc_with_outbound(")
+                       "pub fn cf_worker_path(", "\n}") + "\n}"
+# Windows SOCKS использует адрес Worker только для распознанного DC.
+worker_path = worker_path.replace('    if dc == 0 {\n        return format!("/apiws?dst={dst}");\n    }\n', '')
 require(worker_path in source("vendor/tg-ws-proxy-rs/src/ws_client.rs").decode(),
         "Различается путь CFWorker в R2O и tg-ws-proxy-rs")
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
       "pub fn cf_ws_domains(", "pub(crate) async fn connect_cf_domain_with_outbound_opts("))
 check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/ws_client.rs",
-      "type CandidateFuture", "async fn race_direct_ws_domains"))
+      "type CandidateFuture", "/// Суффикс медиасервера"))
+check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/routing.rs",
+      "fn media_dial_budget(", "fn pool_index(").replace("crate::cf_h2::", "cf_h2::"))
+check("service/src/telegram/policy.rs", fragment("crates/r2o-telegram/src/upstream.rs",
+      "fn bridge_end_label(", "fn local_proto("))
 socks = source("vendor/tg-ws-proxy-rs/src/inbound/socks.rs").decode()
 for dc in range(1, 6):
     octets = socks.split(f"(-{dc}, v4(", 1)[1].split(")", 1)[0]
@@ -142,6 +154,7 @@ check("engine/src/learning.rs", fragment(outcomes, "fn record_cost(", "pub struc
 check("engine/src/learning.rs", fragment(outcomes, "fn fresh(at: u64, now:", "impl Outcomes {"))
 
 discovery = "crates/r2o-controller/src/discovery.rs"
+check("engine/src/discovery.rs", fragment(discovery, "pub fn cdn_node_cluster(", "/// Only the automatic country list"))
 check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn valid_plan_id(", "pub(crate) fn canonical_plan_text("))
 check("engine/src/boxes.rs", fragment(discovery, "pub(crate) fn stable_plan_id(", "#[cfg(test)]"))
 check("engine/src/boxes.rs", fragment(discovery, "fn r2o_box_fnv1a(", "fn r2o_is_volume_signal"))

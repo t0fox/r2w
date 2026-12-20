@@ -1,6 +1,121 @@
-// Сводка и раскрытая коробка. Подписи и порядок колонок взяты из панели R2O 561f585.
+// Каталог, коробки и опыт Discovery по панели R2O af00613.
 import { D, Item, BoxInfo, PlanInfo, Proof, Heading, Label, Mono, Glyph, Card, Field, Btn, Line } from "base.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
+
+export component CatalogMetrics inherits Rectangle {
+    private property <bool> stacked: self.width < 848px;
+    private property <[image]> icons: [@image-url("assets/families.svg"), @image-url("assets/boxes.svg"), @image-url("assets/diagnostics.svg"), @image-url("assets/manager.svg")];
+    private property <[color]> tones: [D.acc, D.amber, D.ok, D.sky];
+    private property <length> column: (self.width - 8px) * (stacked ? 0.25 : 0.23);
+    for cell[i] in D.summary: Rectangle {
+        x: 4px + i * root.column;
+        width: i == 3 ? root.width - self.x - 4px : root.column;
+        height: parent.height - 14px;
+        background: hit.has-hover ? D.raised : transparent;
+        border-radius: 9px;
+        animate background {duration: D.fast;}
+        if i != 0: Rectangle {width: 1px; x: 0px; height: 40px; background: D.line;}
+        mark := Rectangle {
+            x: root.stacked ? 10px : 16px; height: 35px; width: 35px; border-radius: 9px;
+            background: root.tones[i].transparentize(0.9);
+            Glyph {source: root.icons[i]; ink: root.tones[i]; width: 19px; height: 19px;}
+        }
+        Label {
+            x: mark.x + mark.width + (root.stacked ? 8px : 11px);
+            y: root.stacked ? 5px : 0px; height: root.stacked ? 23px : parent.height;
+            width: (root.stacked ? parent.width : value.x) - self.x - 6px;
+            text: i == 3 && (root.stacked || self.width < 128px) ? "Привязки" : cell.label;
+            font-size: root.stacked ? 12px : 13px; font-weight: 700; color: D.sub;
+        }
+        value := Heading {
+            x: root.stacked ? mark.x + mark.width + 8px : parent.width - self.width - 16px;
+            y: root.stacked ? 29px : 0px; height: root.stacked ? 26px : parent.height;
+            text: cell.value; font-size: root.stacked ? 20px : 24px;
+        }
+        accessible-role: button; accessible-label: cell.label + " " + cell.value;
+        accessible-action-default => {D.action(cell.id);}
+        hit := TouchArea {mouse-cursor: pointer; clicked => {D.action(cell.id);}}
+    }
+}
+
+// Вкладки опыта остаются на одной линии с разделами каталога даже в
+// минимальном окне. Счётчики относятся ко всему каталогу, как и в сводке.
+export component CatalogTabs inherits Rectangle {
+    private property <length> split: self.width * 0.46;
+    private property <length> unit: (self.width - split - 8px) / 3;
+    private property <bool> narrow: self.width < 700px;
+    private property <[float]> edges: [0, 0.145, 0.43, 0.68, 1];
+    private property <[image]> icons: [@image-url("assets/boxes.svg"), @image-url("assets/timer.svg"), @image-url("assets/manager.svg")];
+    private property <[string]> totals: [D.summary[2].value, D.catalog-history-total, D.summary[3].value];
+    accessible-role: tab-list;
+    accessible-label: "Разделы каталога";
+    accessible-item-count: D.filters.length;
+    accessible-delegate-focus: D.filter;
+    function select-tab(index: int) {
+        keyboard.focus();
+        if D.filter != index {
+            D.filter = index;
+            D.filter-changed();
+        }
+    }
+    keyboard := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow { root.select-tab(mod(D.filter + 6, 7)); return accept; }
+            if event.text == Key.RightArrow { root.select-tab(mod(D.filter + 1, 7)); return accept; }
+            if event.text == Key.Home { root.select-tab(0); return accept; }
+            if event.text == Key.End { root.select-tab(6); return accept; }
+            return reject;
+        }
+    }
+    Rectangle {
+        x: root.split; width: root.width - self.x;
+        border-radius: 10px; border-width: 1px; border-color: D.line; background: D.deep;
+        Rectangle {
+            visible: D.filter >= 4;
+            x: 4px + max(0, D.filter - 4) * root.unit; width: root.unit; height: parent.height - 8px;
+            border-radius: 8px; border-width: 1px; border-color: D.amber.transparentize(0.65);
+            background: D.amber.transparentize(0.9);
+            animate x {duration: D.motion ? 180ms : 0ms; easing: ease-out;}
+        }
+    }
+    for label[i] in D.filters: Rectangle {
+        private property <bool> detail: i >= 4;
+        private property <bool> active: i == D.filter;
+        private property <color> ink: active ? (detail ? D.amber : D.acc) : tap.has-hover ? D.ink : D.sub;
+        private property <string> total: detail ? root.totals[i - 4] : "";
+        x: detail ? root.split + 4px + (i - 4) * root.unit : (root.split - 7px) * root.edges[i];
+        width: detail ? root.unit : (root.split - 7px) * (root.edges[i + 1] - root.edges[i]);
+        height: parent.height - 8px;
+        border-radius: 8px; border-width: 1px;
+        background: active && !detail ? D.acc.transparentize(0.9) : !active && tap.has-hover ? D.hover : transparent;
+        border-color: active && keyboard.has-focus ? self.ink : active && !detail ? D.acc.transparentize(0.61) : transparent;
+        animate background, border-color {duration: D.fast;}
+        accessible-role: tab;
+        accessible-label: label + " " + total;
+        accessible-item-index: i;
+        accessible-item-selectable: true;
+        accessible-item-selected: active;
+        accessible-action-default => {root.select-tab(i);}
+        HorizontalLayout {
+            private property <color> ink: parent.ink;
+            private property <string> total: parent.total;
+            spacing: root.narrow ? 3px : 6px; alignment: center;
+            if i >= 4 && root.width >= 857px: Glyph {width: 16px; height: 16px; y: (parent.height - self.height)/2; ink: parent.ink; source: root.icons[i - 4];}
+            Label {text: i == 3 && root.narrow ? "Опыт" : label; color: parent.ink;
+                font-weight: 700; font-size: root.narrow ? 11px : root.width < 857px ? 12px : 13px;}
+            if i >= 4: Rectangle {
+                private property <color> ink: parent.ink;
+                private property <string> total: parent.total;
+                height: 21px; y: (parent.height - self.height)/2; width: max(23px, value.preferred-width + 9px);
+                background: parent.ink.transparentize(0.90); border-radius: 6px;
+                value := Mono {text: parent.total; color: parent.ink;
+                    font-size: root.narrow ? 10px : 11px; font-weight: 600;}
+            }
+        }
+        tap := TouchArea {mouse-cursor: pointer; clicked => {root.select-tab(i);}}
+    }
+}
 
 component Arrow inherits Path {
     in property <bool> opened;
@@ -11,6 +126,72 @@ component Arrow inherits Path {
     MoveTo {x: 1; y: root.edge;}
     LineTo {x: 6; y: 10 - root.edge;}
     LineTo {x: 11; y: root.edge;}
+}
+component ExperienceRow inherits Rectangle {
+    in property <Item> data;
+    private property <bool> history: D.filter == 5;
+    private property <bool> bindings: D.filter == 6;
+    private property <bool> small: self.width < 745px;
+    private property <color> accent: history ? D.amber : bindings ? D.info : D.acc;
+    private property <length> inset: small ? 13px : 64px;
+    private property <length> first: self.width * 0.42;
+    private property <length> second: self.width * 0.57;
+    private property <length> end: self.width * 0.76;
+    background: tap.has-hover ? D.hover : data.opened ? D.deep : D.surface;
+    border-color: kbd.has-focus ? accent : transparent; border-width: 1px; border-radius: 8px;
+    animate background, border-color { duration: D.fast; }
+    accessible-role: button;
+    accessible-label: data.experience-title + " · " + data.experience-subtitle + " · " + data.note + " · " + data.value
+        + (history ? "" : " · " + data.experience-status) + (bindings ? " · Из них ECH " + data.experience-secondary : "");
+    accessible-action-default => { D.action(root.data.id); }
+    kbd := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { D.action(root.data.id); return accept; }
+            return reject;
+        }
+    }
+    if !root.small: Rectangle {
+        x: 15px; width: 35px; height: 35px; border-radius: 9px; background: root.accent.transparentize(0.89);
+        Glyph {width: 18px; height: 18px; ink: root.accent;
+            source: root.history ? @image-url("assets/timer.svg") : root.bindings ? @image-url("assets/manager.svg") : @image-url("assets/boxes.svg");}
+    }
+    Mono {x: root.inset; width: root.first - self.x - 12px; y: 12px; height: 21px;
+        text: root.data.experience-title; font-size: 13px; font-weight: 600; color: D.ink;}
+    Label {x: root.inset; width: root.first - self.x - 12px; y: 35px; height: 20px;
+        text: root.data.experience-subtitle; font-size: 12px; color: D.dim;}
+    for value[i] in [root.data.experience-primary, root.data.experience-secondary]: Rectangle {
+        x: i == 0 ? root.first : root.second; width: (i == 0 ? root.second : root.end) - self.x - 5px;
+        Label { y: 11px; height: 20px; width: parent.width; color: D.dim; font-size: root.small ? 11px : 12px;
+            text: i == 0 ? (root.history ? (root.data.by-recipe ? "По рецепту" : "Успехи плана") : "Привязки") :
+                root.history ? "Подтверждено" : root.bindings ? "Из них ECH" : "Подтверждения"; }
+        Label { y: 33px; height: 23px; width: parent.width; font-size: root.history && i == 1 ? 13px : 15px;
+            font-weight: 700; text: value; }
+    }
+    Rectangle {
+        width: min(root.width - root.end - 37px, state.preferred-width + 20px);
+        x: root.width - self.width - 36px; height: max(28px, state.preferred-height + 9px);
+        border-width: 1px; border-radius: 7px; border-color: state.color.transparentize(0.69);
+        background: state.color.transparentize(0.91);
+        state := Label {width: parent.width - 10px; horizontal-alignment: center; wrap: word-wrap;
+            font-size: root.small ? 11px : 12px; font-weight: 700; text: root.data.experience-status;
+            color: root.data.tone == 0 ? D.dim : D.tone(root.data.tone);}
+    }
+    if !root.history && !root.bindings: Glyph {x: parent.width - 25px; width: 16px; height: 16px; source: @image-url("assets/arrow.svg");}
+    if root.history || root.bindings: Arrow {x: parent.width - 24px; opened: root.data.opened;}
+    Rectangle {x: 12px; width: parent.width - 24px; y: parent.height - 1px; height: 1px; background: D.line;}
+    tap := TouchArea {mouse-cursor: pointer; clicked => {D.action(root.data.id);}}
+}
+
+component SessionCounters inherits Rectangle {
+    Label {x: 12px; y: 5px; height: 21px; text: "С начала работы движка"; font-size: 13px; font-weight: 700;}
+    for cell[i] in D.session-counts: Rectangle {
+        x: i * (root.width + 8px) / 4; width: (root.width + 8px) / 4 - 8px; y: 34px; height: 64px;
+        background: D.surface; border-radius: 9px;
+        Label {x: 10px; y: 8px; width: parent.width - 14px; height: 19px; text: cell.label;
+            color: D.dim; font-size: parent.width < 170px ? 11px : 12px;}
+        Heading {x: 10px; y: 28px; height: 27px; width: parent.width - 14px; text: cell.value; color: D.acc;}
+    }
 }
 component Tag inherits Rectangle {
     in property <string> text;
@@ -88,16 +269,19 @@ component FamilyHeader inherits Card {
 }
 export component CatalogLine inherits Rectangle {
     in property <Item> data;
+    private property <bool> experience: data.experience-title != "";
     private property <BoxInfo> info: data.box-row ? D.box-list[data.mark] : { };
     private property <int> tag-rows: ceil(min(12, info.tags.length) / (self.width > 854px && info.tags.length > 2 ? 2 : 1));
-    height: data.family-row ? 77px : data.box-row ? max(86px,42px + tag-rows * 26px) + 7px :
+    height: data.session-row ? 106px : experience ? 68px : data.family-row ? 77px : data.box-row ? max(86px,42px + tag-rows * 26px) + 7px :
         data.header ? 50px : data.note != "" ? 67px : 44px;
     if root.data.box-row: Card {
         y: 0px; height: parent.height - 7px; border-radius: 10px;
         BoxHeader { data: root.info; width: parent.width - 2px; height: parent.height - 2px; }
     }
     if root.data.family-row: FamilyHeader { y: 0px; height: parent.height - 6px; data: root.data; }
-    if !root.data.box-row && !root.data.family-row: Line {data: root.data; clicked => {D.action(root.data.id);}}
+    if root.experience: ExperienceRow {data: root.data;}
+    if root.data.session-row: SessionCounters {}
+    if !root.data.box-row && !root.data.family-row && !root.experience && !root.data.session-row: Line {data: root.data; clicked => {D.action(root.data.id);}}
 }
 
 component PlanTile inherits Rectangle {
@@ -241,10 +425,16 @@ component TargetLine inherits Rectangle {
             D.proof-key = root.active ? "" : root.data.id;
         }}
         if root.exclusion: Btn {
-            x: 6px; y: 52px; width: 95px; height: 23px;
-            text: "Не трогать"; accessible-label: "Не трогать " + root.data.ip;
-            size: 11px; enabled: D.ready && !D.busy;
+            x: 6px; y: 52px; width: root.data.can-exclude-domain ? 73px : 95px; height: 23px;
+            text: root.data.can-exclude-domain ? "Не трогать IP" : "Не трогать"; accessible-label: "Не трогать " + root.data.ip;
+            size: root.data.can-exclude-domain ? 10px : 11px; enabled: D.ready && !D.busy;
             clicked => {D.action("exclude:" + root.data.ip);}
+        }
+        if root.exclusion && root.data.can-exclude-domain: Btn {
+            x: 82px; y: 52px; width: 46px; height: 23px;
+            text: "Домен"; accessible-label: "Не трогать домен " + root.data.host + " и поддомены";
+            size: 10px; enabled: D.ready && !D.busy;
+            clicked => {D.action("exclude-domain:" + root.data.host);}
         }
     }
     if root.divider: Rectangle {

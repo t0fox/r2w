@@ -1,4 +1,4 @@
-//! Перенесено из r2o-telegram 021027c, AGPL-3.0-only.
+//! Перенесено из r2o-telegram af00613, AGPL-3.0-only.
 //! HTTP/2 /api для Telegram media. По одному POST на MTProto-пакет.
 
 use std::future::poll_fn;
@@ -64,7 +64,8 @@ const MAX_REQUESTS: usize = 3;
 const MEDIA_STREAM_WINDOW: usize = 128 * 1024;
 const WINDOW: usize = 512 * 1024;
 const SMALL_WINDOW: usize = 64 * 1024;
-const SETUP_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const SETUP_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const MAX_SETUP_TIMEOUT: Duration = Duration::from_secs(6);
 const FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(4);
 const RESPONSE_IDLE_TIMEOUT: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -228,6 +229,7 @@ impl Drop for MediaClient {
 #[derive(Debug)]
 pub(crate) struct MediaError {
     pub(crate) stage: &'static str,
+    pub(crate) timeout: Option<&'static str>,
     pub(crate) reason: String,
     pub(crate) http_status: Option<u16>,
     pub(crate) ip: Option<IpAddr>,
@@ -238,9 +240,15 @@ impl MediaError {
         !matches!(self.stage, "client" | "capacity" | "memory")
     }
 
+    fn timed_out(mut self, cause: &'static str) -> Self {
+        self.timeout = Some(cause);
+        self
+    }
+
     fn new(stage: &'static str, reason: impl ToString) -> Self {
         Self {
             stage,
+            timeout: None,
             reason: reason.to_string(),
             http_status: None,
             ip: None,
@@ -265,13 +273,13 @@ pub(crate) async fn connect(
     pool: &Pool,
     dc: u32,
     zone: &str,
+    deadline: tokio::time::Instant,
 ) -> Result<Option<(MediaClient, Duration)>, MediaError> {
     if CONNECTIONS.available_permits() == 0 {
         return Ok(None);
     }
     let budget = Some(pool.budget.clone());
     let host = format!("kws{dc}.{zone}");
-    let deadline = tokio::time::Instant::now() + SETUP_TIMEOUT;
     let ips = tokio::time::timeout_at(deadline, tokio::net::lookup_host((host.as_str(), 443)))
         .await
         .map_err(|_| MediaError::new("dns", "тайм-аут DNS для /api"))?
@@ -481,7 +489,10 @@ impl MediaClient {
         }
         let response = tokio::time::timeout(RESPONSE_IDLE_TIMEOUT, response)
             .await
-            .map_err(|_| MediaError::new("http", "тайм-аут заголовков POST /api"))?
+            .map_err(|_| {
+                MediaError::new("http", "тайм-аут заголовков POST /api")
+                    .timed_out("response_headers")
+            })?
             .map_err(http_error)?;
         if response.status() != http::StatusCode::OK {
             let status = response.status().as_u16();
@@ -516,7 +527,10 @@ impl MediaClient {
         let mut deadline = tokio::time::Instant::now() + RESPONSE_IDLE_TIMEOUT;
         while let Some(chunk) = tokio::time::timeout_at(deadline, body.data())
             .await
-            .map_err(|_| MediaError::new("http", "тайм-аут передачи тела POST /api"))?
+            .map_err(|_| {
+                MediaError::new("http", "тайм-аут передачи тела POST /api")
+                    .timed_out("response_body")
+            })?
         {
             let chunk = chunk.map_err(http_error)?;
             if !chunk.is_empty() {
@@ -592,6 +606,7 @@ impl MediaClient {
                     read_packet(&mut reader, &mut decrypt, proto, buffers)
                         .await
                         .map_err(|error| {
+                            telemetry.socket_error(&error);
                             let stage = if error.kind() == io::ErrorKind::OutOfMemory {
                                 "memory"
                             } else {
@@ -623,7 +638,7 @@ impl MediaClient {
                             pending.push(async move {
                                 let _packet_memory = memory;
                                 tokio::time::timeout(REQUEST_TIMEOUT, client.post_media(packet))
-                                    .await.map_err(|_| MediaError::new("http", "тайм-аут POST /api"))?
+                                    .await.map_err(|_| MediaError::new("http", "тайм-аут POST /api").timed_out("post"))?
                             });
                         } else {
                             input_open = false;
@@ -648,8 +663,8 @@ impl MediaClient {
                         encrypt.apply_keystream(&mut reply.bytes);
                         tg_ws_proxy_rs::router::TcpObserver::download(telemetry,header.len() + reply.bytes.len());
                         activity.touch();
-                        writer.write_all(&header).await.map_err(|e| MediaError::new("client", e))?;
-                        writer.write_all(&reply.bytes).await.map_err(|e| MediaError::new("client", e))?;
+                        writer.write_all(&header).await.map_err(|e| { telemetry.socket_error(&e); MediaError::new("client", e) })?;
+                        writer.write_all(&reply.bytes).await.map_err(|e| { telemetry.socket_error(&e); MediaError::new("client", e) })?;
                         if confirmed {
                             route.confirmed();
                         }
@@ -670,13 +685,16 @@ impl MediaClient {
         };
         tokio::select! {
             result = async { tokio::try_join!(upload, download) } => result.map(|_| ()),
-            _ = activity.idle_reached(SESSION_IDLE_TIMEOUT) => Ok(()),
+            _ = activity.idle_reached(SESSION_IDLE_TIMEOUT) => {
+                telemetry.end("idle");
+                Ok(())
+            },
         }
     }
 }
 
 fn no_first_response() -> MediaError {
-    MediaError::new("mtproto", "нет первого MTProto-ответа /api")
+    MediaError::new("mtproto", "нет первого MTProto-ответа /api").timed_out("first_response")
 }
 
 async fn read_packet(

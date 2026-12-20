@@ -37,7 +37,30 @@ fn manifest(data: &[u8], sig: &[u8], key: &VerifyingKey) -> Result<(semver::Vers
     }
     Ok((version, hash.to_ascii_lowercase()))
 }
-pub fn run(dir: PathBuf) -> Result<bool> {
+// Выбор версии в окне не является разрешением на запуск более свежего пакета.
+pub struct Release {
+    pub version: String,
+    pub hash: String,
+    pub notes: String,
+    pub available: bool,
+}
+
+fn allowed(
+    version: &semver::Version,
+    current: &semver::Version,
+    hash: &str,
+    requested: Option<(&str, &str)>,
+) -> Result<bool> {
+    let newer = version > current;
+    if let Some((selected, expected)) = requested
+        && (!newer || version.to_string() != selected || hash != expected)
+    {
+        return Err("Выпуск изменился. Проверьте обновления ещё раз.".into());
+    }
+    Ok(newer)
+}
+
+pub fn run(request: Option<((String, String), PathBuf)>) -> Result<Release> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
@@ -52,9 +75,25 @@ pub fn run(dir: PathBuf) -> Result<bool> {
     let data = fetch(&agent, "r2w.json", 4096)?;
     let sig = fetch(&agent, "r2w.json.sig", 64)?;
     let (version, hash) = manifest(&data, &sig, &VerifyingKey::from_public_key_pem(KEY)?)?;
-    if version <= semver::Version::parse(engine::VERSION)? {
-        return Ok(false);
-    }
+    let available = allowed(
+        &version,
+        &semver::Version::parse(engine::VERSION)?,
+        &hash,
+        request.as_ref().map(|((v, h), _)| (v.as_str(), h.as_str())),
+    )?;
+    let release = Release {
+        version: version.to_string(),
+        hash: hash.clone(),
+        available,
+        notes: serde_json::from_slice::<serde_json::Value>(&data)?["notes"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+    };
+    let Some((_, dir)) = request else {
+        return Ok(release);
+    };
     let bytes = fetch(&agent, "R2W-Desktop-x64.exe", MAX)?;
     if format!("{:x}", Sha256::digest(&bytes)) != hash {
         return Err("Контрольная сумма установщика не совпала".into());
@@ -102,12 +141,24 @@ pub fn run(dir: PathBuf) -> Result<bool> {
     {
         return Err("Запуск обновления отменён".into());
     }
-    Ok(true)
+    Ok(release)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    #[test]
+    fn install_requires_the_same_newer_release() {
+        let v = semver::Version::new(0, 1, 45);
+        let next = semver::Version::new(0, 1, 46);
+        assert!(allowed(&next, &v, "a", None).unwrap());
+        assert!(!allowed(&v, &v, "a", None).unwrap());
+        assert!(allowed(&next, &v, "b", Some(("0.1.46", "a"))).is_err());
+        assert!(allowed(&next, &v, "a", Some(("0.1.46", "a"))).unwrap());
+        assert!(allowed(&next, &v, "a", Some(("0.1.47", "a"))).is_err());
+        assert!(allowed(&v, &next, "a", Some(("0.1.45", "a"))).is_err());
+        assert!(allowed(&v, &v, "a", Some(("0.1.45", "a"))).is_err());
+    }
     #[test]
     fn signature_and_target() {
         let test = SigningKey::from_bytes(&[1; 32]);

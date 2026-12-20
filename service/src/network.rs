@@ -147,6 +147,13 @@ pub fn probe(engine: Arc<Mutex<Engine>>) -> io::Result<String> {
     };
     let mut attempted = false;
     let mut stream = session(&engine, &t, None, &mut attempted, TcpStream::from)?;
+    // Пользователь мог изменить правила или сеть, пока шло рукопожатие.
+    {
+        let state = engine.lock().unwrap();
+        if state.network != t.network || state.config.exclusions.matches(&t) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
     let status = head_status(&mut stream, &t.host)?;
     Ok(format!("Отдельная проба · TLS · HTTP {status}"))
 }
@@ -222,8 +229,13 @@ fn session<S: Read + Write>(
     wrap: impl FnOnce(socket2::Socket) -> S,
 ) -> io::Result<native_tls::TlsStream<S>> {
     use socket2::{Domain, Socket, Type};
-    if job.is_some_and(|(job, stop)| stop.stopped() || !engine.lock().unwrap().check_current(job)) {
-        return Err(io::ErrorKind::Interrupted.into());
+    {
+        let state = engine.lock().unwrap();
+        if state.config.exclusions.matches(t)
+            || job.is_some_and(|(job, stop)| stop.stopped() || !state.check_current(job))
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
     }
     let addr = t.endpoint;
     let matched = if let Some((_, stop)) = job {
@@ -262,7 +274,7 @@ fn session<S: Read + Write>(
     let port = s.local_addr()?.as_socket().unwrap().port();
     {
         let mut e = engine.lock().unwrap();
-        if e.config.exclusions.contains(addr.ip()) {
+        if e.config.exclusions.matches(t) {
             return Err(io::Error::other("Адрес исключён из обработки"));
         }
         if e.network != t.network

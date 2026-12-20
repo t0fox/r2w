@@ -1,4 +1,4 @@
-// Палитры и шрифты из r2o-panel/assets/panel.css, версия 4ec4003.
+// Палитры и шрифты из r2o-panel/assets/panel.css, версия af00613.
 import "assets/manrope-500.ttf";
 import "assets/manrope-700.ttf";
 import "assets/manrope-800.ttf";
@@ -15,17 +15,22 @@ export struct PlanInfo {
     proof: string, source: string, facts: string,
 }
 export struct Proof {
+    can-exclude-domain: bool,
     index: int, rechecking: bool, address: bool, family: string, divider: string,
     id: string, plan: string, host: string, ip: string, protocol: string, evidence: string,
     tone: int, wins: string, when: string, note: string, details: string,
 }
 export struct Item {
+    experience-title: string, experience-subtitle: string, experience-primary: string,
+    experience-secondary: string, experience-status: string, by-recipe: bool, session-row: bool,
     box-row: bool, family-row: bool,
     id: string, label: string, value: string, note: string, tone: int, depth: int,
     opened: bool, step: int, mark: int, toggle: bool, checked: bool, disabled: bool, header: bool,
 }
 export struct Metric { label: string, value: string, tone: int, id: string }
 export global D {
+    in-out property <string> catalog-history-total;
+    in-out property <[Metric]> session-counts;
     in-out property <[BoxInfo]> box-list;
     in-out property <BoxInfo> box-info;
     in-out property <[PlanInfo]> plans;
@@ -76,12 +81,26 @@ export global D {
     in-out property <bool> cf;
     in-out property <bool> exclusions-available;
     in-out property <bool> exclusions-open;
+    in-out property <string> rule-address;
+    in-out property <string> rule-comment;
+    in-out property <bool> file-pending;
+    in-out property <int> live-stage;
+    in-out property <[string]> live-tabs;
+    in-out property <string> update-notes;
+    in-out property <bool> update-busy;
+    in-out property <string> update-version;
+    in-out property <string> update-hash;
+    in-out property <string> update-checked;
+    in-out property <bool> update-error;
     in-out property <bool> exclusions-dirty;
     in-out property <bool> exclusions-loading;
     in-out property <string> exclusions-text;
     in-out property <string> exclusions-message;
     in-out property <bool> exclusions-invalid;
     in-out property <bool> worker-edit;
+    in-out property <string> proxy-hosts;
+    in-out property <string> proxy-error;
+    in-out property <int> proxy-mode;
     in-out property <bool> worker-ready;
     in-out property <bool> worker-focus;
     in-out property <int> worker-start;
@@ -99,6 +118,9 @@ export global D {
     in-out property <int> graph-mode;
     in-out property <string> query;
     in-out property <string> title;
+    in-out property <string> headline;
+    in-out property <string> emphasis;
+    in-out property <bool> failed;
     in-out property <string> status;
     in-out property <string> subtitle;
     in-out property <string> version;
@@ -119,6 +141,12 @@ export global D {
     in-out property <string> ram-gui;
     in-out property <string> ram-engine;
     in-out property <float> load;
+    in-out property <bool> cpu-folded;
+    in-out property <bool> ram-folded;
+    in-out property <float> cpu-engine-load;
+    in-out property <float> cpu-gui-load;
+    in-out property <float> ram-share;
+    in-out property <int> slot-count;
     in-out property <float> capacity;
     in-out property <string> slots;
     in-out property <string> graph-caption;
@@ -139,6 +167,11 @@ export global D {
     in-out property <[string]> filters;
     in-out property <[string]> badges;
     in-out property <image> wave;
+    in-out property <image> wave-back;
+    in-out property <bool> wave-light;
+    in-out property <float> swell;
+    in-out property <float> drift;
+    in-out property <int> brand-step;
     in-out property <image> ring;
     in-out property <image> chart;
     in-out property <image> history;
@@ -151,20 +184,30 @@ export global D {
     callback dismiss();
     callback apply();
     out property <color> bg: light ? #eff3f4 : #0a0d0f;
+    out property <color> bg-deep: light ? #e4eaed : #070a0c;
     out property <color> surface: light ? #ffffff : #11161a;
+    out property <color> raised: light ? #f0f5f6 : #151c21;
     out property <color> deep: light ? #f7f9fa : #0e1317;
     out property <color> overlay: light ? #fff : #161d22;
     out property <color> rail: light ? #fafcfc : #0c1114;
     out property <color> line: light ? #d6e0e3 : #253039;
+    out property <color> line-strong: light ? #9fb3bb : #40505d;
     out property <color> hover: light ? #dde8eb : #1a2329;
     out property <color> ink: light ? #16272f : #e7ecef;
     out property <color> sub: light ? #405660 : #aab5bd;
     out property <color> dim: light ? #536972 : #92a0a9;
     out property <color> acc: light ? #126d74 : #7fd0d4;
-    out property <color> amber: light ? #90551d : #d7a45b;
+    out property <color> amber: light ? #874e18 : #d7a45b;
+    out property <color> warn: light ? #895817 : #c69b59;
+    out property <color> focus: light ? #03666c : #9fdfe1;
+    out property <color> sky: light ? #416f9c : #90b2d1;
+    out property <color> acc-wash: light ? #11777c16 : #7fd0d414;
+    out property <color> acc-line: light ? #11777c4a : #7fd0d442;
+    out property <color> bronze-wash: light ? #aa641916 : #b98a521a;
+    out property <color> bronze-line: light ? #9a5a1c4d : #b98a5252;
     out property <color> ok: light ? #316f47 : #7faf84;
     out property <color> bad: light ? #a13e39 : #cf8585;
-    out property <color> info: light ? #38678f : #90b2d1;
+    out property <color> info: light ? #38678f : #6f98b8;
     out property <color> bronze: light ? #965e27 : #b98a52;
     out property <color> on-bronze: light ? #fff : #0c1114;
     out property <duration> fast: motion ? 145ms : 0ms;
@@ -204,11 +247,12 @@ export component Btn inherits Rectangle {
     preferred-width: max(34px, t.preferred-width + 24px + (has-icon && text != "" ? 23px : 0px));
     preferred-height: 36px;
     opacity: enabled ? 1 : 0.45;
-    background: touch.pressed ? D.hover : primary ? (touch.has-hover ? D.amber : D.bronze) :
-        selected ? D.acc.transparentize(0.90) : touch.has-hover ? D.hover : flat ? transparent : D.deep;
+    background: primary ? (touch.has-hover ? D.amber : D.bronze) :
+        danger ? D.bad.transparentize(touch.has-hover ? 0.82 : 0.91) :
+        selected ? D.acc-wash : touch.has-hover ? D.hover : flat ? transparent : D.raised;
     border-radius: 8px; border-width: 1px;
-    border-color: primary ? transparent : selected ? D.acc.transparentize(0.57) :
-        touch.has-hover ? D.dim : flat ? transparent : D.line;
+    border-color: primary ? transparent : danger ? D.bad.transparentize(touch.has-hover ? 0.50 : 0.68) :
+        selected ? D.acc-line : touch.has-hover ? D.line-strong : flat ? transparent : D.line;
     animate background, border-color { duration: D.fast; easing: ease-out; }
     if root.has-icon: Glyph {
         source: root.glyph; width: 17px; height: 17px;
@@ -253,7 +297,7 @@ export component Field inherits Rectangle {
     callback edited;
     callback submit;
     forward-focus: edit;
-    background: D.deep; border-color: invalid ? D.bad : edit.has-focus ? D.acc : D.line; border-width: 1px; border-radius: 8px;
+    background: D.deep; border-color: invalid ? D.bad : edit.has-focus ? D.focus : D.line; border-width: 1px; border-radius: 8px;
     preferred-height: 38px; min-width: 94px; horizontal-stretch: 1;
     if root.search-icon: Glyph { source: @image-url("assets/search.svg"); x: 11px; width: 16px; height: 16px; ink: D.dim; }
     if root.value == "": Label { x: root.search-icon ? 36px : 12px; width: parent.width - 44px; text: root.hint; color: D.dim; font-size: 13px; }

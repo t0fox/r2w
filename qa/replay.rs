@@ -3,6 +3,63 @@
 include!("flows.rs");
 
 #[test]
+fn parity_video_tls_cold_warm_and_reloaded_catalog() {
+    for v6 in [false, true] {
+        let mut engine = init();
+        let mut sink = Capture::default();
+        let mut reset = frame(v6, false, 443, false, &[]);
+        reset[if v6 { 53 } else { 33 }] = 4;
+        let reply = frame(v6, false, 443, false, &server());
+        let first = frame(
+            v6,
+            true,
+            443,
+            false,
+            &hello_modern("rr1---sn-abc.c.youtube.com", false),
+        );
+        let next = frame(
+            v6,
+            true,
+            443,
+            false,
+            &hello_modern("r2---sn-abc.googlevideo.com", false),
+        );
+        engine.process(&first, true, 1, &mut sink);
+        assert_eq!(engine.latest()[0].recipe, Recipe::Middle);
+        engine.process(&reset, false, 1, &mut sink);
+        engine.process(&first, true, 1, &mut sink);
+        assert_eq!(engine.latest()[0].recipe, Recipe::Reverse);
+        engine.process(&reply, false, 1, &mut sink);
+        assert_eq!(engine.config.catalog.rows.len(), 1);
+        let before = serde_json::to_vec(&engine.config).unwrap();
+        for reload in [false, true] {
+            if reload {
+                engine.config = serde_json::from_slice(&before).unwrap();
+                engine.config.catalog.prune(now());
+            }
+            engine.reset("A".into());
+            engine.process(&next, true, 1, &mut sink);
+            let trial = engine.latest().pop().unwrap();
+            assert_eq!(trial.recipe, Recipe::Reverse);
+            assert_eq!(trial.execution.unwrap().source, PlanSource::Sibling);
+            assert!(!trial.warm);
+            engine.process(&frame(v6, false, 443, false, &[]), false, 1, &mut sink);
+            assert_eq!(engine.stats.ack, 1);
+            assert_eq!(engine.config.catalog.rows.len(), 1);
+            engine.process(&reply, false, 1, &mut sink);
+            assert_eq!(engine.config.catalog.rows.len(), 2);
+            assert_eq!(engine.stats.application, 0);
+            engine.process(&next, true, 1, &mut sink);
+            assert_eq!(
+                engine.latest()[0].execution.as_ref().unwrap().source,
+                PlanSource::Exact
+            );
+            assert_eq!(engine.stats.cached, 1);
+        }
+    }
+}
+
+#[test]
 fn parity_signaling() {
     use r2o_core::tls;
     let mut cases = 0;
@@ -130,7 +187,13 @@ fn parity_http_retransmit_and_order() {
         for split in 1..data.len() {
             for v6 in [false, true] {
                 let offset = if v6 { 40 } else { 20 };
-                let req = frame(v6, true, 80, false, b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n");
+                let req = frame(
+                    v6,
+                    true,
+                    80,
+                    false,
+                    b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",
+                );
                 let left = frame(v6, false, 80, false, &data[..split]);
                 let mut right = frame(v6, false, 80, false, &data[split..]);
                 right[offset + 4..offset + 8].copy_from_slice(&(44 + split as u32).to_be_bytes());

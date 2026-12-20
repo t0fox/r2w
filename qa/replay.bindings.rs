@@ -112,6 +112,15 @@ fn check_queue(
 
 #[test]
 fn parity_binding_history() {
+    binding_history(false);
+}
+
+#[test]
+fn parity_video_cluster_history() {
+    binding_history(true);
+}
+
+fn binding_history(video: bool) {
     let start = Instant::now();
     let mut total = 0;
     let mut clears = 0;
@@ -123,7 +132,14 @@ fn parity_binding_history() {
         let mut c = Catalog::default();
         for step in 0..128 {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let host = format!("node{}.example.org", state >> 30);
+            let host = if video {
+                // Два узла одного кластера, другой кластер и обычное имя.
+                ["r1---sn-abc", "rr2---sn-abc", "rr1---sn-xyz", "other"][(state >> 30) as usize]
+                    .to_owned()
+                    + ".example.org"
+            } else {
+                format!("node{}.example.org", state >> 30)
+            };
             // Во второй половине несколько подключений подтверждаются в одну секунду.
             let at = 100 + u64::from(if series < 32 { step } else { step / 8 });
             let mono = start + Duration::from_secs(u64::from(step) * 15);
@@ -254,7 +270,11 @@ fn parity_binding_history() {
             ..Default::default()
         };
         let mut lists = [
-            "198.51.100.0/24",
+            if video {
+                "r1---sn-abc.example.org"
+            } else {
+                "198.51.100.0/24"
+            },
             "192.0.2.1",
             "2001:db8::/32",
             "::/0\n0.0.0.0/0",
