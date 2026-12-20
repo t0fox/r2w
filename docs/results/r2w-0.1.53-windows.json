@@ -1,0 +1,1077 @@
+{
+  "commit": "d2de6ab8df9bddbef4beff5328aa983c2330b1c4",
+  "upstream": "e34cb8a76cf6de5705290c1a672f4310aa3f286e",
+  "run": 50653820661,
+  "attempt": 1,
+  "version": "0.1.53",
+  "sha256": {
+    "R2W.exe": "4ae6b2077e7e53195b0e6fafc0dee7d180f06a85d6b549b00e530c3fdd1f05a2",
+    "R2W-Desktop-x64.exe": "e6dc528430f4653736281eb293a89db71021c4110077e20cc603547fbb4d9dd5"
+  },
+  "os": "Microsoft Windows Server 2025 Datacenter",
+  "target": "x86_64-pc-windows-msvc",
+  "panel": {
+    "sha256": "4ae6b2077e7e53195b0e6fafc0dee7d180f06a85d6b549b00e530c3fdd1f05a2",
+    "coverage": {
+      "mixed": {
+        "covered": [
+          [
+            2,
+            "example1.org"
+          ],
+          [
+            3,
+            "example1.org"
+          ],
+          [
+            4,
+            "example1.org"
+          ]
+        ],
+        "plain": [
+          0,
+          1
+        ],
+        "plans": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "total": 5
+      },
+      "all": {
+        "covered": [
+          [
+            0,
+            "example1.org"
+          ],
+          [
+            1,
+            "example1.org"
+          ],
+          [
+            2,
+            "example1.org"
+          ]
+        ],
+        "plain": [],
+        "plans": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "total": 3
+      },
+      "offline": {
+        "covered": [],
+        "plain": [
+          0,
+          1,
+          2
+        ],
+        "plans": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "total": 3
+      },
+      "network": {
+        "covered": [],
+        "plain": [
+          0,
+          1,
+          2
+        ],
+        "plans": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "total": 3
+      },
+      "disabled": {
+        "covered": [],
+        "plain": [
+          0,
+          1,
+          2
+        ],
+        "plans": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "total": 3
+      },
+      "scope": {
+        "covered": [
+          [
+            9,
+            "example1.org"
+          ]
+        ],
+        "plain": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          10,
+          8
+        ],
+        "plans": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "total": 11
+      }
+    },
+    "frames": 60,
+    "worker_frames": 3,
+    "worker_invalid_frames": 3,
+    "catalog_frames": 30,
+    "catalog": {
+      "evidence": "обмен прошёл",
+      "first": "node1.example1.org",
+      "history": 64,
+      "protocol": "TLS 1.2 с TCP-метками · IPv4",
+      "rechecking": false,
+      "rejection": true,
+      "targets": 204,
+      "wins": "2"
+    },
+    "navigation": {
+      "experience": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "expired": true,
+      "history": "2",
+      "search": [
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    "large_box": {
+      "addresses": 0,
+      "distribution": [
+        [
+          "box-без-приметы",
+          683,
+          3
+        ]
+      ],
+      "matched": 683,
+      "new": 682,
+      "old": 0,
+      "protocol": "TLS",
+      "rechecks": 0,
+      "removed": true,
+      "summary": "Общая коробка · поведение соединения не измерено",
+      "total": 683,
+      "voice": 0,
+      "voice_protocol": 0
+    },
+    "synthetic_layout_14_ids": {
+      "rechecking": 25,
+      "result": {
+        "addresses": 2,
+        "distribution": [
+          [
+            "box-без-приметы",
+            683,
+            14
+          ]
+        ],
+        "matched": 683,
+        "new": 682,
+        "old": 0,
+        "protocol": "TLS",
+        "rechecks": 25,
+        "removed": true,
+        "summary": "Общая коробка · поведение соединения не измерено",
+        "total": 683,
+        "voice": 0,
+        "voice_protocol": 0
+      }
+    },
+    "maximum": {
+      "evidence": "сервер ответил",
+      "first": "n0.example.org",
+      "history": 0,
+      "protocol": "QUIC · IPv4",
+      "rechecking": false,
+      "rejection": false,
+      "targets": 37,
+      "wins": "—"
+    },
+    "filters": {
+      "addresses": 0,
+      "matched": 37,
+      "new": 511,
+      "old": 0,
+      "protocol": "QUIC",
+      "rechecks": 0,
+      "removed": true,
+      "summary": "QUIC · IPv4",
+      "total": 37,
+      "voice": 37,
+      "voice_protocol": 36,
+      "distribution": [
+        [
+          "auto-955fdf79b4778b054b5dfad5e2501852",
+          37,
+          1
+        ],
+        [
+          "auto-voice",
+          73,
+          1
+        ],
+        [
+          "box-без-приметы",
+          365,
+          5
+        ],
+        [
+          "auto-af03bb0ee6dae56f4b5df8d5e25014ec",
+          37,
+          1
+        ]
+      ]
+    },
+    "sizes": [
+      [
+        "normal",
+        1280,
+        832
+      ],
+      [
+        "small",
+        720,
+        520
+      ],
+      [
+        "large",
+        1440,
+        960
+      ]
+    ],
+    "bindings": 306,
+    "history": 5760,
+    "chart_pixels": {
+      "engine": 6735,
+      "globe": 2749,
+      "globe_hover": 767,
+      "panel": 7467,
+      "wave": 8927,
+      "wave_hover": 48063
+    }
+  },
+  "isolated": {
+    "sha256": "4ae6b2077e7e53195b0e6fafc0dee7d180f06a85d6b549b00e530c3fdd1f05a2",
+    "os": 26100,
+    "app_container": true,
+    "capabilities": 0,
+    "frames": 20
+  },
+  "refresh": {
+    "away": [
+      "overview",
+      "monitor"
+    ],
+    "back": [
+      "monitor",
+      "status"
+    ],
+    "changed": [
+      "monitor"
+    ],
+    "draft": true,
+    "edit": [
+      "overview",
+      "status"
+    ],
+    "held": true,
+    "hidden": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "history": [
+      "monitor"
+    ],
+    "initial": [
+      "overview"
+    ],
+    "kept": true,
+    "palette": [
+      "status"
+    ],
+    "position": 3,
+    "recent": true,
+    "refresh": [
+      "overview",
+      "status"
+    ],
+    "reopened": true,
+    "repeat": [
+      "overview"
+    ],
+    "restored": [
+      "status"
+    ],
+    "returned": [
+      "status"
+    ],
+    "shown": [
+      "872",
+      674,
+      false,
+      true,
+      false
+    ],
+    "highlight": [
+      490,
+      490
+    ],
+    "sha256": "4ae6b2077e7e53195b0e6fafc0dee7d180f06a85d6b549b00e530c3fdd1f05a2"
+  },
+  "embedded": {
+    "sha256": "4ae6b2077e7e53195b0e6fafc0dee7d180f06a85d6b549b00e530c3fdd1f05a2",
+    "bytes": 21426176,
+    "embedded": {
+      "r2w-service.exe": "7f737f5cf3591257dc884e0e5c0b251c666ac400645fa1db8a518a769908cf78",
+      "WinDivert.dll": "c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2",
+      "WinDivert64.sys": "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+      "WinDivert-LICENSE.txt": "14a0cb5214d536e4fdae6aa3f5696f981eeda106cd026e9794bba489ee79d628",
+      "public-suffix-list.txt": "9221c2f936159b8446d329249fb4c0f25be510f447383a0f13336ac7985668a3"
+    }
+  },
+  "portable_ci": {
+    "bindings": 7,
+    "experience": 7,
+    "size": 21426176,
+    "driverPending": true,
+    "normal": {
+      "remaining": [
+        "WinDivert64.sys"
+      ],
+      "driverPending": true,
+      "helperExited": true
+    },
+    "crash": {
+      "remaining": [],
+      "driverPending": false,
+      "helperExited": true
+    },
+    "helper": {
+      "workingSet": 19542016,
+      "privateBytes": 1921024,
+      "cpuMs": 0.0,
+      "elapsedMs": 2566
+    },
+    "service": false
+  },
+  "coverage_comparison": {
+    "sha256": "4ae6b2077e7e53195b0e6fafc0dee7d180f06a85d6b549b00e530c3fdd1f05a2",
+    "series": [
+      {
+        "active": true,
+        "total": 1024,
+        "plain": 706,
+        "covered": 318
+      },
+      {
+        "active": false,
+        "total": 1024,
+        "plain": 1024,
+        "covered": 0
+      },
+      {
+        "active": true,
+        "total": 1024,
+        "plain": 704,
+        "covered": 320
+      },
+      {
+        "active": true,
+        "total": 1024,
+        "plain": 704,
+        "covered": 320
+      }
+    ]
+  },
+  "measurements": {
+    "platform": "Microsoft Windows Server 2025 Datacenter",
+    "files": 21437921.0,
+    "idlePercent": 0.15625,
+    "workingSets": [
+      {
+        "ProcessName": "r2w-desktop",
+        "WorkingSet64": 33579008,
+        "CPU": 0.171875
+      },
+      {
+        "ProcessName": "r2w-service",
+        "WorkingSet64": 8286208,
+        "CPU": 0.109375
+      }
+    ],
+    "trayWorkingSet": 24944640,
+    "trayWebViewProcesses": 0,
+    "serviceEnabledIdlePercent": 0.0,
+    "activeSeconds": 8.2295034,
+    "active": [
+      {
+        "name": "r2w-desktop",
+        "workingSet": 34390016,
+        "percent": 4.55677556436759
+      },
+      {
+        "name": "r2w-service",
+        "workingSet": 9768960,
+        "percent": 0.18986564851531623
+      }
+    ],
+    "minimizedWorkingSet": 25939968,
+    "minimizedWebViewProcesses": 0
+  },
+  "cleanup_ci": [
+    {
+      "mode": "stop",
+      "pending": [],
+      "exitMs": 80.51,
+      "waiter": null
+    },
+    {
+      "mode": "crash",
+      "pending": [
+        "foreign.txt"
+      ],
+      "exitMs": 108.07,
+      "waiter": null
+    },
+    {
+      "mode": "bootstrap",
+      "pending": [],
+      "exitMs": 208.67,
+      "waiter": null
+    },
+    {
+      "mode": "locked",
+      "pending": [
+        "WinDivert64.sys"
+      ],
+      "exitMs": 107.69,
+      "waiter": {
+        "cpuMs": 0.0,
+        "elapsedMs": 2000.51,
+        "workingSet": 9936896,
+        "privateBytes": 1957888
+      }
+    },
+    {
+      "mode": "replaced",
+      "pending": [
+        "WinDivert64.sys"
+      ],
+      "exitMs": 107.59,
+      "waiter": null
+    },
+    {
+      "mode": "linked",
+      "pending": [
+        "WinDivert64.sys"
+      ],
+      "exitMs": 107.91,
+      "waiter": null
+    },
+    {
+      "mode": "delayed",
+      "pending": [],
+      "exitMs": 410.77,
+      "waiter": null
+    }
+  ],
+  "recovery_job": 156306054341,
+  "recovery_ms": 5294,
+  "telegram_ci": [
+    {
+      "dc": 1,
+      "media": false,
+      "via": "CFProxy",
+      "ms": 271,
+      "stage": "ok"
+    },
+    {
+      "dc": 2,
+      "media": false,
+      "via": "CFProxy",
+      "ms": 579,
+      "stage": "ok"
+    },
+    {
+      "dc": 3,
+      "media": false,
+      "via": "CFProxy",
+      "ms": 273,
+      "stage": "ok"
+    },
+    {
+      "dc": 4,
+      "media": false,
+      "via": "CFProxy",
+      "ms": 539,
+      "stage": "ok"
+    },
+    {
+      "dc": 5,
+      "media": false,
+      "via": "CFProxy",
+      "ms": 775,
+      "stage": "ok"
+    },
+    {
+      "dc": 203,
+      "media": false,
+      "via": "CFProxy",
+      "ms": 495,
+      "stage": "ok"
+    },
+    {
+      "dc": 1,
+      "media": true,
+      "via": "HTTP/2",
+      "ms": 297,
+      "stage": "ok"
+    },
+    {
+      "dc": 2,
+      "media": true,
+      "via": "HTTP/2",
+      "ms": 553,
+      "stage": "ok"
+    },
+    {
+      "dc": 3,
+      "media": true,
+      "via": "HTTP/2",
+      "ms": 268,
+      "stage": "ok"
+    },
+    {
+      "dc": 4,
+      "media": true,
+      "via": "HTTP/2",
+      "ms": 611,
+      "stage": "ok"
+    },
+    {
+      "dc": 5,
+      "media": true,
+      "via": "HTTP/2",
+      "ms": 826,
+      "stage": "ok"
+    },
+    {
+      "dc": 203,
+      "media": true,
+      "via": "CFProxy",
+      "ms": 504,
+      "stage": "ok"
+    }
+  ],
+  "browser_job": 156306054491,
+  "browser": {
+    "start_count": 0,
+    "rounds": [
+      [
+        {
+          "domain": "youtube.com",
+          "http": 200,
+          "playback": false,
+          "dom_ms": 1234,
+          "text_length": 2847,
+          "protocol": "h2",
+          "first_byte_ms": 124,
+          "internal_links": 8,
+          "loaded_images": 8,
+          "http3_resources": 16,
+          "challenge": true,
+          "login_prompt": true,
+          "media": [
+            {
+              "requests": 6,
+              "protocols": {
+                "h3": 6
+              },
+              "failures": {},
+              "statuses": {
+                "403": 6
+              },
+              "bytes": 0,
+              "completed": 6,
+              "short_200": 0
+            }
+          ]
+        },
+        {
+          "domain": "discord.com",
+          "http": 200,
+          "dom_ms": 1250,
+          "text_length": 2128,
+          "protocol": "h2",
+          "first_byte_ms": 446,
+          "internal_links": 22,
+          "loaded_images": 54,
+          "http3_resources": 21,
+          "challenge": false,
+          "login_prompt": true
+        },
+        {
+          "domain": "x.com",
+          "http": null,
+          "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/"
+        },
+        {
+          "domain": "rutracker.org",
+          "http": 200,
+          "dom_ms": 1344,
+          "text_length": 12274,
+          "protocol": "h3",
+          "first_byte_ms": 963,
+          "internal_links": 23,
+          "loaded_images": 157,
+          "http3_resources": 2,
+          "challenge": false,
+          "login_prompt": false
+        },
+        {
+          "domain": "rutor.info",
+          "http": 200,
+          "dom_ms": 2390,
+          "text_length": 13313,
+          "protocol": "http/1.1",
+          "first_byte_ms": 1195,
+          "internal_links": 135,
+          "loaded_images": 527,
+          "http3_resources": 0,
+          "challenge": false,
+          "login_prompt": false
+        },
+        {
+          "domain": "nnmclub.to",
+          "http": 200,
+          "dom_ms": 891,
+          "text_length": 19444,
+          "protocol": "h3",
+          "first_byte_ms": 565,
+          "internal_links": 15,
+          "loaded_images": 342,
+          "http3_resources": 6,
+          "challenge": false,
+          "login_prompt": false
+        }
+      ],
+      [
+        {
+          "domain": "youtube.com",
+          "http": 200,
+          "playback": false,
+          "dom_ms": 1063,
+          "text_length": 2799,
+          "protocol": "h2",
+          "first_byte_ms": 161,
+          "internal_links": 8,
+          "loaded_images": 8,
+          "http3_resources": 18,
+          "challenge": true,
+          "login_prompt": true,
+          "media": []
+        },
+        {
+          "domain": "discord.com",
+          "http": 200,
+          "dom_ms": 1015,
+          "text_length": 2128,
+          "protocol": "h2",
+          "first_byte_ms": 142,
+          "internal_links": 22,
+          "loaded_images": 54,
+          "http3_resources": 21,
+          "challenge": false,
+          "login_prompt": true
+        },
+        {
+          "domain": "x.com",
+          "http": null,
+          "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/"
+        },
+        {
+          "domain": "rutracker.org",
+          "http": 200,
+          "dom_ms": 1672,
+          "text_length": 12274,
+          "protocol": "h3",
+          "first_byte_ms": 1471,
+          "internal_links": 23,
+          "loaded_images": 157,
+          "http3_resources": 2,
+          "challenge": false,
+          "login_prompt": false
+        },
+        {
+          "domain": "rutor.info",
+          "http": 200,
+          "dom_ms": 1922,
+          "text_length": 13185,
+          "protocol": "http/1.1",
+          "first_byte_ms": 681,
+          "internal_links": 134,
+          "loaded_images": 522,
+          "http3_resources": 0,
+          "challenge": false,
+          "login_prompt": false
+        },
+        {
+          "domain": "nnmclub.to",
+          "http": 200,
+          "dom_ms": 812,
+          "text_length": 19491,
+          "protocol": "h3",
+          "first_byte_ms": 245,
+          "internal_links": 15,
+          "loaded_images": 342,
+          "http3_resources": 4,
+          "challenge": false,
+          "login_prompt": false
+        }
+      ],
+      [
+        {
+          "domain": "youtube.com",
+          "http": 200,
+          "playback": false,
+          "dom_ms": 1437,
+          "text_length": 2678,
+          "protocol": "h2",
+          "first_byte_ms": 408,
+          "internal_links": 8,
+          "loaded_images": 8,
+          "http3_resources": 15,
+          "challenge": true,
+          "login_prompt": true,
+          "media": []
+        },
+        {
+          "domain": "discord.com",
+          "http": 200,
+          "dom_ms": 1093,
+          "text_length": 2128,
+          "protocol": "h3",
+          "first_byte_ms": 236,
+          "internal_links": 22,
+          "loaded_images": 54,
+          "http3_resources": 23,
+          "challenge": false,
+          "login_prompt": true
+        },
+        {
+          "domain": "x.com",
+          "http": null,
+          "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/"
+        },
+        {
+          "domain": "rutracker.org",
+          "http": 200,
+          "dom_ms": 1375,
+          "text_length": 12274,
+          "protocol": "h3",
+          "first_byte_ms": 1180,
+          "internal_links": 23,
+          "loaded_images": 157,
+          "http3_resources": 2,
+          "challenge": false,
+          "login_prompt": false
+        },
+        {
+          "domain": "rutor.info",
+          "http": 200,
+          "dom_ms": 1672,
+          "text_length": 13185,
+          "protocol": "http/1.1",
+          "first_byte_ms": 534,
+          "internal_links": 134,
+          "loaded_images": 523,
+          "http3_resources": 0,
+          "challenge": false,
+          "login_prompt": false
+        },
+        {
+          "domain": "nnmclub.to",
+          "http": 200,
+          "dom_ms": 469,
+          "text_length": 19491,
+          "protocol": "h3",
+          "first_byte_ms": 230,
+          "internal_links": 15,
+          "loaded_images": 342,
+          "http3_resources": 4,
+          "challenge": false,
+          "login_prompt": false
+        }
+      ]
+    ],
+    "end_of_round": [
+      {
+        "catalog": 48,
+        "packets": 941,
+        "local_errors": 0,
+        "synthesized": 0,
+        "raw_started": 0,
+        "raw_verified": 0,
+        "h3_started": 0,
+        "h3_completed": 0,
+        "h3_requests": 0,
+        "h3_responses": 0,
+        "h3_series": 0,
+        "syn_started": 57,
+        "syn_applied": 0,
+        "syn_verified": 0,
+        "syn_deferred": 0,
+        "geneva_applied": 0
+      },
+      {
+        "catalog": 88,
+        "packets": 2018,
+        "local_errors": 0,
+        "synthesized": 0,
+        "raw_started": 0,
+        "raw_verified": 0,
+        "h3_started": 0,
+        "h3_completed": 0,
+        "h3_requests": 0,
+        "h3_responses": 0,
+        "h3_series": 0,
+        "syn_started": 98,
+        "syn_applied": 0,
+        "syn_verified": 0,
+        "syn_deferred": 0,
+        "geneva_applied": 0
+      },
+      {
+        "catalog": 128,
+        "packets": 2954,
+        "local_errors": 0,
+        "synthesized": 0,
+        "raw_started": 0,
+        "raw_verified": 0,
+        "h3_started": 0,
+        "h3_completed": 0,
+        "h3_requests": 0,
+        "h3_responses": 0,
+        "h3_series": 0,
+        "syn_started": 129,
+        "syn_applied": 0,
+        "syn_verified": 0,
+        "syn_deferred": 0,
+        "geneva_applied": 0
+      }
+    ],
+    "control": [
+      {
+        "enabled": false,
+        "domain": "youtube.com",
+        "http": 200,
+        "playback": false,
+        "dom_ms": 1360,
+        "text_length": 2642,
+        "protocol": "h2",
+        "first_byte_ms": 238,
+        "internal_links": 8,
+        "loaded_images": 8,
+        "http3_resources": 19,
+        "challenge": true,
+        "login_prompt": true,
+        "state": "complete",
+        "prompts": [
+          "not a bot"
+        ],
+        "video_frames": 0,
+        "media": [
+          {
+            "requests": 6,
+            "protocols": {},
+            "failures": {
+              "net::ERR_NAME_NOT_RESOLVED": 6
+            },
+            "statuses": {},
+            "bytes": 0,
+            "completed": 0,
+            "short_200": 0
+          }
+        ],
+        "document_statuses": [
+          200
+        ]
+      },
+      {
+        "enabled": false,
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+        "state": "unavailable",
+        "document_statuses": [
+          403
+        ]
+      },
+      {
+        "enabled": false,
+        "domain": "rutracker.org",
+        "http": 200,
+        "dom_ms": 922,
+        "text_length": 12274,
+        "protocol": "h3",
+        "first_byte_ms": 650,
+        "internal_links": 23,
+        "loaded_images": 157,
+        "http3_resources": 2,
+        "challenge": false,
+        "login_prompt": false,
+        "state": "complete",
+        "prompts": [],
+        "video_frames": 0,
+        "document_statuses": [
+          301,
+          200
+        ]
+      },
+      {
+        "enabled": true,
+        "domain": "youtube.com",
+        "http": 200,
+        "playback": false,
+        "dom_ms": 1578,
+        "text_length": 2844,
+        "protocol": "h2",
+        "first_byte_ms": 472,
+        "internal_links": 8,
+        "loaded_images": 8,
+        "http3_resources": 25,
+        "challenge": true,
+        "login_prompt": true,
+        "state": "complete",
+        "prompts": [
+          "not a bot"
+        ],
+        "video_frames": 0,
+        "media": [
+          {
+            "requests": 6,
+            "protocols": {
+              "h3": 6
+            },
+            "failures": {},
+            "statuses": {
+              "403": 6
+            },
+            "bytes": 0,
+            "completed": 6,
+            "short_200": 0
+          }
+        ],
+        "document_statuses": [
+          200
+        ]
+      },
+      {
+        "enabled": true,
+        "domain": "x.com",
+        "http": null,
+        "error": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://x.com/",
+        "state": "unavailable",
+        "document_statuses": [
+          403
+        ]
+      },
+      {
+        "enabled": true,
+        "domain": "rutracker.org",
+        "http": 200,
+        "dom_ms": 1171,
+        "text_length": 12274,
+        "protocol": "h3",
+        "first_byte_ms": 965,
+        "internal_links": 23,
+        "loaded_images": 157,
+        "http3_resources": 2,
+        "challenge": false,
+        "login_prompt": false,
+        "state": "complete",
+        "prompts": [],
+        "video_frames": 0,
+        "document_statuses": [
+          301,
+          200
+        ]
+      }
+    ],
+    "network_check": {
+      "tcp_control": {
+        "domain": "nnmclub.to",
+        "curl": 0,
+        "http": "200"
+      },
+      "result": "RAW · SYN/ACK да · отправлено 1 · ACK да · TLS да · нет HTTP-статуса · HTTP/3 · см. «Система»",
+      "counters": {
+        "syn_started": 131,
+        "syn_checked": 131,
+        "syn_applied": 1,
+        "syn_verified": 1,
+        "syn_expired": 57,
+        "syn_deferred": 0,
+        "geneva_applied": 0,
+        "geneva_skipped": 0,
+        "geneva_replies": 0,
+        "h3_first_status": 301,
+        "h3_series": 1,
+        "h3_requests": 12,
+        "h3_responses": 12,
+        "h3_datagrams": 55,
+        "h3_series_bytes": 3012,
+        "h3_app_bytes": 5795,
+        "h3_budget_passed": 1,
+        "raw_started": 0,
+        "raw_syn_ack": 0,
+        "raw_sent": 0,
+        "raw_ack": 0,
+        "raw_tls": 0,
+        "raw_verified": 0,
+        "raw_local": 0,
+        "h3_started": 1,
+        "h3_completed": 1,
+        "h3_ok": 1,
+        "h3_http_error": 0,
+        "h3_timeout": 0,
+        "h3_failed": 0,
+        "h3_unknown": 0,
+        "h3_dns": 0,
+        "h3_limit": 0,
+        "h3_local": 0,
+        "h3_progress": 0,
+        "h3_partial_bytes": 0,
+        "h3_progress_status": null,
+        "h3_bytes": 251,
+        "h3_last_status": 301
+      },
+      "synthesized": 0
+    }
+  }
+}
